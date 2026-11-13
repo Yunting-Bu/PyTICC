@@ -13,4 +13,10 @@ wheels/
 # Local files
 .help
 .ruff_cache
+.pytest_cache/
 .DS_Store
+
+# Optional terminal frontend's default task and grid artifacts
+/work/pyticc-ui/
+/example/*/work/pyticc-ui/
+outputs/

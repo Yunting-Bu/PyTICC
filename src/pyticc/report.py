@@ -12,6 +12,7 @@ from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
 from pyticc.fine_structure.atom_diatom import FSAtomDiatomBasis
 from pyticc.fine_structure.channel import FSChannelBasis, FSMonomerBasis
 from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
+from pyticc.hyperfine_structure.diatom_diatom import HFSDiatomDiatomBasis
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.result import CoupledStatesResult, KBlockResult, ReactiveScatteringResult, ScatteringResult
 from pyticc.system import MolInnerState
@@ -19,7 +20,14 @@ from pyticc.system import MolInnerState
 QuantumSelection: TypeAlias = int | range | Sequence[int] | None
 EnergySelection: TypeAlias = int | slice | Sequence[int] | None
 ReportBasis: TypeAlias = (
-    ChannelBasis | ChannelBasisElectricSF | FSChannelBasis | FSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis | DelvesAsymptoticBasis
+    ChannelBasis
+    | ChannelBasisElectricSF
+    | FSChannelBasis
+    | FSDiatomDiatomBasis
+    | HFSDiatomDiatomBasis
+    | FSAtomDiatomBasis
+    | FSAtomAtomBasis
+    | DelvesAsymptoticBasis
 )
 
 
@@ -191,6 +199,30 @@ def channels(basis: ReportBasis) -> str:
                 ]
             )
         return _table(("n", "v", "j", "tau", "epsilon", "K", "E_int/cm-1"), rows)
+
+    if isinstance(basis, HFSDiatomDiatomBasis):
+        rows = []
+        for index, channel in enumerate(basis, start=1):
+            left = basis.monomer_X.blocks[channel.block_X]
+            right = basis.monomer_Y.blocks[channel.block_Y]
+            rows.append(
+                [
+                    str(index),
+                    str(left.v),
+                    str(left.two_f / 2),
+                    str(channel.tau_X),
+                    str(left.parity),
+                    str(right.v),
+                    str(right.two_f / 2),
+                    str(channel.tau_Y),
+                    str(right.parity),
+                    str(channel.two_f12 / 2),
+                    str(channel.K),
+                    f"{channel.E_int * AU2CM:.12f}",
+                ]
+            )
+        label = f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs\n" if basis.molecule_exchange else ""
+        return label + _table(("n", "v_X", "f_X", "tau_X", "epsilon_X", "v_Y", "f_Y", "tau_Y", "epsilon_Y", "f_12", "K", "E_int/cm-1"), rows)
 
     if isinstance(basis, FSDiatomDiatomBasis):
         rows = []
@@ -490,8 +522,10 @@ def _smatrix_fine_structure(result: ScatteringResult | CoupledStatesResult, ener
 def _smatrix_fine_structure_diatom_diatom(
     result: ScatteringResult | CoupledStatesResult, energy_indices: EnergySelection, block_index: int | None = None
 ) -> str:
-    """Format a two-fine-structure-diatom S matrix in its asymptotic SF basis."""
-    basis = cast(FSDiatomDiatomBasis, result.basis)
+    """Format a two-diatom FS/HFS S matrix in its asymptotic SF basis."""
+    basis = cast(FSDiatomDiatomBasis | HFSDiatomDiatomBasis, result.basis)
+    hyperfine = isinstance(basis, HFSDiatomDiatomBasis)
+    angular_label = "f" if hyperfine else "j"
     label = f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs\n" if basis.molecule_exchange else ""
     if basis.molecule_exchange and basis.n_channel == 0:
         return label + "No allowed channels in this molecule-exchange block."
@@ -514,24 +548,24 @@ def _smatrix_fine_structure_diatom_diatom(
                     [
                         f"{result.Etot[energy_index] * AU2CM:.8f}",
                         str(initial_X.v),
-                        str(initial_X.two_j / 2),
+                        str(getattr(initial_X, "two_f" if hyperfine else "two_j") / 2),
                         str(initial.tau_X),
                         str(initial_X.parity),
                         str(initial_Y.v),
-                        str(initial_Y.two_j / 2),
+                        str(getattr(initial_Y, "two_f" if hyperfine else "two_j") / 2),
                         str(initial.tau_Y),
                         str(initial_Y.parity),
-                        str(initial.two_j12 / 2),
+                        str(getattr(initial, "two_f12" if hyperfine else "two_j12") / 2),
                         f"{L_values[incoming]:.8f}",
                         str(final_X.v),
-                        str(final_X.two_j / 2),
+                        str(getattr(final_X, "two_f" if hyperfine else "two_j") / 2),
                         str(final.tau_X),
                         str(final_X.parity),
                         str(final_Y.v),
-                        str(final_Y.two_j / 2),
+                        str(getattr(final_Y, "two_f" if hyperfine else "two_j") / 2),
                         str(final.tau_Y),
                         str(final_Y.parity),
-                        str(final.two_j12 / 2),
+                        str(getattr(final, "two_f12" if hyperfine else "two_j12") / 2),
                         f"{L_values[outgoing]:.8f}",
                         f"{value.real:.16E}",
                         f"{value.imag:.16E}",
@@ -540,24 +574,24 @@ def _smatrix_fine_structure_diatom_diatom(
     headers = (
         "Etot/cm-1",
         "v_X",
-        "j_X",
+        f"{angular_label}_X",
         "tau_X",
         "epsilon_X",
         "v_Y",
-        "j_Y",
+        f"{angular_label}_Y",
         "tau_Y",
         "epsilon_Y",
-        "j_12",
+        f"{angular_label}_12",
         "L",
         "v_X'",
-        "j_X'",
+        f"{angular_label}_X'",
         "tau_X'",
         "epsilon_X'",
         "v_Y'",
-        "j_Y'",
+        f"{angular_label}_Y'",
         "tau_Y'",
         "epsilon_Y'",
-        "j_12'",
+        f"{angular_label}_12'",
         "L'",
         "Re(S)",
         "Im(S)",
@@ -1121,9 +1155,9 @@ def smatrix(
         )
         return _smatrix_fine_structure(result, energy_indices, block_index)
 
-    if isinstance(result.basis, FSDiatomDiatomBasis):
+    if isinstance(result.basis, FSDiatomDiatomBasis | HFSDiatomDiatomBasis):
         _reject_filters(
-            "two-diatom fine-structure",
+            "two-diatom fine/hyperfine structure",
             (
                 ("state", state),
                 ("v", v),

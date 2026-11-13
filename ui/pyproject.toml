@@ -1,0 +1,37 @@
+[project]
+name = "pyticc-ui"
+version = "0.1.0"
+description = "Terminal interface for PyTICC"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["pyticc", "textual>=8.2,<9", "tomli-w>=1.0", "psutil>=5.9"]
+
+[project.scripts]
+pyticc-ui = "pyticc_ui.__main__:main"
+
+[project.optional-dependencies]
+fortran = ["pyticc[fortran]"]
+cuda12 = ["pyticc[cuda12]"]
+cuda13 = ["pyticc[cuda13]"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
+
+[tool.uv.sources]
+pyticc = { path = "..", editable = true }
+
+[tool.uv]
+conflicts = [[{ extra = "cuda12" }, { extra = "cuda13" }]]
+
+[build-system]
+requires = ["uv_build>=0.11.25,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "pyticc_ui"
+
+[tool.pytest.ini_options]
+testpaths = ["../tests/ui"]
+asyncio_mode = "auto"
+

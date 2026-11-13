@@ -1,0 +1,10 @@
+# 14N16O v=0; Muller et al. 2015 Tables 4,5. All input frequencies in MHz.
+# x=N(N+1)-1 has been converted to the code polynomial in N^2 for B,D,H.
+v,constant,value,unit
+0,A,3691809.4065,MHz
+0,B,50848.130833114,MHz
+0,gamma,-189.66185,MHz
+0,P,350.40454,MHz
+0,Q,2.82257,MHz
+0,D,0.16414161382,MHz
+0,H,3.794e-08,MHz

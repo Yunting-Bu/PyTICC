@@ -5,7 +5,7 @@ from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 
 from pyticc.basis.delves import DelvesBasis
-from pyticc.matrix.delves.overlap import get_sector_overlap_delves
+from pyticc.matrix.delves.overlap import get_sector_transform_delves
 from pyticc.matrix.delves.surface import get_delves_reference_basis
 from pyticc.pes.total import TotalPES
 
@@ -134,6 +134,8 @@ def transform_logD_to_delves_channels(
     surface_coefficients: ArrayLike,
     Ymat: ArrayLike,
     channels: DelvesAsymptoticBasis,
+    *,
+    reference_coefficients: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64] | NDArray[np.complex128]:
     r"""
     Transform the propagated surface LogD to ABC's final Delves channel basis.
@@ -165,6 +167,9 @@ def transform_logD_to_delves_channels(
         Ymat: ArrayLike - final surface LogD matrix or energy batch, shape
             ``(...,n_surface,n_surface)``
         channels: DelvesAsymptoticBasis - final channel representation
+        reference_coefficients: NDArray[np.float64] | None - optional source
+            mode-0 reference expansion spanning surface_coefficients, shape
+            (n_primitive,n_channel), used to contract before quadrature
 
     Returns:
         Y_channel: NDArray[np.float64] | NDArray[np.complex128] - transformed
@@ -189,8 +194,14 @@ def transform_logD_to_delves_channels(
         logger.error(message)
         raise ValueError(message)
 
-    primitive_overlap = get_sector_overlap_delves(basis, rho_surface, channels.rho_match)
-    transform = surface.T @ primitive_overlap @ channels.theta_coefficients
+    transform = get_sector_transform_delves(
+        basis,
+        rho_surface,
+        surface,
+        channels.rho_match,
+        channels.theta_coefficients,
+        reference_a=reference_coefficients,
+    )
     result = np.einsum("pi,...pq,qj->...ij", transform, Y, transform, optimize=True)
     return np.asarray(result)
 

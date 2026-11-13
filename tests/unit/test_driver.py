@@ -66,7 +66,8 @@ mode = "inelastic"
     assert result.timing.cpu_seconds >= 0.0
 
 
-def test_run_reads_electric_atom_diatom_input(tmp_path: Path) -> None:
+@pytest.mark.parametrize("energy_cutoff", [1000.0, None])
+def test_run_reads_electric_atom_diatom_input(tmp_path: Path, energy_cutoff: float | None) -> None:
     response_file = tmp_path / "electric.csv"
     response_file.write_text(
         "\n".join(
@@ -93,7 +94,6 @@ n_dvr = 20
 n_podvr = 1
 jmax = 0
 lmax = 0
-n_alpha = 1
 
 [electric]
 strength_au = 1.0e-3
@@ -117,6 +117,8 @@ mode = "inelastic"
 """,
         encoding="utf-8",
     )
+    if energy_cutoff is None:
+        input_file.write_text(input_file.read_text(encoding="utf-8").replace("E_Y_cut_cm = 1000.0\n", ""), encoding="utf-8")
     pes = ticc.PESWrapper(
         interaction=lambda RR, coordinates: np.zeros(coordinates.shape[1]),
         monomer_Y=lambda r: np.zeros_like(r),

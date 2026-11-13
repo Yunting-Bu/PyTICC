@@ -1,7 +1,64 @@
 import numpy as np
+import pytest
 
+import pyticc as ticc
 from pyticc.fine_structure import FSConstants, build_primitive_states, diagonalize_block, effective_hamiltonian, parity_transform
 from pyticc.fine_structure.operators import molecular_rotation_element
+
+
+def _prepare_test_monomer(
+    two_lambda_abs: int = 2,
+    two_S: int = 1,
+    *,
+    two_jmax: int | None = None,
+    two_j_values: tuple[int, ...] | None = None,
+) -> ticc.FSMonomerBasis:
+    return ticc.prepare_fs_monomer(
+        lambda r: 0.1 * (r - 1.8) ** 2,
+        r=(1.2, 3.5),
+        n_dvr=12,
+        n_podvr=2,
+        vmax=0,
+        mass=2000.0,
+        two_jmax=two_jmax,
+        two_j_values=two_j_values,
+        two_lambda_abs=two_lambda_abs,
+        two_S=two_S,
+        constants=FSConstants(A=0.001, B=0.0001),
+    )
+
+
+@pytest.mark.parametrize(
+    "orbital,spin,maximum,retained",
+    [(0, 0, 4, (0, 2, 4)), (0, 2, 4, (0, 2, 4)), (2, 1, 5, (1, 3, 5)), (4, 1, 7, (3, 5, 7)), (2, 3, 5, (1, 3, 5)), (4, 0, 6, (4, 6))],
+)
+def test_two_jmax_matches_explicit_levels(orbital, spin, maximum, retained):
+    automatic = _prepare_test_monomer(orbital, spin, two_jmax=maximum)
+    explicit = _prepare_test_monomer(orbital, spin, two_j_values=retained)
+    assert {block.two_j for block in automatic.blocks} == set(retained)
+    assert len(automatic.blocks) == len(explicit.blocks)
+    assert automatic.energy_zero == explicit.energy_zero
+    for actual, expected in zip(automatic.blocks, explicit.blocks, strict=True):
+        assert (actual.v, actual.two_j, actual.parity) == (expected.v, expected.two_j, expected.parity)
+        np.testing.assert_allclose(actual.energies, expected.energies, atol=1e-14, rtol=0)
+        np.testing.assert_allclose(actual.coefficients, expected.coefficients, atol=1e-14, rtol=0)
+
+
+@pytest.mark.parametrize("maximum", [-1, True, 2.5, 4])
+def test_two_jmax_rejects_invalid_cutoffs(maximum):
+    with pytest.raises(ValueError, match="two_jmax"):
+        _prepare_test_monomer(two_jmax=maximum)
+
+
+def test_two_jmax_requires_one_selection_and_preserves_sparse_legacy_values():
+    with pytest.raises(ValueError, match="exactly one"):
+        _prepare_test_monomer()
+    with pytest.raises(ValueError, match="exactly one"):
+        _prepare_test_monomer(two_jmax=5, two_j_values=(1, 3, 5))
+    with pytest.raises(ValueError, match="smallest allowed"):
+        _prepare_test_monomer(two_lambda_abs=4, two_jmax=1)
+    sparse = _prepare_test_monomer(two_j_values=(1, 5))
+    assert {block.two_j for block in sparse.blocks} == {1, 5}
 
 
 def test_singlet_sigma_effective_hamiltonian_reduces_to_rigid_rotor() -> None:

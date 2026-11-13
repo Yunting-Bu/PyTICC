@@ -262,7 +262,7 @@ def test_contract_electric_sf_accepts_radial_batches_and_channel_order() -> None
     selected_matrix = atom_diatom.contract_electric_sf(V_basis, potential, indices)
 
     assert full_matrix.shape == (2, channels.n_channel, channels.n_channel)
-    np.testing.assert_allclose(selected_matrix, full_matrix[:, indices, :][:, :, indices])
+    np.testing.assert_allclose(selected_matrix, full_matrix[:, indices, :][:, :, indices], atol=2.0e-13)
 
 
 @pytest.mark.parametrize("device", _contraction_devices(), ids=lambda device: device.platform)

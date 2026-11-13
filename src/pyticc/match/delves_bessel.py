@@ -62,6 +62,7 @@ def match_delves(
         result.surface_coefficients,
         result.Y_final,
         channels,
+        reference_coefficients=result.surface_reference_coefficients,
     )
     return channels, get_delves_Smat(channel_logD, Etot, basis, channels)
 

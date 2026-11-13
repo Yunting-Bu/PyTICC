@@ -50,7 +50,19 @@ from pyticc.fine_structure import (
     prepare_fs_monomer,
 )
 from pyticc.fine_structure.atom_atom import FSAtomAtomBasis, FSAtomAtomChannel, build_fs_atom_atom_channels
+from pyticc.hyperfine_structure import (
+    HFSConstants,
+    HFSConstantsTable,
+    HFSDiatomDiatomBasis,
+    HFSDiatomDiatomChannel,
+    HFSMonomerBasis,
+    NuclearSpinSpec,
+    build_hfs_diatom_diatom_channels,
+    build_hfs_monomer_basis,
+    load_hfs_constants_csv,
+)
 from pyticc.input import run
+from pyticc.magnetic import DDMonomer, EleNucDD
 from pyticc.pes import (
     DiabaticPESWrapper,
     LambdaPES,
@@ -88,6 +100,17 @@ from pyticc.system import (
 from . import report
 
 __all__ = [
+    "DDMonomer",
+    "EleNucDD",
+    "HFSConstants",
+    "HFSConstantsTable",
+    "HFSDiatomDiatomBasis",
+    "HFSDiatomDiatomChannel",
+    "HFSMonomerBasis",
+    "NuclearSpinSpec",
+    "build_hfs_monomer_basis",
+    "build_hfs_diatom_diatom_channels",
+    "load_hfs_constants_csv",
     "FSAtomAtomBasis",
     "FSAtomAtomChannel",
     "build_fs_atom_atom_channels",

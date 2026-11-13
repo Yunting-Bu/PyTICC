@@ -71,11 +71,20 @@ def initialize_logD_inelastic(Wmat: LogDInput) -> jax.Array:
 # ----------------------------------------------------------------------------------------
 def initialize_logD_capture(Wmat: LogDInput) -> jax.Array:
     r"""
-    Initialize a complex incoming-wave log-derivative matrix for capture.
+    Initialize a basis-covariant incoming-wave log-derivative matrix for capture.
 
     Formula:
-        Y_ii(R0) = sqrt(W_ii),                W_ii >= 0,
-        Y_ii(R0) = -i sqrt(-W_ii),            W_ii < 0.
+        W(R0) = U diag(w_n) U^dagger,
+
+        y_n = sqrt(w_n),                      w_n >= 0,
+        y_n = -i sqrt(-w_n),                  w_n < 0,
+
+        Y(R0) = U diag(y_n) U^dagger.
+
+        Closed local eigenchannels therefore decay towards short range, while
+        open local eigenchannels contain only incoming flux. Diagonalizing the
+        complete Hermitian radial matrix makes the boundary independent of the
+        coupled-channel representation used at R0.
 
     Inputs:
         Wmat: LogDInput - real radial equation matrix or batch of matrices, shape
@@ -86,9 +95,15 @@ def initialize_logD_capture(Wmat: LogDInput) -> jax.Array:
             (..., n_channel, n_channel) as Wmat
     """
     _validate_square("Wmat", Wmat)
-    diagonal = jnp.real(jnp.diagonal(jnp.asarray(Wmat), axis1=-2, axis2=-1))
-    values = jnp.where(diagonal >= 0.0, jnp.sqrt(jnp.maximum(diagonal, 0.0)), -1.0j * jnp.sqrt(jnp.maximum(-diagonal, 0.0)))
-    return _diagonal_matrix(values.astype(jnp.complex128))
+    matrix = jnp.asarray(Wmat)
+    hermitian = 0.5 * (matrix + jnp.conj(jnp.swapaxes(matrix, -1, -2)))
+    eigenvalues, eigenvectors = jnp.linalg.eigh(hermitian)
+    values = jnp.where(
+        eigenvalues >= 0.0,
+        jnp.sqrt(jnp.maximum(eigenvalues, 0.0)),
+        -1.0j * jnp.sqrt(jnp.maximum(-eigenvalues, 0.0)),
+    ).astype(jnp.complex128)
+    return (eigenvectors * values[..., None, :]) @ jnp.conj(jnp.swapaxes(eigenvectors, -1, -2))
 
 
 # ----------------------------------------------------------------------------------------
@@ -173,7 +188,11 @@ def _propagate_with_corrections(
     Q_mid: jax.Array,
     Q_end: jax.Array,
 ) -> jax.Array:
-    """Propagate one energy using precomputed energy-independent sector corrections."""
+    """Propagate one energy using precomputed energy-independent sector corrections.
+
+    Preserve the general complex matrix. Transpose or Hermitian projection
+    would change absorbing log derivatives under channel-basis phase rotations.
+    """
     dtype = jnp.result_type(Ymat.dtype, Q_start.dtype, Q_mid.dtype, Q_end.dtype)
     Ymat = Ymat.astype(dtype)
     Q_start = Q_start.astype(dtype)
@@ -191,7 +210,7 @@ def _propagate_with_corrections(
     mid_matrix = _add_diagonal(Y_mid + Q_mid, y1_values)
     mid_solution = jnp.linalg.solve(mid_matrix, y2)
     Y_end = _add_diagonal(Q_end, y1_values) - y2_values[:, None] * mid_solution
-    return 0.5 * (Y_end + Y_end.T)
+    return Y_end
 
 
 # ----------------------------------------------------------------------------------------
@@ -215,7 +234,7 @@ def _propagate_logD_sector_jax(
         p_j^2 = W_mid_{jj}
         T_{ij} = W_{ij} - \delta_{ij} p_j^2
         Q_start = h T_start / 3
-        Q_mid = 4 / h [I - (I - h^2 T_mid / 6)^{-1}]
+        Q_mid = 4 / h [(I - h^2 T_mid / 6)^{-1} - I]
         Q_end = h T_end / 3
     """
     reference_values, Q_start, Q_mid, Q_end = _correction_matrices(radial_half_step, W_start, W_mid, W_end)

@@ -69,7 +69,6 @@ def main() -> None:
         jmax=25,
         M=0,
         lmax=1,
-        n_alpha=5,
         mass=reduced_mass_HF,
     )
 

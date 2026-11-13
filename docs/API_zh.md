@@ -522,7 +522,6 @@ prepare_DiatomElectric(
     jmax,
     M,
     lmax,
-    n_alpha,
     mass,
     energy_zero=None,
 ) -> DiatomElectricBasis
@@ -531,7 +530,7 @@ prepare_DiatomElectric(
 - `response` 为 `ElectricResponseTable` 或固定格式 CSV 路径。
 - CSV 由 `load_electric_response_csv(path)` 读取，列为 `r, mu_z, alpha_xx, alpha_zz, beta_zzz, beta_xxz`。
 - `M` 是总体系在空间固定电场轴上的守恒投影。
-- `n_alpha` 是每个固定 `m` 分块保留的最低修饰态数目。
+- `jmax` 限制原始角向基，`n_podvr` 限制径向空间；每个固定 `m` 分块完整对角化，不按修饰态编号截断。
 - `energy_zero=None` 时使用 `m=0` 分块的最低本征值。
 
 响应 CSV 的首行必须严格为：
@@ -542,7 +541,9 @@ r,mu_z,alpha_xx,alpha_zz,beta_zzz,beta_xxz
 
 所有列均使用原子单位，至少需要两行且 `r` 不能重复。读取后会按 `r` 排序；`ElectricResponseTable.evaluate(r)` 使用自然三次样条插值，并拒绝超出表格键长范围的外推。
 
-`DiatomElectricBasis.blocks` 按 `m` 升序保存固定投影分块。每个分块中的 `energies` 形状为 `(n_alpha,)`，`coefficients[p, j_index, alpha]` 形状为 `(n_podvr, n_j, n_alpha)`。可用 `basis.block(m)` 取分块，用 `basis.relative_energies(m)` 取得相对公共零点的能量。
+`DiatomElectricBasis.blocks` 按 `m` 升序保存固定投影分块。令 `n_j = jmax - abs(m) + 1`、`D_m = n_podvr * n_j`，每个分块保留全部 `D_m` 个本征态；`energies` 形状为 `(D_m,)`，`coefficients[p, j_index, alpha]` 形状为 `(n_podvr, n_j, D_m)`。`alpha` 仅为块内按能量排序的编号，不同 `m` 块的本征态数可以不同。可用 `basis.block(m)` 取分块，用 `basis.relative_energies(m)` 取得相对公共零点的能量。
+
+构造散射通道时仍可使用 `ChannelSpec(E_Y_cut=...)`，按公共能量零点以上的单体阈值筛选，包括所需的闭通道；这不会改变已求解的单体基。默认不做能量截断。零场下，同一个阈值截断保留完整的简并转动多重态；非零场下应通过提高能量截断检查闭通道收敛。
 
 ### 4.5 原子–三原子和 Delves 基组
 
@@ -691,7 +692,8 @@ prepare_fs_monomer(
     n_podvr: int,
     vmax: int,
     mass: float,
-    two_j_values: Sequence[int],
+    two_jmax: int | None = None,
+    two_j_values: Sequence[int] | None = None,
     two_lambda_abs: int,
     two_S: int,
     constants: Sequence[FSConstants] | FSConstants | FSConstantsTable | str | Path,
@@ -708,7 +710,8 @@ prepare_fs_monomer(
 | `n_podvr` | 收缩 PODVR 网格数 |
 | `vmax` | 最大振动量子数 |
 | `mass` | 双原子约化质量 |
-| `two_j_values` | 保留的 `2j`，例如 `(1, 3, 5)` 表示 `j=1/2,3/2,5/2` |
+| `two_jmax` | 最大 `2j`，自动保留电子态允许的所有 `j`；NO 填 `5` 对应 `j=1/2,3/2,5/2` |
+| `two_j_values` | 可选的显式 `2j` 列表，供非连续基组及旧代码使用；与 `two_jmax` 二选一 |
 | `two_lambda_abs` | `2|Λ|`：Σ、Π、Δ 态分别为 `0`、`2`、`4` |
 | `two_S` | `2S`；二重态、三重态分别为 `1`、`2` |
 | `constants` | 所有 `v` 共用一组常数、每个 `v` 一组常数、已加载表，或 CSV 路径 |
@@ -778,7 +781,7 @@ try:
         n_podvr=5,
         vmax=0,
         mass=ticc.reduced_mass(mass_o, mass_h),
-        two_j_values=(1, 3, 5),
+        two_jmax=5,
         two_lambda_abs=2,
         two_S=1,
         constants=root / "constant_2Pi_OH.csv",
@@ -849,7 +852,7 @@ system = ticc.build_ScattSystem(
     ),
     potential=spin_resolved_pes,  # 也可传标量 PESWrapper
     reduced_mass=collision_mass,
-    magnetic_dipole_coefficient=C_dd,
+    dd_ele_ele_coeff=C_dd,
 )
 potential_grid = ticc.prepare_potential(
     system,
@@ -945,9 +948,10 @@ build_ScattSystem(
 | `A+BC_fine_structure` | `AtomSpec` | `FSMonomerBasis` | `two_J`、`system_parity` | `LambdaPES`、`reduced_mass` |
 | `A+BC_both_fs` | `FSAtomBasis` | `FSMonomerBasis` | `two_J`、`system_parity` | `SpinResolvedAtomDiatomPES`、`reduced_mass` |
 | `AB+CD_fine_structure` | `FSMonomerBasis` | `FSMonomerBasis` | `two_J`、`system_parity` | `PESWrapper` 或 `SpinResolvedDiatomDiatomPES`、`reduced_mass`、可选 `magnetic_dipole_coefficient` |
+| `AB+CD_hyperfine` | `HFSMonomerBasis` | `HFSMonomerBasis` | `two_J`、`system_parity`；完整 CC | `PESWrapper` 或 `SpinResolvedDiatomDiatomPES`、`reduced_mass` |
 | `A+BC_Delves` | `DelvesMonomer` | 省略 | `Jtot`、`system_parity`、`jmax` | `total_potential` |
 
-近似方法为 `Approx.EXACT`、`Approx.CS` 或 `Approx.NNCC`。`K_delta` 仅控制 NNCC 中相邻 `K` 的耦合窗口。场自由精细结构体系 `A+BC_fine_structure` 和 `AB+CD_fine_structure` 也支持这三种方法；非绝热、电场和 Delves 反应散射目前只支持 exact CC。完整分子交换适配仍仅支持 exact CC。
+近似方法为 `Approx.EXACT`、`Approx.CS` 或 `Approx.NNCC`。`K_delta` 仅控制 NNCC 中相邻 `K` 的耦合窗口。场自由精细结构体系 `A+BC_fine_structure` 和 `AB+CD_fine_structure` 也支持这三种方法；超精细、非绝热、电场和 Delves 反应散射目前只支持 exact CC。完整分子交换适配仍仅支持 exact CC。
 
 精细结构的调用保持原接口，在 `build_ScattSystem(...)` 中设置 `approx=Approx.CS`，或 `approx=Approx.NNCC, K_delta=1` 即可。单体能级、精细结构混合系数和 PES 不变；这些近似只改变不同 BF 投影之间的 Coriolis 耦合：
 
@@ -958,7 +962,7 @@ build_ScattSystem(
 
 参数作用域和互斥关系：
 
-- 普通场自由体系传 `Jtot`；精细结构体系传 `two_J`；两者不能同时传入。
+- 普通场自由体系传 `Jtot`；精细结构及超精细体系传 `two_J=2J`；两者不能同时传入。
 - 程序完全根据 `monomer_X`、`monomer_Y` 的具体基组类型自动选择内部散射实现，用户不传 `scattering_type`。
 - `system_parity` 只能取 `-1` 或 `1`。
 - 电场体系使用 `M` 和 `lmax`，不使用 `Jtot/system_parity`。
@@ -1006,7 +1010,7 @@ system = ticc.build_ScattSystem(
     molecule_exchange=+1,
     potential=spin_resolved_pes,
     reduced_mass=collision_mass,
-    magnetic_dipole_coefficient=C_dd,
+    dd_ele_ele_coeff=C_dd,
 )
 ```
 
@@ -1072,7 +1076,9 @@ potential_grid = ticc.prepare_potential(
 )
 ```
 
-`PotentialGrid` 保存 sector、全部径向端点/中点、内部坐标求积点和原始 PES 值；其 `Rmatch` 是最后一个径向边界。格点不变时，同一个对象可用于多个能量，PES 不会在传播期间重复调用。`processes` 只作用于这一步，Fortran 工作进程在批量求值结束后关闭。GPU 传播首次使用该对象时，会把完整的原始 PES 格点复制到所选 GPU 并驻留显存；后续径向窗口直接在设备端切片和收缩，不再逐窗口传输原始 PES。CPU 传播仍直接使用主存中的格点。
+`PotentialGrid` 保存 sector、全部径向端点/中点、内部坐标求积点和原始 PES 值；其 `Rmatch` 是最后一个径向边界。格点不变时，同一个对象可用于多个能量，PES 不会在传播期间重复调用。`processes` 只作用于这一步，Fortran 工作进程在批量求值结束后关闭。多数 GPU 路径将完整原始 PES 驻留设备；2+2 FS 例外：仅取当前径向窗口，不缓存全径向通道矩阵，也不将完整原始 PES 驻留 GPU。
+
+2+2 FS 的自旋分辨收缩保存正 K 振幅和纯角向自旋投影，不生成完整通道对电子核，也不保存负 K 或重复稠密振幅。半区间扭转角积分通过反转两侧轨道 Lambda 的反射项归并，复数势能仍参与完整收缩。`PYTICC_KERNEL_BUDGET_MB`（默认 64 MiB，必须为正有限数）控制收缩临时数组目标；标量核超过此预算时也切换为分批收缩。选择 GPU 时，自旋分辨和标量超预算路径按通道对、径向点和积分网格上传切片，在 GPU 上完成振幅乘积、矩阵乘法与累加，输出保持在设备端；交换投影也在设备端完成。CPU 只负责基函数准备、切片和调度。预算不包括调用方持有的原始 PES、基函数振幅和输出矩阵，也不包括 JAX 编译缓存，因此不是进程总内存或显存硬上限。
 
 势能格点制备始终输出开始和完成信息。Fortran 径向批处理还会按约 10% 的间隔输出真正完成的径向点数、当前 `R` 和累计 wall time，例如：
 
@@ -1104,7 +1110,7 @@ Propagation(
 )
 ```
 
-- `mode="inelastic"` 使用非弹性散射内边界；`"capture"` 使用捕获边界。
+- `mode="inelastic"` 使用非弹性散射内边界；`"capture"` 在内边界对完整 Hermitian 径向矩阵进行局域本征通道对角化，对局域开放通道施加纯入射波、对局域关闭通道施加衰减边界，再变换回传播通道基。
 - `memory_mb` 是传播临时数组的目标内存上限，单位 MiB。
 - `device` 接受 `"auto"`、`"cpu"`、`"gpu"` 或带设备编号的 `"cpu:N"`、`"gpu:N"`。`auto` 优先 GPU、无 GPU 时回退到 CPU；显式平台或编号不可用时直接报错。
 - `print_verbose=True` 输出 INFO 级传播进度。
@@ -1337,7 +1343,7 @@ print_verbose = false
 | `A+BC_both_fs` | `atom`、`diatom`、`two_J`、`system_parity` | `[basis]` 和 `[fine_structure]` | `n_theta` | `E_X_cut_cm`、`E_Y_cut_cm` |
 | `AB+CD_fine_structure` | `diatom_X`、`diatom_Y`、`two_J`、`system_parity` | `[basis_X]`、`[basis_Y]` 和 `[fine_structure]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
 
-普通双原子 `[basis]` 段包含 `r`、`n_dvr`、`n_podvr`、`vmax` 和 `jmax`。场修饰双原子还包含 `lmax`、`n_alpha`，并用 `[electric]` 的 `strength_au` 和 `response_csv` 指定电场与响应数据。
+普通双原子 `[basis]` 段包含 `r`、`n_dvr`、`n_podvr`、`vmax` 和 `jmax`。场修饰双原子不使用 `vmax`，另包含 `lmax`，并用 `[electric]` 的 `strength_au` 和 `response_csv` 指定电场与响应数据。电场 `[channels]` 中的 `E_Y_cut_cm` 可省略，省略时保留完整单体基对应的通道。
 
 非电场 `[channels]` 段需要 `K_cut`，其值为非负整数或字符串 `"none"`；`vmin_X/Y` 和 `exchange_parity_X/Y` 的默认值为 `0`。
 
@@ -1374,7 +1380,6 @@ n_dvr = 100
 n_podvr = 5
 jmax = 8
 lmax = 1
-n_alpha = 3
 
 [electric]
 strength_au = 1.0e-3
@@ -1418,7 +1423,7 @@ energy_unit = "cm-1"
 [fine_structure.diatom]
 two_lambda_abs = 2
 two_S = 1
-two_j_values = [1, 3, 5]
+two_jmax = 5
 reflection_parity = 1
 constants_csv = "constant_2Pi_OH.csv"
 
@@ -1617,3 +1622,21 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 | `element_masses_au` | 按输入顺序返回多个质量 |
 | `reduced_mass` | 两体约化质量 |
 | `report` | `rovib_levels`、`fine_structure_levels`、`channels`、`open_closed`、`k_blocks`、`smatrix` 文本报告命名空间 |
+
+
+超精细 2+2 的完整调用、阈值能量约定和 S 矩阵列标签见 [HYPERFINE_INTERACTION_zh.md](HYPERFINE_INTERACTION_zh.md#完整-cc-散射入口)。
+
+
+## 含核自旋的分子间 ele–nuc DD
+
+`DDMonomer` 指定两个核的质量、核 g 因子及电子 g 因子；
+`EleNucDD` 将两方向的电子–核磁偶极项加入 HFS 2+2 完整 CC。
+使用 `build_ScattSystem(..., dd_ele_nuc=EleNucDD(...))`；
+分子轴在内部固定为核2指向核1，矩阵元解析计算，channel 仍用 $\tau,\epsilon,P,J$。
+详细坐标、球张量公式、解析角积分和使用边界见 [DD_zh.md](DD_zh.md)。
+
+已有电子自旋–电子自旋项的新系数名为 `dd_ele_ele_coeff`（Hartree·bohr³），
+旧名 `magnetic_dipole_coefficient` 保持兼容；两者显式冲突时拒绝输入。
+2+2 FS TOML 对应 `[fine_structure].dd_ele_ele_coeff_au_bohr3`；
+原子–原子 FS TOML 对应根表的 `dd_ele_ele_coeff`，各自旧键仍可使用。
+HFS 目前支持 `dd_ele_nuc`，尚不支持 `dd_ele_ele` 或 FC。

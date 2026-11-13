@@ -29,18 +29,24 @@ class AtomDiatomVBasisElectricSF:
 
     Formula:
         For a channel eta = (alpha,m,l,m_l) with M = m + m_l, define the
-        tensor-grid index g = (p,q_r,q_R,q_delta) and
+        reduced-grid index h = (p,q_r,q_R) and relative azimuth delta_d:
 
-        Q_{eta,g}
+        Q_{eta,h}
           = A_{alpha m}(p,x_{r,q_r})
             P_tilde_l^{m_l}(x_{R,q_R})
-            sqrt(w_{r,q_r} w_{R,q_R} w_{delta,q_delta}/(2 pi)).
+            sqrt(w_{r,q_r} w_{R,q_R}).
 
-        The two real weighted components are
+        The azimuthal projection is evaluated before channel contraction:
 
-        B^cos_{eta,g} = Q_{eta,g} cos(m delta_{q_delta}),
+        F_{k,d} = w_delta[d] cos(k delta_d)/(2 pi),
 
-        B^sin_{eta,g} = Q_{eta,g} sin(m delta_{q_delta}).
+        Vbar_k(R,h) = sum_d F_{k,d} Delta V(R,h,d),
+
+        V_{eta' eta}(R) = sum_h Q_{eta',h} Q_{eta,h}
+                                  Vbar_{|m'-m|}(R,h).
+
+        Here k=0,...,max(m)-min(m). This is an exact rearrangement of the
+        same quadrature, with no truncation of its Fourier orders or channels.
 
         The PODVR radial index p is already a discrete orthonormal
         representation and therefore carries no additional quadrature weight.
@@ -58,20 +64,20 @@ class AtomDiatomVBasisElectricSF:
             (n_podvr,)
         gamma: NDArray[np.float64] - Jacobi angles in radians, shape
             (n_theta_r,n_theta_R,n_delta)
-        B_cos: NDArray[np.float64] - cosine components proportional to
-            cos(m delta), shape
-            (n_channel,prod(grid_shape))
-        B_sin: NDArray[np.float64] - sine components proportional to
-            sin(m delta), shape
-            (n_channel,prod(grid_shape))
+        Q: NDArray[np.float64] - weighted reduced basis Q_{eta,h}, shape
+            (n_channel,n_podvr*n_theta_r*n_theta_R)
+        fourier: NDArray[np.float64] - azimuthal weights F_{k,d}, shape
+            (max(m)-min(m)+1,n_delta)
+        projections: NDArray[np.int64] - signed m for each channel
     """
 
     n_channel: int
     grid_shape: tuple[int, int, int, int]
     r: NDArray[np.float64]
     gamma: NDArray[np.float64]
-    B_cos: NDArray[np.float64]
-    B_sin: NDArray[np.float64]
+    Q: NDArray[np.float64]
+    fourier: NDArray[np.float64]
+    projections: NDArray[np.int64]
 
 
 # ----------------------------------------------------------------------------------------
@@ -80,12 +86,20 @@ class AtomDiatomVBasisElectricSFDevice:
     """Device-resident electric-field SF contraction basis.
 
     Members:
-        B_cos: jax.Array - cosine weighted basis rows
-        B_sin: jax.Array - sine weighted basis rows
+        Q: jax.Array - reduced basis padded within each m group, shape
+            (n_group,max_group_size,n_reduced_grid)
+        fourier: jax.Array - azimuthal projection weights, shape (n_k,n_delta)
+        left, right: jax.Array - upper-triangular pairs of m-group indices
+        orders: jax.Array - |m_left-m_right| for each group pair
+        positions: jax.Array - original channel order in the padded basis
     """
 
-    B_cos: jax.Array
-    B_sin: jax.Array
+    Q: jax.Array
+    fourier: jax.Array
+    left: jax.Array
+    right: jax.Array
+    orders: jax.Array
+    positions: jax.Array
 
 
 # ----------------------------------------------------------------------------------------
@@ -118,14 +132,15 @@ def build_AtomDiatomVBasisElectricSF(
             cos[(m-m')delta]
             Delta V(R,r_p,gamma).
 
-        The returned cosine and sine arrays use
+        The relative-azimuth sum is factored using
 
         cos[(m-m')delta]
           = cos(m delta) cos(m' delta)
             + sin(m delta) sin(m' delta),
 
-        and contain the square roots of all three angular quadrature weights
-        and of 1/(2 pi). A half-interval delta rule is valid only when its
+        Q contains sqrt(w_r w_R); the Fourier weights contain
+        w_delta/(2 pi). No relative-azimuth axis is repeated in Q.
+        A half-interval delta rule is valid only when its
         weights represent the complete [0,2 pi) integral, for example by
         doubling paired weights.
 
@@ -158,13 +173,12 @@ def build_AtomDiatomVBasisElectricSF(
 
     amplitudes: dict[int, NDArray[np.float64]] = {}
     angular_R: dict[tuple[int, int], NDArray[np.float64]] = {}
-    azimuthal: dict[int, tuple[NDArray[np.float64], NDArray[np.float64]]] = {}
     sqrt_w_R = np.sqrt(w_R)
-    sqrt_w_delta = np.sqrt(w_delta / (2.0 * np.pi))
     grid_shape = (monomer_basis.grids.size, x_r.size, x_R.size, delta_values.size)
-    n_grid = prod(grid_shape)
-    B_cos = np.empty((basis.n_channel, n_grid), dtype=np.float64)
-    B_sin = np.empty_like(B_cos)
+    Q = np.empty((basis.n_channel, prod(grid_shape[:-1])), dtype=np.float64)
+    projections = np.asarray([channel.m for channel in basis], dtype=np.int64)
+    max_order = int(np.ptp(projections)) if projections.size else 0
+    fourier = np.cos(np.arange(max_order + 1)[:, None] * delta_values) * (w_delta / (2.0 * np.pi))
 
     for channel_index, channel in enumerate(basis):
         block = monomer_basis.block(channel.m)
@@ -174,16 +188,7 @@ def build_AtomDiatomVBasisElectricSF(
         angular_key = (channel.l, channel.m_l)
         if angular_key not in angular_R:
             angular_R[angular_key] = sqrt_w_R * np.asarray(norm_YjK(channel.l, channel.m_l, x_R), dtype=np.float64)
-        if channel.m not in azimuthal:
-            azimuthal[channel.m] = (
-                sqrt_w_delta * np.cos(channel.m * delta_values),
-                sqrt_w_delta * np.sin(channel.m * delta_values),
-            )
-
-        radial_angular = amplitudes[channel.m][channel.alpha, :, :, None, None] * angular_R[angular_key][None, None, :, None]
-        phase_cos, phase_sin = azimuthal[channel.m]
-        B_cos[channel_index] = (radial_angular * phase_cos[None, None, None, :]).reshape(-1)
-        B_sin[channel_index] = (radial_angular * phase_sin[None, None, None, :]).reshape(-1)
+        Q[channel_index] = (amplitudes[channel.m][channel.alpha, :, :, None] * angular_R[angular_key][None, None, :]).reshape(-1)
 
     sin_theta_r = np.sqrt(np.clip(1.0 - x_r**2, 0.0, None))
     sin_theta_R = np.sqrt(np.clip(1.0 - x_R**2, 0.0, None))
@@ -196,8 +201,9 @@ def build_AtomDiatomVBasisElectricSF(
         grid_shape=grid_shape,
         r=np.asarray(monomer_basis.grids, dtype=np.float64),
         gamma=gamma,
-        B_cos=np.ascontiguousarray(B_cos),
-        B_sin=np.ascontiguousarray(B_sin),
+        Q=Q,
+        fourier=fourier,
+        projections=projections,
     )
 
 
@@ -217,10 +223,10 @@ def contract_electric_sf(
         For real Delta V(R,g), the SF matrix is evaluated entirely with real
         arrays:
 
-        V_{eta' eta}(R)
-          = sum_g Delta V(R,g)
-            [B^cos_{eta',g} B^cos_{eta,g}
-             + B^sin_{eta',g} B^sin_{eta,g}],
+        Vbar_k(R,h) = sum_d fourier[k,d] Delta V(R,h,d),
+
+        V_{eta' eta}(R) = sum_h Q[eta',h] Q[eta,h]
+                                  Vbar_{|m'-m|}(R,h),
 
         using
 
@@ -257,23 +263,43 @@ def contract_electric_sf(
         raise ValueError(message)
     indices = tuple(range(V_basis.n_channel)) if channel_indices is None else tuple(channel_indices)
     positions = np.asarray(indices, dtype=np.int64)
-    B_cos = V_basis.B_cos[positions]
-    B_sin = V_basis.B_sin[positions]
+    Q = V_basis.Q[positions]
+    projections = V_basis.projections[positions]
+    moments = np.einsum("rhd,kd->rkh", batches.reshape(batches.shape[0], -1, V_basis.grid_shape[-1]), V_basis.fourier, optimize=True)
+    groups = [np.flatnonzero(projections == m) for m in np.unique(projections)]
     Vmat = np.empty((batches.shape[0], len(indices), len(indices)), dtype=np.float64)
-    for radial_index, values_at_R in enumerate(batches):
-        matrix = (B_cos * values_at_R[None, :]) @ B_cos.T
-        matrix += (B_sin * values_at_R[None, :]) @ B_sin.T
-        Vmat[radial_index] = 0.5 * (matrix + matrix.T)
+    for left_index, rows in enumerate(groups):
+        for columns in groups[left_index:]:
+            order = abs(int(projections[rows[0]] - projections[columns[0]]))
+            block = (Q[rows][None, :, :] * moments[:, order, None, :]) @ Q[columns].T
+            Vmat[:, rows[:, None], columns] = block
+            Vmat[:, columns[:, None], rows] = np.swapaxes(block, -2, -1)
+    Vmat = 0.5 * (Vmat + np.swapaxes(Vmat, -2, -1))
     return Vmat if batched else Vmat[0]
 
 
 # ----------------------------------------------------------------------------------------
 @jax.jit
-def _contract_electric_sf_device(B_cos: jax.Array, B_sin: jax.Array, potential: jax.Array) -> jax.Array:
-    """Contract one electric-field SF interaction batch on a JAX device."""
-    Vmat = (potential[:, None, :] * B_cos[None, :, :]) @ B_cos.T
-    Vmat += (potential[:, None, :] * B_sin[None, :, :]) @ B_sin.T
-    return 0.5 * (Vmat + jnp.swapaxes(Vmat, -2, -1))
+def _contract_electric_sf_device(
+    Q: jax.Array,
+    fourier: jax.Array,
+    left: jax.Array,
+    right: jax.Array,
+    orders: jax.Array,
+    positions: jax.Array,
+    potential: jax.Array,
+) -> jax.Array:
+    """Project delta once, then evaluate all upper-triangular m-group products."""
+    moments = jnp.einsum("rhd,kd->rkh", potential, fourier)
+    blocks = (moments[:, orders, None, :] * Q[left][None, :, :, :]) @ jnp.swapaxes(Q[right], -2, -1)
+    width = Q.shape[1]
+    rows = left[:, None] * width + jnp.arange(width)
+    columns = right[:, None] * width + jnp.arange(width)
+    matrix = jnp.zeros((potential.shape[0], Q.shape[0] * width, Q.shape[0] * width), dtype=Q.dtype)
+    matrix = matrix.at[:, rows[:, :, None], columns[:, None, :]].set(blocks)
+    matrix = matrix.at[:, columns[:, None, :], rows[:, :, None]].set(blocks)
+    matrix = matrix[:, positions[:, None], positions[None, :]]
+    return 0.5 * (matrix + jnp.swapaxes(matrix, -2, -1))
 
 
 # ----------------------------------------------------------------------------------------
@@ -287,9 +313,23 @@ def device_basis_electric_sf(V_basis: AtomDiatomVBasisElectricSF, device: JaxDev
     Returns:
         basis_device: AtomDiatomVBasisElectricSFDevice - device basis arrays
     """
+    projections = np.unique(V_basis.projections)
+    groups = [np.flatnonzero(V_basis.projections == m) for m in projections]
+    width = max((group.size for group in groups), default=0)
+    Q = np.zeros((len(groups), width, V_basis.Q.shape[1]), dtype=np.float64)
+    positions = np.empty(V_basis.n_channel, dtype=np.int64)
+    for index, group in enumerate(groups):
+        Q[index, : group.size] = V_basis.Q[group]
+        positions[group] = index * width + np.arange(group.size)
+    left, right = np.triu_indices(len(groups))
+    orders = np.abs(projections[left] - projections[right])
     return AtomDiatomVBasisElectricSFDevice(
-        B_cos=jax.device_put(V_basis.B_cos, device),
-        B_sin=jax.device_put(V_basis.B_sin, device),
+        Q=jax.device_put(Q, device),
+        fourier=jax.device_put(V_basis.fourier, device),
+        left=jax.device_put(left, device),
+        right=jax.device_put(right, device),
+        orders=jax.device_put(orders, device),
+        positions=jax.device_put(positions, device),
     )
 
 
@@ -304,8 +344,15 @@ def contract_electric_sf_device(
     r"""Contract an electric-field SF interaction grid on one JAX device.
 
     Formula:
-        V_{eta' eta}(R) = sum_g Delta V(R,g)
-        [B^cos_{eta',g} B^cos_{eta,g} + B^sin_{eta',g} B^sin_{eta,g}].
+        Vbar_k(R,h) = sum_d fourier[k,d] Delta V(R,h,d),
+
+        V_{eta' eta}(R) = sum_h Q[eta',h] Q[eta,h]
+                                  Vbar_{|m'-m|}(R,h).
+
+        Channels are grouped by signed m and zero-padded to a common group
+        size. All upper-triangular group pairs are contracted in one batched
+        matrix multiplication; padding is discarded in the requested channel
+        order. No channels or azimuthal orders are dropped.
 
     Inputs:
         V_basis: AtomDiatomVBasisElectricSF - host basis metadata
@@ -337,9 +384,13 @@ def contract_electric_sf_device(
         raise ValueError(message)
     positions = np.asarray(indices, dtype=np.int64)
     Vmat = _contract_electric_sf_device(
-        basis_device.B_cos[positions],
-        basis_device.B_sin[positions],
-        jax.device_put(batches, device),
+        basis_device.Q,
+        basis_device.fourier,
+        basis_device.left,
+        basis_device.right,
+        basis_device.orders,
+        basis_device.positions[positions],
+        jax.device_put(batches.reshape(batches.shape[0], -1, V_basis.grid_shape[-1]), device),
     )
     return Vmat if batched else Vmat[0]
 

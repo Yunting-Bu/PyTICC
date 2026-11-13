@@ -15,6 +15,7 @@ from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
 from pyticc.fine_structure.atom_diatom import FSAtomDiatomBasis
 from pyticc.fine_structure.channel import FSChannelBasis
 from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
+from pyticc.hyperfine_structure.diatom_diatom import HFSDiatomDiatomBasis
 from pyticc.matrix.centrifugal import (
     get_Umat_BF,
     get_Umat_ElectricSF,
@@ -22,6 +23,7 @@ from pyticc.matrix.centrifugal import (
     get_Umat_FS_AtomDiatom_BF,
     get_Umat_FS_BF,
     get_Umat_FS_DiatomDiatom_BF,
+    get_Umat_HFS_DiatomDiatom_BF,
 )
 from pyticc.system import Approx
 
@@ -29,7 +31,9 @@ HamiltonianArray = NDArray[np.float64] | NDArray[np.complex128]
 Interaction = Callable[[float | NDArray[np.float64]], HamiltonianArray]
 BlockInteraction = Callable[[NDArray[np.float64], tuple[tuple[int, ...], ...]], tuple[HamiltonianArray, ...]]
 DeviceBlockInteraction = Callable[[NDArray[np.float64], tuple[tuple[int, ...], ...], JaxDevice], tuple[jax.Array, ...]]
-ScatteringBasis = ChannelBasis | ChannelBasisElectricSF | FSChannelBasis | FSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis
+ScatteringBasis = (
+    ChannelBasis | ChannelBasisElectricSF | FSChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis
+)
 
 
 # ----------------------------------------------------------------------------------------
@@ -72,8 +76,19 @@ class ScattHamiltonian:
     potential_grid_size: int = 0
 
     def __post_init__(self) -> None:
-        if isinstance(self.basis, ChannelBasis | FSDiatomDiatomBasis) and self.basis.molecule_exchange and self.approx is not Approx.EXACT:
+        if (
+            isinstance(self.basis, ChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis)
+            and self.basis.molecule_exchange
+            and self.approx is not Approx.EXACT
+        ):
             raise ValueError("Molecule-exchange channels currently support only exact CC, not CS/NNCC")
+        if isinstance(self.basis, HFSDiatomDiatomBasis):
+            from pyticc.match.hyperfine import get_Bmat_HFS_DiatomDiatom_BF_to_SF
+
+            if self.approx is not Approx.EXACT:
+                raise ValueError("Hyperfine scattering currently requires exact CC with complete K ladders")
+            if self.basis.n_channel:
+                get_Bmat_HFS_DiatomDiatom_BF_to_SF(self.basis)
         if self.K_delta < 1:
             message = f"K_delta must be positive, but got {self.K_delta}"
             logger.error(message)
@@ -98,6 +113,8 @@ class ScattHamiltonian:
         """
         if isinstance(self.basis, ChannelBasisElectricSF):
             return get_Umat_ElectricSF(self.basis, channel_indices)
+        if isinstance(self.basis, HFSDiatomDiatomBasis):
+            return get_Umat_HFS_DiatomDiatom_BF(self.basis, channel_indices)
         if isinstance(self.basis, FSChannelBasis):
             return get_Umat_FS_BF(self.basis, channel_indices, coriolis=self.approx is not Approx.CS)
         if isinstance(self.basis, FSDiatomDiatomBasis):

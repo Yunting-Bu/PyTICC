@@ -64,7 +64,10 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedDiatomDiatomPES
         ),
         potential=ordered_pes,
         reduced_mass=reduced_mass(mass_X, mass_Y),
-        magnetic_dipole_coefficient=float(fine_structure.get("magnetic_dipole_coefficient_au_bohr3", 0.0)),
+        dd_ele_ele_coeff=None if "dd_ele_ele_coeff_au_bohr3" not in fine_structure else float(fine_structure["dd_ele_ele_coeff_au_bohr3"]),
+        magnetic_dipole_coefficient=(
+            None if "magnetic_dipole_coefficient_au_bohr3" not in fine_structure else float(fine_structure["magnetic_dipole_coefficient_au_bohr3"])
+        ),
     )
 
 

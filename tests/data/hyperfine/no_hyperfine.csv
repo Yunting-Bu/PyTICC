@@ -1,0 +1,12 @@
+# 14N16O v=0; Muller et al. 2015 Table 4, mapped to raw PyTICC tensors.
+# Nucleus 1 is 14N (spin 1), nucleus 2 is 16O (spin 0).
+# a=84.20305,bF=22.3955,c=-58.8904,d=112.60432,cI=.012293,eQq0=-1.8599,eQq2=23.1126 MHz.
+# cI is mapped as I.j: spin_rotation=cI and fermi=bF+cI.
+v,nucleus,constant,value,unit
+0,1,orbital,84.20305,MHz
+0,1,fermi,22.407793,MHz
+0,1,spin_dipole,-19.630133333333,MHz
+0,1,spin_dipole_offdiag,112.60432,MHz
+0,1,spin_rotation,0.012293,MHz
+0,1,quadrupole,-1.1389514931506,MHz
+0,1,quadrupole_offdiag,5.77815,MHz

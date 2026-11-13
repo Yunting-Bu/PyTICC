@@ -94,7 +94,6 @@ def run_electric(config: TomlTable, base: Path, pes: PESWrapper) -> ScatteringRe
         jmax=jmax,
         M=M,
         lmax=lmax,
-        n_alpha=int(required(basis_values, "n_alpha")),
         mass=diatom_reduced_mass,
     )
     system = build_ScattSystem(
@@ -102,7 +101,7 @@ def run_electric(config: TomlTable, base: Path, pes: PESWrapper) -> ScatteringRe
         electric_diatom,
         M=M,
         lmax=lmax,
-        channel=ChannelSpec(E_Y_cut=float(required(channels, "E_Y_cut_cm")) * CM2AU),
+        channel=ChannelSpec(E_Y_cut=float(channels.get("E_Y_cut_cm", float("inf"))) * CM2AU),
         potential=pes,
         reduced_mass=reduced_mass(atom_mass, diatom_mass),
     )

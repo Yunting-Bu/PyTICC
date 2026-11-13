@@ -384,6 +384,10 @@ def build_ChannelBasisElectricSF(
           = E_{alpha m} - E_zero
           <= E_cut.
 
+        The monomer supplies all D_m=n_podvr*(jmax-|m|+1) eigenstates.
+        This optional threshold cutoff is applied after full monomer
+        diagonalization; alpha is only a block-local eigenstate index.
+
         No field-free total-J or parity restriction is applied. A dc electric
         field aligned with SF-Z conserves M, but in general mixes j and parity.
 

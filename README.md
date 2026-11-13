@@ -84,6 +84,15 @@ an error, or `device = "auto"` to fall back to the CPU.
 
 ## Documentation
 
+The optional [terminal interface](ui/README.md) supports mouse and keyboard
+operation locally or over SSH, with project/file selection, monomer levels,
+Python-generated energies, live calculation progress and S-matrix exports:
+
+```bash
+uv sync --project ui --python 3.11 --extra fortran
+uv run --project ui --extra fortran pyticc-ui
+```
+
 See the [Chinese API reference](docs/API_zh.md) for array shapes, units, and
 limitations, and [atomic fine structure](docs/atomic_fine_structure.md) for the
 `A+B_fine_structure` interface.

@@ -1,3 +1,4 @@
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import prod
@@ -11,8 +12,9 @@ from numpy.typing import NDArray
 from pyticc._typing import JaxDevice
 from pyticc.basis.angle import clebsch_gordan_half, norm_reduced_wigner_d_half
 from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
+from pyticc.matrix.interaction.streamed_device import grid_chunk_size, scalar_term
 
-ElectronicKey = tuple[int, int, int, int]
+ElectronicKey = tuple[int, ...]
 
 
 # ----------------------------------------------------------------------------------------
@@ -29,15 +31,21 @@ class FSDiatomDiatomVBasis:
             ``(n_pair,)``
         pair_columns: NDArray[np.int64] - lower-triangle column indices, shape
             ``(n_pair,)``
-        kernel: NDArray[np.float64] - scalar-PES contraction operator with
-            shape ``(n_grid,n_pair)``
+        kernel: NDArray[np.float64] | None - scalar-PES contraction operator,
+            shape ``(n_grid,n_pair)``; absent above the kernel memory budget
+        amplitudes: list | None - sparse weighted positive-K electronic
+            amplitudes retained instead of an oversized packed kernel
+        two_K: NDArray[np.int64] | None - doubled channel helicities for
+            factorized contraction
     """
 
     n_channel: int
     grid_shape: tuple[int, int, int, int, int]
     pair_rows: NDArray[np.int64]
     pair_columns: NDArray[np.int64]
-    kernel: NDArray[np.float64]
+    kernel: NDArray[np.float64] | None
+    amplitudes: list[dict[ElectronicKey, NDArray[np.complex128]]] | None = None
+    two_K: NDArray[np.int64] | None = None
 
 
 # ----------------------------------------------------------------------------------------
@@ -52,7 +60,7 @@ class FSDiatomDiatomVBasisDevice:
         kernel: jax.Array - complete packed kernel, shape ``(n_grid,n_pair)``
     """
 
-    kernel: jax.Array
+    kernel: jax.Array | None
 
 
 # ----------------------------------------------------------------------------------------
@@ -147,8 +155,6 @@ def _primitive_amplitudes(
     theta_weights_Y: NDArray[np.float64],
     phi: NDArray[np.float64],
     phi_weights: NDArray[np.float64],
-    *,
-    helicity_sign: int = 1,
 ) -> tuple[tuple[int, int, int, int, int], list[dict[ElectronicKey, NDArray[np.complex128]]]]:
     """Build weighted channel amplitudes resolved by signed primitive state."""
     theta_X = np.asarray(theta_X, dtype=np.float64)
@@ -185,7 +191,7 @@ def _primitive_amplitudes(
                     state_Y.two_j,
                     state_Y.two_omega,
                     channel.two_j12,
-                    helicity_sign * channel.two_K,
+                    channel.two_K,
                 )
                 if angular_key not in angular_cache:
                     angular_cache[angular_key] = _angular_amplitude(
@@ -285,21 +291,61 @@ def prepare(
         phi,
         phi_weights,
     )
+    return _prepare_amplitudes(basis.n_channel, grid_shape, amplitudes, np.asarray([channel.two_K for channel in basis], dtype=np.int64))
+
+
+def _prepare_amplitudes(
+    n_channel: int,
+    grid_shape: tuple[int, int, int, int, int],
+    amplitudes: list[dict[ElectronicKey, NDArray[np.complex128]]],
+    two_K: NDArray[np.int64],
+) -> FSDiatomDiatomVBasis:
+    r"""Pack a scalar operator from weighted amplitudes with orthogonal spectator keys.
+
+    Formula:
+        kernel[g,(c,d)]=delta(K_c,K_d) Re[sum_e conj(A[c,e,g]) A[d,e,g]]/pi.
+        The first four e labels are (2Lambda_X,2Sigma_X,2Lambda_Y,2Sigma_Y).
+        Optional trailing labels resolve orthonormal spectator states and
+        must match exactly. A includes normalized rotor functions, vibration,
+        and quadrature weights; the potential contraction has energy units.
+
+    Inputs:
+        n_channel: int - number of orthonormal BF channels
+        grid_shape: tuple - (r_X,r_Y,theta_X,theta_Y,phi) sizes
+        amplitudes: list[dict] - weighted complex amplitudes per channel
+        two_K: array - doubled channel BF projections, shape (n_channel,)
+
+    Returns:
+        prepared: FSDiatomDiatomVBasis - packed or sparse scalar kernel
+    """
     n_grid = prod(grid_shape)
 
-    pair_rows, pair_columns = np.tril_indices(basis.n_channel)
+    pair_rows, pair_columns = np.tril_indices(n_channel)
+    budget = float(os.environ.get("PYTICC_KERNEL_BUDGET_MB", "64"))
+    if not np.isfinite(budget) or budget <= 0:
+        raise ValueError("PYTICC_KERNEL_BUDGET_MB must be finite and positive")
+    if n_grid * pair_rows.size * 8 > budget * 1024**2:
+        return FSDiatomDiatomVBasis(
+            n_channel,
+            grid_shape,
+            pair_rows,
+            pair_columns,
+            None,
+            amplitudes,
+            two_K,
+        )
     kernel = np.zeros((n_grid, pair_rows.size), dtype=np.float64)
     for pair_index, (row, column) in enumerate(zip(pair_rows, pair_columns, strict=True)):
         row_index = int(row)
         column_index = int(column)
-        if basis[row_index].two_K != basis[column_index].two_K:
+        if two_K[row_index] != two_K[column_index]:
             continue
         common_electronic_states = amplitudes[row_index].keys() & amplitudes[column_index].keys()
         for electronic_key in common_electronic_states:
             kernel[:, pair_index] += np.real(np.conjugate(amplitudes[row_index][electronic_key]) * amplitudes[column_index][electronic_key])
     kernel *= 1.0 / np.pi
     return FSDiatomDiatomVBasis(
-        n_channel=basis.n_channel,
+        n_channel=n_channel,
         grid_shape=grid_shape,
         pair_rows=np.asarray(pair_rows, dtype=np.int64),
         pair_columns=np.asarray(pair_columns, dtype=np.int64),
@@ -384,6 +430,26 @@ def contract(
     host_batches = np.asarray(batches, dtype=np.float64)
     indices = tuple(range(V_basis.n_channel)) if channel_indices is None else tuple(channel_indices)
     pair_rows, pair_columns, packed = _packed_positions(V_basis.n_channel, indices)
+    if V_basis.kernel is None:
+        budget = float(os.environ.get("PYTICC_KERNEL_BUDGET_MB", "64"))
+        if not np.isfinite(budget) or budget <= 0:
+            raise ValueError("PYTICC_KERNEL_BUDGET_MB must be finite and positive")
+        chunk = max(1, int(budget * 1024**2 // 128))
+        matrix = np.zeros((host_batches.shape[0], len(indices), len(indices)))
+        for row, column in zip(pair_rows, pair_columns, strict=True):
+            bra, ket = indices[row], indices[column]
+            if V_basis.two_K[bra] != V_basis.two_K[ket]:
+                continue
+            left, right = V_basis.amplitudes[bra], V_basis.amplitudes[ket]
+            for first in range(0, host_batches.shape[1], chunk):
+                last = min(first + chunk, host_batches.shape[1])
+                factor = np.zeros(last - first)
+                for key in left.keys() & right.keys():
+                    factor += np.real(np.conjugate(left[key][first:last]) * right[key][first:last]) / np.pi
+                for radial in range(host_batches.shape[0]):
+                    matrix[radial, row, column] += np.dot(host_batches[radial, first:last], factor)
+            matrix[:, column, row] = matrix[:, row, column]
+        return matrix if batched else matrix[0]
     contracted = host_batches @ V_basis.kernel[:, packed]
     matrix = np.zeros((host_batches.shape[0], len(indices), len(indices)), dtype=np.float64)
     matrix[:, pair_rows, pair_columns] = contracted
@@ -397,7 +463,7 @@ def contract(
 # ----------------------------------------------------------------------------------------
 def device_basis(V_basis: FSDiatomDiatomVBasis, device: JaxDevice) -> FSDiatomDiatomVBasisDevice:
     """Copy a packed scalar two-FS-diatom kernel to one JAX device."""
-    return FSDiatomDiatomVBasisDevice(kernel=jax.device_put(V_basis.kernel, device))
+    return FSDiatomDiatomVBasisDevice(kernel=None if V_basis.kernel is None else jax.device_put(V_basis.kernel, device))
 
 
 # ----------------------------------------------------------------------------------------
@@ -438,6 +504,34 @@ def contract_device(
     batches, batched = _potential_batches(V_basis, potential)
     indices = tuple(range(V_basis.n_channel)) if channel_indices is None else tuple(channel_indices)
     pair_rows, pair_columns, packed = _packed_positions(V_basis.n_channel, indices)
+    if V_basis.kernel is None:
+        n_R, n_grid = batches.shape
+        chunk = grid_chunk_size(n_grid, 16, min(16, n_R))
+        selected = np.asarray(indices)
+        active = V_basis.two_K[selected[pair_rows]] == V_basis.two_K[selected[pair_columns]]
+        rows, columns = pair_rows[active], pair_columns[active]
+        matrix = jnp.zeros((n_R, len(indices), len(indices)), dtype=jnp.float64, device=device)
+        for first_pair in range(0, len(rows), 16):
+            rr, cc = rows[first_pair : first_pair + 16], columns[first_pair : first_pair + 16]
+            left = [V_basis.amplitudes[indices[i]] for i in rr]
+            right = [V_basis.amplitudes[indices[i]] for i in cc]
+            keys = sorted({key for a, b in zip(left, right, strict=True) for key in a.keys() & b.keys()})
+            for radial in range(0, n_R, 16):
+                stop = min(radial + 16, n_R)
+                values = jnp.zeros((stop - radial, len(rr)), dtype=jnp.float64, device=device)
+                for first in range(0, n_grid, chunk):
+                    last = min(first + chunk, n_grid)
+                    zero = np.zeros(last - first, dtype=np.complex128)
+                    w = jax.device_put(batches[radial:stop, first:last], device)
+                    for key in keys:
+                        aa = jax.device_put(np.stack([a[key][first:last] if key in a else zero for a in left]), device)
+                        bb = jax.device_put(np.stack([b[key][first:last] if key in b else zero for b in right]), device)
+                        values = values + scalar_term(aa, bb, w)
+                        values.block_until_ready()
+                matrix = matrix.at[radial:stop, rr, cc].set(values)
+                matrix = matrix.at[radial:stop, cc, rr].set(values)
+                matrix.block_until_ready()
+        return matrix if batched else matrix[0]
     potential_device = jax.device_put(batches, device)
     contracted = _contract_device(potential_device, basis_device.kernel[:, packed])
     matrix = jnp.zeros((potential_device.shape[0], len(indices), len(indices)), dtype=jnp.float64, device=device)

@@ -11,6 +11,7 @@ from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
 from pyticc.fine_structure.atom_diatom import FSAtomDiatomBasis
 from pyticc.fine_structure.channel import FSChannelBasis
 from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
+from pyticc.hyperfine_structure.diatom_diatom import HFSDiatomDiatomBasis
 from pyticc.match.asymptotic import (
     get_Bmat_BF_to_SF,
     get_Bmat_FS_AtomAtom_BF_to_SF,
@@ -21,6 +22,7 @@ from pyticc.match.asymptotic import (
 )
 from pyticc.match.delves import build_delves_asymptotic_basis, transform_logD_to_delves_channels
 from pyticc.match.delves_bessel import get_delves_Smat
+from pyticc.match.hyperfine import get_Bmat_HFS_DiatomDiatom_BF_to_SF
 from pyticc.match.smatrix import get_Smat
 from pyticc.pes.total import TotalPES
 from pyticc.propagation.delves import DelvesPropagationResult
@@ -30,7 +32,7 @@ from pyticc.system import Approx
 
 # ----------------------------------------------------------------------------------------
 def finalize_scattering(
-    basis: ChannelBasis | ChannelBasisElectricSF | FSChannelBasis | FSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis,
+    basis: ChannelBasis | ChannelBasisElectricSF | FSChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis,
     Y_propagated: LogDArray,
     Etot: EnergyInput,
     reduced_mass: float,
@@ -72,6 +74,9 @@ def finalize_scattering(
         asymptotic_transform = np.eye(basis.n_channel, dtype=np.float64)
         L = np.asarray([channel.l for channel in basis], dtype=np.float64)
         Y_asymptotic = Y_array
+    elif isinstance(basis, HFSDiatomDiatomBasis):
+        asymptotic_transform, L = get_Bmat_HFS_DiatomDiatom_BF_to_SF(basis)
+        Y_asymptotic = transform_logD_BF_to_SF(Y_array, asymptotic_transform)
     elif isinstance(basis, FSChannelBasis):
         asymptotic_transform, L = get_Bmat_FS_BF_to_SF(basis)
         Y_asymptotic = transform_logD_BF_to_SF(Y_array, asymptotic_transform)
@@ -146,6 +151,7 @@ def finalize_reactive_scattering(
         propagation.surface_coefficients,
         propagation.Y_final,
         channels,
+        reference_coefficients=propagation.surface_reference_coefficients,
     )
     Smat = get_delves_Smat(Y_asymptotic, energies, basis, channels)
     return ReactiveScatteringResult(

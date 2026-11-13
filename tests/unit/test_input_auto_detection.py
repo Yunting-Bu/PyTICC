@@ -76,7 +76,8 @@ def test_toml_type_detection_uses_physics_sections() -> None:
 
 
 # ----------------------------------------------------------------------------------------
-def test_both_fine_structure_toml_builds_system(tmp_path: Path) -> None:
+@pytest.mark.parametrize("selection", [{"two_jmax": 0}, {"two_j_values": [0]}])
+def test_both_fine_structure_toml_builds_system(tmp_path: Path, selection) -> None:
     config = {
         "type": "A+BC",
         "atom": "O",
@@ -97,7 +98,7 @@ def test_both_fine_structure_toml_builds_system(tmp_path: Path) -> None:
             "diatom": {
                 "two_lambda_abs": 0,
                 "two_S": 0,
-                "two_j_values": [0],
+                **selection,
                 "reflection_parity": 1,
                 "constants": {"unit": "cm-1", "B": 18.5},
             },

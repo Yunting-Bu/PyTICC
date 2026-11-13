@@ -37,6 +37,9 @@ class DelvesPropagationResult:
             coefficients, shape ``(basis.n_primitive,n_surface)``
         radial_points: NDArray[np.float64] - supplied fixed-sector endpoints,
             shape ``(n_sector+1,)``
+        surface_reference_coefficients: NDArray[np.float64] | None - final
+            mode-0 reference expansion for efficient matching quadrature,
+            shape (n_primitive,n_channel)
     """
 
     Y_final: LogDInput
@@ -45,6 +48,7 @@ class DelvesPropagationResult:
     surface_energies: NDArray[np.float64]
     surface_coefficients: NDArray[np.float64]
     radial_points: NDArray[np.float64]
+    surface_reference_coefficients: NDArray[np.float64] | None = None
 
 
 # ----------------------------------------------------------------------------------------
@@ -184,6 +188,7 @@ def propagate_delves(
         surface_energies=surface_current.energies,
         surface_coefficients=surface_current.coefficients,
         radial_points=radial_points,
+        surface_reference_coefficients=surface_current.reference_coefficients,
     )
 
 

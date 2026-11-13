@@ -36,17 +36,21 @@ class DiatomElectricBlock:
                           C_{pj}^{alpha m} |p>|jm>,
 
         where p labels the PODVR radial grid and alpha labels the eigenstates
-        in ascending energy order.
+        in ascending energy order. The complete finite block is retained:
+
+        D_m = n_podvr * n_j,    n_j = jmax-|m|+1,
+
+        alpha = 0, ..., D_m-1.
 
     Members:
         m: int - SF projection of the diatomic angular momentum
         j_values: NDArray[np.int64] - retained values |m|, ..., jmax,
             shape (n_j,)
         energies: NDArray[np.float64] - absolute dressed-state energies
-            E_{alpha m}, shape (n_alpha,)
+            E_{alpha m}, shape (D_m,)
         coefficients: NDArray[np.float64] - expansion coefficients
             C_{pj}^{alpha m}, indexed as coefficients[p, j_index, alpha],
-            shape (n_podvr, n_j, n_alpha)
+            shape (n_podvr, n_j, D_m)
     """
 
     m: int
@@ -133,7 +137,7 @@ class DiatomElectricBasis:
 
         Returns:
             energies: NDArray[np.float64] - relative energies epsilon_{alpha m},
-                shape (n_alpha,)
+                shape (n_podvr * (jmax-|m|+1),)
         """
         return self.block(m).energies - self.energy_zero
 
@@ -151,7 +155,6 @@ def build_DiatomElectricBasis(
     jmax: int,
     M: int,
     lmax: int,
-    n_alpha: int,
     mass: float,
     energy_zero: float | None = None,
 ) -> DiatomElectricBasis:
@@ -183,6 +186,10 @@ def build_DiatomElectricBasis(
         |phi_{alpha m}> = sum_p sum_j
                           C_{pj}^{alpha m}|p>|jm>.
 
+        All D_m = n_podvr * (jmax-|m|+1) eigenstates are retained in each
+        block, alpha=0,...,D_m-1. No dressed-state count truncation is applied.
+        An optional energy cutoff is applied only during channel construction.
+
         Because X^(n,m) depends on m only through |m| and m^2,
 
         H^(m) = H^(-m),   E_{alpha m} = E_{alpha,-m}.
@@ -202,8 +209,6 @@ def build_DiatomElectricBasis(
         jmax: int - largest primitive diatomic angular momentum
         M: int - conserved total SF projection used to select m
         lmax: int - largest end-over-end angular momentum used to select m
-        n_alpha: int - number of lowest dressed states retained in each
-            fixed-m block
         mass: float - diatomic reduced mass mu_r in atomic units
         energy_zero: float | None - common absolute energy zero; if None, use
             the lowest eigenvalue of the m=0 Hamiltonian
@@ -219,7 +224,7 @@ def build_DiatomElectricBasis(
     radial_coefficients = electric_coefficients(response_table.evaluate(grids), electric_strength)
     solved_blocks: dict[int, tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]] = {}
 
-    def build_block(m: int, n_states: int) -> DiatomElectricBlock:
+    def build_block(m: int) -> DiatomElectricBlock:
         abs_m = abs(m)
         if abs_m not in solved_blocks:
             solved_blocks[abs_m] = solve_diatom_electric_block(
@@ -229,17 +234,16 @@ def build_DiatomElectricBasis(
                 m=abs_m,
                 jmax=jmax,
                 mass=mass,
-                n_alpha=n_states,
             )
         j_values, energies, state_coefficients = solved_blocks[abs_m]
         return DiatomElectricBlock(m=m, j_values=j_values, energies=energies, coefficients=state_coefficients)
 
-    blocks = tuple(build_block(m, n_alpha) for m in m_values)
+    blocks = tuple(build_block(m) for m in m_values)
     if energy_zero is None:
         if 0 in m_values:
             zero = float(blocks[m_values.index(0)].energies[0])
         else:
-            zero = float(build_block(0, 1).energies[0])
+            zero = float(build_block(0).energies[0])
     else:
         zero = float(energy_zero)
 
@@ -268,7 +272,6 @@ def prepare_DiatomElectric(
     jmax: int,
     M: int,
     lmax: int,
-    n_alpha: int,
     mass: float,
     energy_zero: float | None = None,
 ) -> DiatomElectricBasis:
@@ -288,8 +291,6 @@ def prepare_DiatomElectric(
         jmax: int - largest primitive diatomic angular momentum
         M: int - conserved total SF projection used to select m
         lmax: int - largest end-over-end angular momentum used to select m
-        n_alpha: int - number of lowest dressed states retained in each
-            fixed-m block
         mass: float - diatomic reduced mass in atomic units
         energy_zero: float | None - common absolute energy zero; if None, use
             the lowest eigenvalue of the m=0 Hamiltonian
@@ -312,7 +313,6 @@ def prepare_DiatomElectric(
         jmax=jmax,
         M=M,
         lmax=lmax,
-        n_alpha=n_alpha,
         mass=mass,
         energy_zero=energy_zero,
     )
@@ -364,7 +364,8 @@ def diatom_electric_amplitude(
     Returns:
         amplitudes: NDArray[np.float64] - reduced amplitudes A_{alpha m}(p,x_q),
             or weighted amplitudes A_bar_{alpha m}(p,q), indexed as
-            amplitudes[alpha, p, q], shape (n_alpha, n_podvr, n_theta)
+            amplitudes[alpha, p, q], shape (D_m, n_podvr, n_theta), where
+            D_m = n_podvr * (jmax-|m|+1) for a complete solved block
     """
     nodes = np.asarray(cos_theta, dtype=np.float64)
     angular_values = np.stack([norm_YjK(int(j), block.m, nodes) for j in block.j_values], axis=0)

@@ -47,7 +47,8 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedAtomAtomPES) ->
         K_delta=K_delta,
         potential=pes,
         reduced_mass=float(required(config, "reduced_mass_amu")) * AMU2AU,
-        magnetic_dipole_coefficient=float(config.get("magnetic_dipole_coefficient", 0.0)),
+        dd_ele_ele_coeff=None if "dd_ele_ele_coeff" not in config else float(config["dd_ele_ele_coeff"]),
+        magnetic_dipole_coefficient=None if "magnetic_dipole_coefficient" not in config else float(config["magnetic_dipole_coefficient"]),
         molecule_exchange=int(config.get("molecule_exchange", 0)),
         channel=ChannelSpec(
             E_X_cut=float(channels.get("E_X_cut_cm", float("inf"))) * CM2AU,

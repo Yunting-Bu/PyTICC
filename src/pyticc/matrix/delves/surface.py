@@ -12,7 +12,7 @@ from pyticc.basis.delves import (
 )
 from pyticc.matrix.delves.coupling import _get_HSmat_delves_source
 from pyticc.matrix.delves.geometry import asymptotic_potential, get_Vgrid_delves, mass_scale
-from pyticc.matrix.delves.hamiltonian import _get_Hmat_delves_grid
+from pyticc.matrix.delves.hamiltonian import _get_channel_Hmat_delves_grid, _get_Hmat_delves_grid
 from pyticc.pes.total import TotalPES
 
 
@@ -21,9 +21,16 @@ def get_surface_matrices_delves(
     basis: DelvesBasis,
     total_pes: TotalPES,
     rho: float,
+    *,
+    coefficients: NDArray[np.float64] | None = None,
+    reference_energies: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     r"""
-    Assemble the full multiple-arrangement primitive surface matrices.
+    Assemble multiple-arrangement surface matrices, optionally directly in channels.
+
+    With mode-0 reference eigenvectors ``B=coefficients``, the sine expansion
+    is contracted before quadrature. Only channel-sized matrices are allocated.
+    Without coefficients this function constructs primitive matrices for diagnostics.
 
     Matrix indices follow ``basis.angular_qns`` and then the consecutive sine
     index n=1,...,n_sine. Same-arrangement blocks use the direct primitive
@@ -46,6 +53,17 @@ def get_surface_matrices_delves(
 
         H_ab^(a-grid) = H_ref^(a) S_ab + DeltaV_ab^(a) + C_ab^(a).
 
+        For reference channel Q=(a,v,j,K), define the normalized finite-rho
+        radial function f_Q(theta)=sum_n u_n(theta) B_(a,j,K,n),Q, where
+        integral u_n u_m dtheta=delta_nm. Direct contracted assembly evaluates
+
+        H_QQ' = epsilon_Q S_QQ' + <Q|V_total-V_ref^(a)+T_Cor|Q'>,
+        S_QQ' = <Q|Q'>,
+
+        using the same theta and angular quadrature and directed cross-arrangement
+        Jacobian as the primitive path. It gives B^T H_primitive B and
+        B^T S_primitive B without forming either primitive matrix.
+
         When exchange_parity p=+/-1, only arrangements 1 and 2 are explicit.
         ABC's omitted exchange image is then added to arrangement 2:
 
@@ -61,10 +79,16 @@ def get_surface_matrices_delves(
         total_pes: TotalPES - total PES using physical bonds in bohr and
             returning Hartree
         rho: float - positive hyperradius in bohr
+        coefficients: NDArray[np.float64] | None - mode-0 reference eigenvectors
+            in primitive order, shape (n_primitive,n_channel); each column has
+            support only in its own (a,j,K) block
+        reference_energies: NDArray[np.float64] | None - corresponding finite-rho
+            reference eigenvalues in Hartree, shape (n_channel,)
 
     Returns:
         H: NDArray[np.float64] - real symmetric primitive surface Hamiltonian
-            in Hartree, shape ``(basis.n_primitive,basis.n_primitive)``
+            in Hartree, shape (n_channel,n_channel) when coefficients are supplied,
+            otherwise (n_primitive,n_primitive)
         S: NDArray[np.float64] - real symmetric primitive overlap matrix with
             the same shape
     """
@@ -75,7 +99,16 @@ def get_surface_matrices_delves(
 
     arrangements = tuple(dict.fromkeys(arrangement for arrangement, _, _ in basis.angular_qns))
     blocks = _arrangement_slices(basis, arrangements)
-    H = np.zeros((basis.n_primitive, basis.n_primitive), dtype=np.float64)
+    if (coefficients is None) != (reference_energies is None):
+        raise ValueError("coefficients and reference_energies must be supplied together")
+    if coefficients is not None:
+        if coefficients.shape != (basis.n_primitive, basis.n_channel) or not np.all(np.isfinite(coefficients)):
+            raise ValueError("coefficients must contain finite mode-0 reference eigenvectors with shape (n_primitive,n_channel)")
+        assert reference_energies is not None
+        if reference_energies.shape != (basis.n_channel,) or not np.all(np.isfinite(reference_energies)):
+            raise ValueError("reference_energies must contain finite values with shape (n_channel,)")
+    size = basis.n_primitive if coefficients is None else coefficients.shape[1]
+    H = np.zeros((size, size), dtype=np.float64)
     S = np.zeros_like(H)
 
     theta, theta_weights, sine_values = delves_theta_basis(basis, rho)
@@ -89,6 +122,24 @@ def get_surface_matrices_delves(
         qns = tuple((j, K) for value_arrangement, j, K in basis.angular_qns if value_arrangement == arrangement)
         total_grids[arrangement] = get_Vgrid_delves(total_pes, rho, arrangement, theta, cos_gamma, basis.mass)
         references[arrangement] = reference_potential(arrangement, rho * np.sin(theta))
+        if coefficients is not None:
+            assert reference_energies is not None
+            H_aa, S_aa = _get_channel_Hmat_delves_grid(
+                basis,
+                rho,
+                arrangement,
+                coefficients,
+                reference_energies,
+                theta,
+                theta_weights,
+                sine_values,
+                gamma_weights,
+                angular_values,
+                total_grids[arrangement] - references[arrangement][:, None],
+            )
+            H += H_aa
+            S += S_aa
+            continue
         H[block, block] = _get_Hmat_delves_grid(
             basis,
             rho,
@@ -113,6 +164,8 @@ def get_surface_matrices_delves(
                 arrangement_b,
                 total_grid=total_grids[arrangement_a],
                 reference=references[arrangement_a],
+                coefficients=coefficients,
+                reference_energies=reference_energies,
             )
             H_ba, S_ba = _get_HSmat_delves_source(
                 basis,
@@ -122,9 +175,15 @@ def get_surface_matrices_delves(
                 arrangement_a,
                 total_grid=total_grids[arrangement_b],
                 reference=references[arrangement_b],
+                coefficients=coefficients,
+                reference_energies=reference_energies,
             )
             H_block = 0.5 * (H_ab + H_ba.T)
             S_block = 0.5 * (S_ab + S_ba.T)
+            if coefficients is not None:
+                H += H_block + H_block.T
+                S += S_block + S_block.T
+                continue
             block_a = blocks[arrangement_a]
             block_b = blocks[arrangement_b]
             H[block_a, block_b] = H_block
@@ -145,7 +204,13 @@ def get_surface_matrices_delves(
             3,
             total_grid=total_grids[2],
             reference=references[2],
+            coefficients=coefficients,
+            reference_energies=reference_energies,
         )
+        if coefficients is not None:
+            H += 0.5 * (H_23 + H_23.T)
+            S += 0.5 * (S_23 + S_23.T)
+            return 0.5 * (H + H.T), 0.5 * (S + S.T)
         block_2 = blocks[2]
         H[block_2, block_2] += 0.5 * (H_23 + H_23.T)
         S[block_2, block_2] += 0.5 * (S_23 + S_23.T)

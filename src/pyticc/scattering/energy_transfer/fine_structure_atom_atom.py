@@ -6,7 +6,7 @@ import numpy as np
 
 from pyticc._typing import JaxDevice
 from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
-from pyticc.matrix.interaction.fs_atom_atom import magnetic_dipole_matrix, prepare_fs_atom_atom_vbasis
+from pyticc.matrix.interaction.fs_atom_atom import dd_ele_ele_matrix, prepare_fs_atom_atom_vbasis
 from pyticc.pes.spin_resolved_atom_atom import SpinResolvedAtomAtomPES
 from pyticc.scattering.hamiltonian import ScattHamiltonian
 from pyticc.scattering.potential import PotentialGrid, _potential_radial_grid, _require_type
@@ -67,7 +67,7 @@ def build_hamiltonian(system: ScattSystem, *, potential_grid: PotentialGrid | No
         if any(not np.array_equal(potential_grid.coordinate(name), labels) for name, labels in expected):
             raise ValueError("Cached atomic PES has different electronic-axis ordering")
     vbasis = prepare_fs_atom_atom_vbasis(system.basis, system.potential)
-    dipole = system.magnetic_dipole_coefficient * magnetic_dipole_matrix(system.basis, vbasis)
+    dipole = system.dd_ele_ele_coeff * dd_ele_ele_matrix(system.basis, vbasis)
 
     def interaction(radial):
         values = system.potential.evaluate(radial) if potential_grid is None else potential_grid.take(radial)

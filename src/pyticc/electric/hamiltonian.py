@@ -16,7 +16,6 @@ def solve_diatom_electric_block(
     m: int,
     jmax: int,
     mass: float,
-    n_alpha: int,
 ) -> tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]:
     r"""
     Build and diagonalize one fixed-m monomer Hamiltonian.
@@ -40,6 +39,11 @@ def solve_diatom_electric_block(
         sum_{pj} H_{p'j',pj}^{(m)} C_{pj}^{alpha m}
           = E_{alpha m} C_{p'j'}^{alpha m}.
 
+        All D_m = n_podvr * (jmax-|m|+1) eigenstates are retained, with
+        alpha=0,...,D_m-1. The square eigenvector matrix is a complete
+        orthogonal transformation within this finite PODVR times j space.
+        Channel-energy selection is performed later by the channel builder.
+
     Inputs:
         h_reference: NDArray[np.float64] - zero-field radial Hamiltonian
             H^(PO) on the PODVR grid, shape (n_podvr, n_podvr)
@@ -49,15 +53,14 @@ def solve_diatom_electric_block(
         m: int - fixed SF projection
         jmax: int - largest primitive diatomic angular momentum
         mass: float - diatomic reduced mass mu_r in atomic units
-        n_alpha: int - number of lowest eigenstates to retain
 
     Returns:
         j_values: NDArray[np.int64] - retained angular momenta |m|, ..., jmax,
             shape (n_j,)
         energies: NDArray[np.float64] - dressed energies E_{alpha m},
-            shape (n_alpha,)
+            shape (D_m,)
         coefficients: NDArray[np.float64] - eigenvectors C_{pj}^{alpha m},
-            shape (n_podvr, n_j, n_alpha)
+            shape (n_podvr, n_j, D_m)
     """
     j_values = np.arange(abs(m), jmax + 1, dtype=np.int64)
     dimension = grids.size * j_values.size
@@ -67,9 +70,9 @@ def solve_diatom_electric_block(
     for radial_coefficient, orientation_matrix in zip(electric_coefficients_grid, rotor_orientation_moment_matrices(jmax, m), strict=True):
         hamiltonian += np.kron(np.diag(radial_coefficient), orientation_matrix)
 
-    energies, eigenvectors = eigh(hamiltonian, subset_by_index=(0, n_alpha - 1))
+    energies, eigenvectors = eigh(hamiltonian)
     eigenvectors = phase_fix(eigenvectors)
-    coefficients = eigenvectors.reshape(grids.size, j_values.size, n_alpha)
+    coefficients = eigenvectors.reshape(grids.size, j_values.size, dimension)
     return j_values, energies, coefficients
 
 

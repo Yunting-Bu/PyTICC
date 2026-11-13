@@ -2,9 +2,73 @@ import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
-from pyticc.basis.delves import DelvesBasis, delves_angular_basis, delves_theta_basis
+from pyticc.basis.delves import DelvesBasis, _coefficient_blocks, delves_angular_basis, delves_theta_basis
 from pyticc.matrix.delves.geometry import get_Vgrid_delves, mass_scale
 from pyticc.pes.total import TotalPES
+
+
+def _get_channel_Hmat_delves_grid(
+    basis: DelvesBasis,
+    rho: float,
+    arrangement: int,
+    coefficients: NDArray[np.float64],
+    reference_energies: NDArray[np.float64],
+    theta: NDArray[np.float64],
+    theta_weights: NDArray[np.float64],
+    sine_values: NDArray[np.float64],
+    gamma_weights: NDArray[np.float64],
+    angular_values: NDArray[np.float64],
+    residual: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    r"""
+    Integrate same-arrangement channel blocks from mode-0 reference functions.
+
+    Formula:
+        For Q=(a,v,j,K), f_Q(theta)=sum_n u_n(theta) B_(a,j,K,n),Q,
+        with integral u_n u_m dtheta=delta_nm. On midpoint theta nodes q
+        and Gauss--Legendre x=cos(gamma) nodes p, the residual-potential term is
+
+        V_QQ' = delta_KK' sum_qp w_q w_p f_Q(theta_q) f_Q'(theta_q)
+                    P_tilde_j^K(x_p) P_tilde_j'^K(x_p) DeltaV(q,p),
+
+        where integral_-1^1 P_tilde_j^K P_tilde_j'^K dx=delta_jj', and
+        DeltaV=V_total-V_ref^(a). The direct Hamiltonian is
+
+        H_QQ' = epsilon_Q delta_QQ' + V_QQ'
+             + delta_jj' c_jK,K' sum_q w_q f_Q f_Q' / (2 mu rho^2 cos^2(theta_q)).
+
+        Only K'=K+/-1 contribute: the 0<->1 coefficient is
+        -sqrt(2 J(J+1)j(j+1)); otherwise, with k=min(K,K'), it is
+        -sqrt([J(J+1)-k(k+1)][j(j+1)-k(k+1)]). The direct overlap is
+        S_QQ'=delta_jj' delta_KK' sum_n B_nQ B_nQ'. Indices Q,Q' follow
+        the supplied reference columns; contributions outside arrangement a
+        are zero. Masses are in electron masses, rho in bohr, and H in Hartree.
+    """
+    blocks = _coefficient_blocks(basis, coefficients, arrangement)
+    radial = {qn: sine_values @ block[1] for qn, block in blocks.items()}
+    H = np.zeros((coefficients.shape[1], coefficients.shape[1]), dtype=np.float64)
+    S = np.zeros_like(H)
+    reduced_mass, _ = mass_scale(basis.mass)
+    radial_factor = 1.0 / (2.0 * reduced_mass * rho**2)
+    for (j_a, K_a), (rows, c_a) in blocks.items():
+        H[rows, rows] += reference_energies[rows]
+        S[np.ix_(rows, rows)] += c_a.T @ c_a
+        values_a = radial[j_a, K_a]
+        for (j_b, K_b), (columns, _) in blocks.items():
+            index = np.ix_(rows, columns)
+            values_b = radial[j_b, K_b]
+            if K_a == K_b:
+                angular = angular_values[:, j_a, K_a] * angular_values[:, j_b, K_b]
+                weights = theta_weights * (residual @ (gamma_weights * angular))
+                H[index] += values_a.T @ (weights[:, None] * values_b)
+            elif j_a == j_b and abs(K_a - K_b) == 1:
+                K = min(K_a, K_b)
+                total_rotation = basis.Jtot * (basis.Jtot + 1)
+                rotor = j_a * (j_a + 1)
+                factor = 2.0 * total_rotation * rotor if K == 0 else (total_rotation - K * (K + 1)) * (rotor - K * (K + 1))
+                weights = -np.sqrt(factor) * radial_factor * theta_weights / np.cos(theta) ** 2
+                H[index] += values_a.T @ (weights[:, None] * values_b)
+    return H, S
 
 
 # ----------------------------------------------------------------------------------------

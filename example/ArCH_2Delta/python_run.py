@@ -21,7 +21,7 @@ def main() -> None:
             n_podvr=5,
             vmax=0,
             mass=ticc.reduced_mass(mass_c, mass_h),
-            two_j_values=(3, 5, 7),
+            two_jmax=7,
             two_lambda_abs=4,
             two_S=1,
             constants=root / "constant_2Delta_CH.csv",

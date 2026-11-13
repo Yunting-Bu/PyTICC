@@ -1,3 +1,4 @@
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import prod, sqrt
@@ -12,20 +13,15 @@ from numpy.typing import NDArray
 from pyticc._typing import JaxDevice
 from pyticc.basis.angle import clebsch_gordan_half, norm_reduced_wigner_d_half
 from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
-from pyticc.matrix.interaction.fs_diatom_diatom import _packed_positions, _primitive_amplitudes
+from pyticc.matrix.interaction.fs_diatom_diatom import ElectronicKey, _packed_positions, _primitive_amplitudes
+from pyticc.matrix.interaction.streamed_device import pair_contract
 from pyticc.pes.spin_resolved_diatom_diatom import OrbitalState
 
 
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class SpinResolvedFSDiatomDiatomVBasis:
-    """Packed kernels for ``sum_S P_S tensor W_orb^(S)``.
-
-    ``kernel[g,e,p]`` contracts geometric point ``g`` and electronic PES
-    component ``e=(S,alpha_bra,alpha_ket)`` into lower-triangle channel pair
-    ``p``. The electronic axes are ordered by ``two_total_spins`` and
-    ``orbital_states``.
-    """
+    """Positive-K channel amplitudes and angular-only spin projectors."""
 
     n_channel: int
     grid_shape: tuple[int, int, int, int, int]
@@ -33,7 +29,18 @@ class SpinResolvedFSDiatomDiatomVBasis:
     orbital_states: tuple[OrbitalState, ...]
     pair_rows: NDArray[np.int64]
     pair_columns: NDArray[np.int64]
-    kernel: NDArray[np.complex128]
+    amplitudes: list[dict[ElectronicKey, NDArray[np.complex128]]]
+    projector_keys: NDArray[np.int64]
+    projectors: NDArray[np.complex128]
+    projector_lookup: dict[tuple[int, int, int, int, int], int]
+    orbital_index: dict[tuple[int, int], int]
+    two_K: NDArray[np.int64]
+    dense_amplitudes: NDArray[np.complex128] | None = None
+    term_bra: NDArray[np.int64] | None = None
+    term_ket: NDArray[np.int64] | None = None
+    term_electronic: NDArray[np.int64] | None = None
+    term_mirror: NDArray[np.int64] | None = None
+    term_projector: NDArray[np.complex128] | None = None
 
     @property
     def electronic_shape(self) -> tuple[int, int, int]:
@@ -41,17 +48,18 @@ class SpinResolvedFSDiatomDiatomVBasis:
         n_orbital = len(self.orbital_states)
         return len(self.two_total_spins), n_orbital, n_orbital
 
+    @property
+    def n_electronic(self) -> int:
+        return prod(self.electronic_shape)
+
 
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class SpinResolvedFSDiatomDiatomVBasisDevice:
-    """Host kernel and optional resident copy within the device kernel budget."""
+    """Compatibility handle; factorized contraction stores no device kernel."""
 
-    kernel: NDArray[np.complex128]
+    kernel: NDArray[np.complex128] | None
     resident_kernel: jax.Array | None = None
-
-
-_DEVICE_KERNEL_TARGET_BYTES = 256 * 1024**2
 
 
 # ----------------------------------------------------------------------------------------
@@ -231,7 +239,7 @@ def _spin_dipole_kernel(
 
 
 # ----------------------------------------------------------------------------------------
-def magnetic_dipole_matrix(
+def dd_ele_ele_matrix(
     basis: FSDiatomDiatomBasis,
     theta_X: NDArray[np.float64],
     theta_weights_X: NDArray[np.float64],
@@ -309,6 +317,9 @@ def magnetic_dipole_matrix(
 
 
 # ----------------------------------------------------------------------------------------
+magnetic_dipole_matrix = dd_ele_ele_matrix
+
+
 def prepare(
     basis: FSDiatomDiatomBasis,
     two_total_spins: Sequence[int],
@@ -332,11 +343,75 @@ def prepare(
     matrices ``W^(S)_(alpha',alpha)`` gives the channel interaction. Retaining
     the complex kernel is essential when ``W`` itself has imaginary couplings.
 
-    For K>0 the parity-adapted channel is (|K>+s_eta|-K>)/sqrt(2),
-    s_eta=P epsilon_X epsilon_Y (-1)^(j12-J). Overall Euler integration
-    eliminates opposite-helicity cross terms, leaving
-    (G_K+s_eta' s_eta G_-K)/2. At K=0 only G_0 is used. This averaging
-    is performed on kernels, not by discarding imaginary PES couplings.
+    Channel parity and nonnegative K have already been selected. The PES
+    must obey the fixed-parity interface; no second helicity adaptation occurs.
+    """
+    grid_shape, amplitudes = _primitive_amplitudes(
+        basis,
+        theta_X,
+        theta_weights_X,
+        theta_Y,
+        theta_weights_Y,
+        phi,
+        phi_weights,
+    )
+
+    return _prepare_amplitudes(
+        basis.n_channel,
+        grid_shape,
+        amplitudes,
+        np.asarray([c.two_K for c in basis], dtype=np.int64),
+        basis.monomer_X.two_S,
+        basis.monomer_Y.two_S,
+        two_total_spins,
+        orbital_states,
+        theta_X,
+        theta_Y,
+        phi,
+    )
+
+
+def _prepare_amplitudes(
+    n_channel: int,
+    grid_shape: tuple[int, int, int, int, int],
+    amplitudes: list[dict[ElectronicKey, NDArray[np.complex128]]],
+    two_K: NDArray[np.int64],
+    two_S_X: int,
+    two_S_Y: int,
+    two_total_spins: Sequence[int],
+    orbital_states: Sequence[OrbitalState],
+    theta_X: NDArray[np.float64],
+    theta_Y: NDArray[np.float64],
+    phi: NDArray[np.float64],
+) -> SpinResolvedFSDiatomDiatomVBasis:
+    r"""Prepare electronic spin projectors and contractions for weighted amplitudes.
+
+    Formula:
+        Q^S_(Sigma',Sigma)(g)=<S_X Sigma_X',S_Y Sigma_Y'|P_S|
+          S_X Sigma_X,S_Y Sigma_Y>, with molecular spins rotated to the
+          common BF axis by raw unitary Wigner D matrices.
+        Each contraction term is conj(A[c,e',n,g]) Q^S_(Sigma',Sigma)(g)
+          A[d,e,n,g]. e contains four signed orbital/spin entries and n
+          contains any trailing orthogonal spectator labels. Only equal n
+          contributes. A is dimensionless and includes normalized rotor,
+          vibrational, and quadrature factors; Q is dimensionless. The
+          Hermitian energy contraction and 1/(2pi) reflection normalization
+          are those of contract. No spectator statistical weight is added.
+
+    Inputs:
+        n_channel: int - orthonormal BF channel count
+        grid_shape: tuple - (r_X,r_Y,theta_X,theta_Y,phi) sizes
+        amplitudes: list[dict] - complex weighted amplitudes, with the first
+            four key entries (2Lambda_X,2Sigma_X,2Lambda_Y,2Sigma_Y);
+            optional trailing orthogonal spectator labels must match in V
+        two_K: array - doubled total internal BF projections, (n_channel,)
+        two_S_X, two_S_Y: int - twice electronic spin of each monomer
+        two_total_spins: sequence - twice total electronic spin surface order
+        orbital_states: sequence - signed orbital product basis order
+        theta_X, theta_Y, phi: arrays - angular nodes in radians
+
+    Returns:
+        prepared: SpinResolvedFSDiatomDiatomVBasis - reusable electronic kernel
     """
     theta_X = np.asarray(theta_X, dtype=np.float64)
     theta_Y = np.asarray(theta_Y, dtype=np.float64)
@@ -348,80 +423,69 @@ def prepare(
     if not orbitals or len(set(orbitals)) != len(orbitals):
         raise ValueError("orbital_states must contain unique values")
 
-    grid_shape, amplitudes = _primitive_amplitudes(
-        basis,
-        theta_X,
-        theta_weights_X,
-        theta_Y,
-        theta_weights_Y,
-        phi,
-        phi_weights,
-    )
-    _, negative_amplitudes = _primitive_amplitudes(basis, theta_X, theta_weights_X, theta_Y, theta_weights_Y, phi, phi_weights, helicity_sign=-1)
-    parity_phases = np.asarray(
-        [
-            basis.system_parity
-            * basis.monomer_X.blocks[c.block_X].parity
-            * basis.monomer_Y.blocks[c.block_Y].parity
-            * (-1) ** ((c.two_j12 - basis.two_J) // 2)
-            for c in basis
-        ]
-    )
+    pair_rows, pair_columns = np.tril_indices(n_channel)
+    orbital_index = {(state.two_lambda_X, state.two_lambda_Y): index for index, state in enumerate(orbitals)}
+    projector_keys: list[tuple[int, int, int, int, int]] = []
+    projector_values: list[NDArray[np.complex128]] = []
+    projector_lookup: dict[tuple[int, int, int, int, int], int] = {}
+    for two_total_spin in spins:
+        for s_xb in range(-two_S_X, two_S_X + 1, 2):
+            for s_yb in range(-two_S_Y, two_S_Y + 1, 2):
+                for s_xk in range(-two_S_X, two_S_X + 1, 2):
+                    for s_yk in range(-two_S_Y, two_S_Y + 1, 2):
+                        key = (two_total_spin, s_xb, s_yb, s_xk, s_yk)
+                        projector_lookup[key] = len(projector_keys)
+                        projector_keys.append(key)
+                        projector = _spin_projector_kernel(two_S_X, two_S_Y, *key, theta_X, theta_Y, phi)
+                        projector_values.append(projector.reshape(-1))
+    projectors_flat = np.asarray(projector_values)
     n_grid = prod(grid_shape)
-    n_electronic = len(spins) * len(orbitals) ** 2
-    pair_rows, pair_columns = np.tril_indices(basis.n_channel)
-    kernel = np.zeros((n_grid, n_electronic, pair_rows.size), dtype=np.complex128)
-    orbital_indices = {(state.two_lambda_X, state.two_lambda_Y): index for index, state in enumerate(orbitals)}
-    projector_cache: dict[tuple[int, int, int, int, int], NDArray[np.complex128]] = {}
-
-    for pair_index, (row, column) in enumerate(zip(pair_rows, pair_columns, strict=True)):
-        row_index = int(row)
-        column_index = int(column)
-        if basis[row_index].two_K != basis[column_index].two_K:
-            continue
-        for bra_key, bra_amplitude in amplitudes[row_index].items():
-            bra_orbital = orbital_indices.get((bra_key[0], bra_key[2]))
-            if bra_orbital is None:
-                continue
-            for ket_key, ket_amplitude in amplitudes[column_index].items():
-                ket_orbital = orbital_indices.get((ket_key[0], ket_key[2]))
-                if ket_orbital is None:
+    keys = sorted({key for channel_amps in amplitudes for key in channel_amps})
+    key_index = {key: position for position, key in enumerate(keys)}
+    dense = np.zeros((n_channel, len(keys), n_grid), dtype=np.complex128)
+    for channel_index, channel_amps in enumerate(amplitudes):
+        for key, value in channel_amps.items():
+            dense[channel_index, key_index[key]] = value
+    key_orb = np.asarray([orbital_index[(key[0], key[2])] for key in keys], dtype=np.int64)
+    key_mirror = np.asarray([orbital_index[(-key[0], -key[2])] for key in keys], dtype=np.int64)
+    term_bra: list[int] = []
+    term_ket: list[int] = []
+    term_electronic: list[int] = []
+    term_mirror_index: list[int] = []
+    term_projector: list[NDArray[np.complex128]] = []
+    for spin_index, spin in enumerate(spins):
+        for bra_index, bra_key in enumerate(keys):
+            for ket_index, ket_key in enumerate(keys):
+                if bra_key[4:] != ket_key[4:]:
                     continue
-                for spin_index, two_total_spin in enumerate(spins):
-                    projector_key = (two_total_spin, bra_key[1], bra_key[3], ket_key[1], ket_key[3])
-                    if projector_key not in projector_cache:
-                        projector_cache[projector_key] = _spin_projector_kernel(
-                            basis.monomer_X.two_S,
-                            basis.monomer_Y.two_S,
-                            *projector_key,
-                            theta_X,
-                            theta_Y,
-                            phi,
-                        )
-                    projector = np.broadcast_to(
-                        projector_cache[projector_key][None, None],
-                        grid_shape,
-                    ).reshape(n_grid)
-                    electronic_index = spin_index * len(orbitals) ** 2 + bra_orbital * len(orbitals) + ket_orbital
-                    product = np.conjugate(bra_amplitude) * ket_amplitude
-                    if basis[row_index].two_K:
-                        product = 0.5 * (
-                            product
-                            + parity_phases[row_index]
-                            * parity_phases[column_index]
-                            * np.conjugate(negative_amplitudes[row_index][bra_key])
-                            * negative_amplitudes[column_index][ket_key]
-                        )
-                    kernel[:, electronic_index, pair_index] += projector * product
-    kernel *= 1.0 / np.pi
+                lookup = (spin, bra_key[1], bra_key[3], ket_key[1], ket_key[3])
+                if lookup not in projector_lookup:
+                    continue
+                term_bra.append(bra_index)
+                term_ket.append(ket_index)
+                term_electronic.append(spin_index * len(orbitals) ** 2 + key_orb[bra_index] * len(orbitals) + key_orb[ket_index])
+                term_mirror_index.append(spin_index * len(orbitals) ** 2 + key_mirror[bra_index] * len(orbitals) + key_mirror[ket_index])
+                flat = projectors_flat[projector_lookup[lookup]]
+                term_projector.append(np.broadcast_to(flat.reshape(grid_shape[2:])[None, None], grid_shape).reshape(n_grid))
     return SpinResolvedFSDiatomDiatomVBasis(
-        n_channel=basis.n_channel,
+        n_channel=n_channel,
         grid_shape=grid_shape,
         two_total_spins=spins,
         orbital_states=orbitals,
         pair_rows=np.asarray(pair_rows, dtype=np.int64),
         pair_columns=np.asarray(pair_columns, dtype=np.int64),
-        kernel=np.ascontiguousarray(kernel),
+        amplitudes=amplitudes,
+        projector_keys=np.asarray(projector_keys, dtype=np.int64),
+        projectors=np.ascontiguousarray(np.asarray(projector_values)),
+        projector_lookup=projector_lookup,
+        orbital_index=orbital_index,
+        two_K=two_K,
+        dense_amplitudes=dense,
+        term_bra=np.asarray(term_bra, dtype=np.int64),
+        term_ket=np.asarray(term_ket, dtype=np.int64),
+        term_electronic=np.asarray(term_electronic, dtype=np.int64),
+        term_mirror=np.asarray(term_mirror_index, dtype=np.int64),
+        term_projector=np.ascontiguousarray(np.asarray(term_projector)),
     )
 
 
@@ -460,23 +524,91 @@ def contract(
     V_basis: SpinResolvedFSDiatomDiatomVBasis,
     potential: NDArray[np.float64] | NDArray[np.complex128],
     channel_indices: Sequence[int] | None = None,
-) -> NDArray[np.float64] | NDArray[np.complex128]:
-    """Contract spin-resolved orbital PES grids into Hermitian matrices."""
+) -> NDArray[np.complex128]:
+    r"""Contract positive-K amplitudes without materializing a pair kernel.
+
+    Formula:
+        F[c,d,S,a,b,g] = conj(A[c,a,g]) Q[S,a,b,g] A[d,b,g].
+        V[c,d](R) = delta(K_c,K_d)/(2 pi) sum_(g,S,a,b)
+            (F W[S,orb(a),orb(b),R,g]
+             + conj(F) W[S,bar(orb(a)),bar(orb(b)),R,g]).
+        The half-range torsional grid folds reflected geometries: bar reverses
+        both signed orbital Lambdas. This is electronic-frame reflection,
+        not a second helicity channel. Complex W is never replaced by Re(W).
+        A includes quadrature weights; Q is dimensionless and W is in Hartree.
+        Total-parity channel selection is performed by the channel builder.
+        For fixed bra/ket and grid slice, sum all amplitude terms into the
+        electronic-axis kernel before contracting any radial batch:
+
+        G[g,e] = sum_t [delta_(e,e_t) F_t[g]
+                       +delta_(e,mirror_t) conj(F_t[g])]/2,
+        V[c,d](R) = sum_(g,e) W[R,g,e] G[g,e]/pi.
+
+        t runs over signed electronic bra/ket keys with identical nuclear
+        spectator suffix, and e flattens (S,orbital_bra,orbital_ket). This is
+        a reassociation of finite sums; no small coefficient is dropped.
+
+    Inputs:
+        V_basis: SpinResolvedFSDiatomDiatomVBasis - factorized host basis
+        potential: array - PES grid with optional leading radial batch
+        channel_indices: sequence or None - requested channel ordering
+
+    Returns:
+        matrix: complex array - Hartree, shape (n_R,n_selected,n_selected)
+            or (n_selected,n_selected) for a scalar radial point
+
+    PYTICC_KERNEL_BUDGET_MB bounds contraction scratch, excluding the caller's
+    PES, stored amplitudes, and required output. R and g use bounded slices.
+    """
     batches, batched = _potential_batches(V_basis, potential)
-    host_batches = np.asarray(batches)
+    host = np.asarray(batches)
+    n_batch, n_grid, _ = host.shape
     indices = tuple(range(V_basis.n_channel)) if channel_indices is None else tuple(channel_indices)
-    pair_rows, pair_columns, packed = _packed_positions(V_basis.n_channel, indices)
-    kernel = V_basis.kernel if channel_indices is None else V_basis.kernel[:, :, packed]
-    contracted = host_batches.reshape(host_batches.shape[0], -1) @ kernel.reshape(kernel.shape[0] * kernel.shape[1], packed.size)
-    selected = np.asarray(indices, dtype=np.int64)
-    reversed_pairs = selected[pair_rows] < selected[pair_columns]
-    contracted[:, reversed_pairs] = np.conjugate(contracted[:, reversed_pairs])
-    matrix = np.zeros((host_batches.shape[0], len(indices), len(indices)), dtype=np.result_type(host_batches, V_basis.kernel))
-    matrix[:, pair_rows, pair_columns] = contracted
-    off_diagonal = pair_rows != pair_columns
-    matrix[:, pair_columns[off_diagonal], pair_rows[off_diagonal]] = np.conjugate(contracted[:, off_diagonal])
-    diagonal = ~off_diagonal
-    matrix[:, pair_rows[diagonal], pair_columns[diagonal]] = np.real(contracted[:, diagonal])
+    _packed_positions(V_basis.n_channel, indices)
+    budget = float(os.environ.get("PYTICC_KERNEL_BUDGET_MB", "64"))
+    if not np.isfinite(budget) or budget <= 0:
+        raise ValueError("PYTICC_KERNEL_BUDGET_MB must be finite and positive")
+    radial_chunk = min(32, max(1, n_batch))
+    n_electronic = host.shape[-1]
+    grid_chunk = max(1, min(n_grid, int(budget * 1024**2 // (32 * n_electronic + 128))))
+    n_angle = prod(V_basis.grid_shape[2:])
+    n_orb = len(V_basis.orbital_states)
+    matrix = np.zeros((n_batch, len(indices), len(indices)), dtype=np.complex128)
+    for row, bra in enumerate(indices):
+        for column in range(row + 1):
+            ket = indices[column]
+            if V_basis.two_K[bra] != V_basis.two_K[ket]:
+                continue
+            value = np.zeros(n_batch, dtype=np.complex128)
+            for first in range(0, n_grid, grid_chunk):
+                last = min(first + grid_chunk, n_grid)
+                angular = np.arange(first, last) % n_angle
+                kernel = np.zeros((last - first, n_electronic), dtype=np.complex128)
+                for bra_key, bra_amp in V_basis.amplitudes[bra].items():
+                    orb_bra = V_basis.orbital_index[(bra_key[0], bra_key[2])]
+                    for ket_key, ket_amp in V_basis.amplitudes[ket].items():
+                        if bra_key[4:] != ket_key[4:]:
+                            continue
+                        orb_ket = V_basis.orbital_index[(ket_key[0], ket_key[2])]
+                        mirror_bra = V_basis.orbital_index[(-bra_key[0], -bra_key[2])]
+                        mirror_ket = V_basis.orbital_index[(-ket_key[0], -ket_key[2])]
+                        amplitude = np.conjugate(bra_amp[first:last]) * ket_amp[first:last]
+                        for spin_index, spin in enumerate(V_basis.two_total_spins):
+                            key = (spin, bra_key[1], bra_key[3], ket_key[1], ket_key[3])
+                            projector = V_basis.projectors[V_basis.projector_lookup[key]]
+                            factor = 0.5 * amplitude * projector[angular]
+                            electronic = spin_index * n_orb**2 + orb_bra * n_orb + orb_ket
+                            mirror = spin_index * n_orb**2 + mirror_bra * n_orb + mirror_ket
+                            kernel[:, electronic] += factor
+                            kernel[:, mirror] += factor.conj()
+                for radial in range(0, n_batch, radial_chunk):
+                    stop = min(radial + radial_chunk, n_batch)
+                    value[radial:stop] += np.einsum("rge,ge->r", host[radial:stop, first:last], kernel, optimize=False)
+            value /= np.pi
+            if row == column:
+                value = value.real
+            matrix[:, row, column] = value
+            matrix[:, column, row] = np.conjugate(value)
     return matrix if batched else matrix[0]
 
 
@@ -484,22 +616,69 @@ def contract(
 
 
 # ----------------------------------------------------------------------------------------
-def device_basis(
-    V_basis: SpinResolvedFSDiatomDiatomVBasis,
-    device: JaxDevice,
-) -> SpinResolvedFSDiatomDiatomVBasisDevice:
-    """Cache small kernels on the device; stream kernels exceeding the budget."""
-    resident = jax.device_put(V_basis.kernel, device) if V_basis.kernel.nbytes <= _DEVICE_KERNEL_TARGET_BYTES else None
-    return SpinResolvedFSDiatomDiatomVBasisDevice(V_basis.kernel, resident)
+def device_basis(V_basis: SpinResolvedFSDiatomDiatomVBasis, device: JaxDevice) -> SpinResolvedFSDiatomDiatomVBasisDevice:
+    """Amplitude path keeps no device-resident kernel."""
+    return SpinResolvedFSDiatomDiatomVBasisDevice(kernel=None)
 
 
 # ----------------------------------------------------------------------------------------
 
 
 # ----------------------------------------------------------------------------------------
-@jax.jit
-def _contract_device(potential: jax.Array, kernel: jax.Array) -> jax.Array:
-    return potential.reshape(potential.shape[0], -1) @ kernel.reshape(kernel.shape[0] * kernel.shape[1], kernel.shape[-1])
+def _factorized_terms(V_basis: SpinResolvedFSDiatomDiatomVBasis) -> tuple:
+    """Return dense amplitudes and fused (bra,ket,electronic,mirror,projector) terms.
+
+    Uses the tensors prepared by :func:`prepare`; rebuilds them for bases
+    constructed directly from the amplitude dictionaries (e.g. unit tests).
+    """
+    if V_basis.dense_amplitudes is not None:
+        return (
+            V_basis.dense_amplitudes,
+            V_basis.term_bra,
+            V_basis.term_ket,
+            V_basis.term_electronic,
+            V_basis.term_mirror,
+            V_basis.term_projector,
+        )
+    amplitudes = V_basis.amplitudes
+    grid_shape = V_basis.grid_shape
+    n_grid = prod(grid_shape)
+    keys = sorted({key for channel_amps in amplitudes for key in channel_amps})
+    key_index = {key: position for position, key in enumerate(keys)}
+    dense = np.zeros((V_basis.n_channel, len(keys), n_grid), dtype=np.complex128)
+    for channel_index, channel_amps in enumerate(amplitudes):
+        for key, value in channel_amps.items():
+            dense[channel_index, key_index[key]] = value
+    key_orbital = np.asarray([V_basis.orbital_index[(key[0], key[2])] for key in keys], dtype=np.int64)
+    key_mirror = np.asarray([V_basis.orbital_index[(-key[0], -key[2])] for key in keys], dtype=np.int64)
+    n_orbital = len(V_basis.orbital_states)
+    term_bra: list[int] = []
+    term_ket: list[int] = []
+    term_electronic: list[int] = []
+    term_mirror: list[int] = []
+    term_projector: list[NDArray[np.complex128]] = []
+    for spin_index, spin in enumerate(V_basis.two_total_spins):
+        for bra_index, bra_key in enumerate(keys):
+            for ket_index, ket_key in enumerate(keys):
+                if bra_key[4:] != ket_key[4:]:
+                    continue
+                lookup = (spin, bra_key[1], bra_key[3], ket_key[1], ket_key[3])
+                if lookup not in V_basis.projector_lookup:
+                    continue
+                term_bra.append(bra_index)
+                term_ket.append(ket_index)
+                term_electronic.append(spin_index * n_orbital**2 + key_orbital[bra_index] * n_orbital + key_orbital[ket_index])
+                term_mirror.append(spin_index * n_orbital**2 + key_mirror[bra_index] * n_orbital + key_mirror[ket_index])
+                flat = V_basis.projectors[V_basis.projector_lookup[lookup]]
+                term_projector.append(np.broadcast_to(flat.reshape(grid_shape[2:])[None, None], grid_shape).reshape(n_grid))
+    return (
+        dense,
+        np.asarray(term_bra, dtype=np.int64),
+        np.asarray(term_ket, dtype=np.int64),
+        np.asarray(term_electronic, dtype=np.int64),
+        np.asarray(term_mirror, dtype=np.int64),
+        np.ascontiguousarray(np.asarray(term_projector)),
+    )
 
 
 # ----------------------------------------------------------------------------------------
@@ -513,41 +692,46 @@ def contract_device(
     device: JaxDevice,
     channel_indices: Sequence[int] | None = None,
 ) -> jax.Array:
-    """Contract selected exact channel blocks on a JAX device."""
+    """Contract on the device with a single fused kernel per channel-pair block.
+
+    All amplitude-key terms are fused into one XLA program; the host only loops
+    over channel-pair blocks sized so that one gathered amplitude block stays
+    within ``PYTICC_KERNEL_BUDGET_MB``. Peak device scratch is one such block.
+    """
     batches, batched = _potential_batches(V_basis, potential)
+    host = np.asarray(batches)
+    n_R, n_grid, _ = host.shape
     indices = tuple(range(V_basis.n_channel)) if channel_indices is None else tuple(channel_indices)
-    pair_rows, pair_columns, packed = _packed_positions(V_basis.n_channel, indices)
-    potential_device = jax.device_put(batches, device)
-    bytes_per_pair = basis_device.kernel.shape[0] * basis_device.kernel.shape[1] * basis_device.kernel.dtype.itemsize
-    pairs_per_chunk = max(1, _DEVICE_KERNEL_TARGET_BYTES // bytes_per_pair)
-    contracted_chunks = []
-    for start in range(0, packed.size, pairs_per_chunk):
-        stop = min(start + pairs_per_chunk, packed.size)
-        selection = slice(start, stop) if channel_indices is None else packed[start:stop]
-        kernel = (
-            basis_device.resident_kernel[:, :, selection]
-            if basis_device.resident_kernel is not None
-            else jax.device_put(basis_device.kernel[:, :, selection], device)
-        )
-        chunk = _contract_device(potential_device, kernel)
-        if basis_device.resident_kernel is None:
-            chunk.block_until_ready()
-        contracted_chunks.append(chunk)
-        del kernel
-    contracted = jnp.concatenate(contracted_chunks, axis=1)
+    rows, columns, _ = _packed_positions(V_basis.n_channel, indices)
     selected = np.asarray(indices, dtype=np.int64)
-    reversed_pairs = selected[pair_rows] < selected[pair_columns]
-    contracted = jnp.where(reversed_pairs[None, :], jnp.conjugate(contracted), contracted)
-    matrix = jnp.zeros(
-        (potential_device.shape[0], len(indices), len(indices)),
-        dtype=jnp.result_type(potential_device, basis_device.kernel),
-        device=device,
-    )
-    matrix = matrix.at[:, pair_rows, pair_columns].set(contracted)
-    off_diagonal = pair_rows != pair_columns
-    matrix = matrix.at[:, pair_columns[off_diagonal], pair_rows[off_diagonal]].set(jnp.conjugate(contracted[:, off_diagonal]))
-    diagonal = ~off_diagonal
-    matrix = matrix.at[:, pair_rows[diagonal], pair_columns[diagonal]].set(jnp.real(contracted[:, diagonal]))
+    same = V_basis.two_K[selected[rows]] == V_basis.two_K[selected[columns]]
+    rows = np.asarray(rows, dtype=np.int64)[same]
+    columns = np.asarray(columns, dtype=np.int64)[same]
+    budget = float(os.environ.get("PYTICC_KERNEL_BUDGET_MB", "256"))
+    if not np.isfinite(budget) or budget <= 0:
+        raise ValueError("PYTICC_KERNEL_BUDGET_MB must be finite and positive")
+    dense, term_bra, term_ket, term_electronic, term_mirror, term_projector = _factorized_terms(V_basis)
+    n_keys = int(dense.shape[1])
+    pair_chunk = max(1, min(max(1, rows.size), int(budget * 1024**2 // (16 * n_keys * n_grid))))
+    amplitudes_device = jax.device_put(dense, device)
+    projectors_device = jax.device_put(term_projector, device)
+    potential_device = jax.device_put(host, device)
+    term_bra = jax.device_put(np.asarray(term_bra, dtype=np.int64), device)
+    term_ket = jax.device_put(np.asarray(term_ket, dtype=np.int64), device)
+    term_electronic = jax.device_put(np.asarray(term_electronic, dtype=np.int64), device)
+    term_mirror = jax.device_put(np.asarray(term_mirror, dtype=np.int64), device)
+    matrix = jnp.zeros((n_R, len(indices), len(indices)), dtype=jnp.complex128, device=device)
+    for start in range(0, rows.size, pair_chunk):
+        stop = min(start + pair_chunk, rows.size)
+        rr = rows[start:stop]
+        cc = columns[start:stop]
+        gi = jax.device_put(selected[rr], device)
+        gj = jax.device_put(selected[cc], device)
+        values = pair_contract(amplitudes_device, gi, gj, projectors_device, potential_device, term_bra, term_ket, term_electronic, term_mirror)
+        values = jnp.where(jax.device_put((rr == cc)[None, :], device), values.real, values)
+        matrix = matrix.at[:, rr, cc].set(values)
+        matrix = matrix.at[:, cc, rr].set(values.conj())
+    matrix.block_until_ready()
     return matrix if batched else matrix[0]
 
 

@@ -3,7 +3,7 @@ from typing import Any, overload
 
 import numpy as np
 from loguru import logger
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.special import eval_jacobi, gammaln, lpmv, roots_legendre
 from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan as sympy_clebsch_gordan
@@ -95,6 +95,69 @@ def norm_YjK(j: int, K: int, x: float | NDArray[np.float64]) -> float | NDArray[
         factor *= -1.0
 
     return factor * lpmv(m, j, x)
+
+
+# ----------------------------------------------------------------------------------------
+
+
+# ----------------------------------------------------------------------------------------
+def norm_YjK_table(jmax: int, K: int, x: ArrayLike) -> NDArray[np.float64]:
+    r"""
+    Evaluate all normalized associated Legendre degrees at fixed signed order K.
+
+    Formula:
+        For m=|K| and j=m,...,jmax, including the Condon--Shortley phase,
+
+        p_jm(x)=sqrt[(2j+1)(j-m)!/(2(j+m)!)] P_j^m(x),
+        integral_-1^1 p_jm(x) p_lm(x) dx=delta_jl.
+
+        The normalized recurrence starts with p_00=1/sqrt(2) and
+
+        p_mm=-sqrt[(2m+1)/(2m)] sqrt(1-x^2) p_(m-1,m-1),
+        p_(m+1,m)=sqrt(2m+3) x p_mm.
+
+        For j>=m+2,
+
+        p_jm=a_jm x p_(j-1,m)-b_jm p_(j-2,m),
+        a_jm=sqrt[(4j^2-1)/(j^2-m^2)],
+        b_jm=sqrt[(2j+1)((j-1)^2-m^2)/((2j-3)(j^2-m^2))].
+
+        For K<0 the result is (-1)^m p_jm, as in norm_YjK. Degrees j<m
+        are zero. All arguments and values are dimensionless.
+
+    Inputs:
+        jmax: int - largest degree, jmax>=|K|
+        K: int - signed associated Legendre order
+        x: ArrayLike - finite real cosines in [-1,1], shape (...)
+
+    Returns:
+        values: NDArray[np.float64] - normalized values indexed as [...,j],
+            shape (*x.shape,jmax+1); scalar x gives shape (jmax+1,)
+    """
+    m = abs(K)
+    if jmax < m:
+        raise ValueError(f"Require jmax>=|K|, but got jmax={jmax}, K={K}")
+    coordinates = np.asarray(x)
+    if np.iscomplexobj(coordinates):
+        raise ValueError("x must contain finite real cosines in [-1,1]")
+    coordinates = np.asarray(coordinates, dtype=np.float64)
+    if not np.all(np.isfinite(coordinates)) or np.any(np.abs(coordinates) > 1.0):
+        raise ValueError("x must contain finite real cosines in [-1,1]")
+    values = np.zeros((*coordinates.shape, jmax + 1), dtype=np.float64)
+    diagonal = np.full_like(coordinates, np.sqrt(0.5))
+    sine = np.sqrt((1.0 - coordinates) * (1.0 + coordinates))
+    for order in range(1, m + 1):
+        diagonal *= -np.sqrt((2.0 * order + 1.0) / (2.0 * order)) * sine
+    if K < 0 and m % 2:
+        diagonal *= -1.0
+    values[..., m] = diagonal
+    if jmax > m:
+        values[..., m + 1] = np.sqrt(2.0 * m + 3.0) * coordinates * diagonal
+    for j in range(m + 2, jmax + 1):
+        a = np.sqrt((4.0 * j**2 - 1.0) / (j**2 - m**2))
+        b = np.sqrt((2.0 * j + 1.0) * ((j - 1) ** 2 - m**2) / ((2.0 * j - 3.0) * (j**2 - m**2)))
+        values[..., j] = a * coordinates * values[..., j - 1] - b * values[..., j - 2]
+    return values
 
 
 # ----------------------------------------------------------------------------------------

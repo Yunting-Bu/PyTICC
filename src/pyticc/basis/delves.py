@@ -8,7 +8,25 @@ import numpy as np
 from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 
-from pyticc.basis.angle import gauss_legendre_dvr, norm_YjK
+from pyticc.basis.angle import gauss_legendre_dvr, norm_YjK_table
+
+
+def _coefficient_blocks(
+    basis: DelvesBasis,
+    coefficients: NDArray[np.float64],
+    arrangement: int,
+) -> dict[tuple[int, int], tuple[NDArray[np.intp], NDArray[np.float64]]]:
+    """Group nonzero sine coefficients and output indices by stored (j,K)."""
+    stored = 2 if arrangement == 3 and basis.exchange_parity else arrangement
+    blocks = {}
+    for position, (a, j, K) in enumerate(basis.angular_qns):
+        if a != stored:
+            continue
+        values = coefficients[position * basis.n_sine : (position + 1) * basis.n_sine]
+        indices = np.flatnonzero(np.any(values != 0.0, axis=0))
+        if indices.size:
+            blocks[j, K] = (indices, values[:, indices])
+    return blocks
 
 
 # ----------------------------------------------------------------------------------------
@@ -328,9 +346,8 @@ def delves_angular_basis(
     """
     cos_gamma, weights = gauss_legendre_dvr(-1.0, 1.0, basis.n_gamma_quad)
     values = np.zeros((basis.n_gamma_quad, basis.jmax + 1, basis.K_cut + 1), dtype=np.float64)
-    for K in range(basis.K_cut + 1):
-        for j in range(K, basis.jmax + 1):
-            values[:, j, K] = norm_YjK(j, K, cos_gamma)
+    for K in range(min(basis.K_cut, basis.jmax) + 1):
+        values[:, :, K] = norm_YjK_table(basis.jmax, K, cos_gamma)
     return cos_gamma, weights, values
 
 

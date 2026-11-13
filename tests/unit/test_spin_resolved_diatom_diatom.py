@@ -116,7 +116,32 @@ def test_projector_completeness_exactly_reproduces_scalar_anisotropic_kernel(mon
     actual = spin_vmat.contract(spin_basis, spin_grid)
     np.testing.assert_allclose(actual, expected, atol=1.0e-14)
 
-    monkeypatch.setattr(spin_vmat, "_DEVICE_KERNEL_TARGET_BYTES", 1)
+    # Force grid streaming; check batched R and arbitrary channel order.
+    monkeypatch.setenv("PYTICC_KERNEL_BUDGET_MB", "0.002")
+    scalar_streamed = scalar_vmat.prepare(basis, theta_X, weight_X, theta_Y, weight_Y, phi, weight_phi)
+    assert scalar_streamed.kernel is None
+    np.testing.assert_allclose(scalar_vmat.contract(scalar_streamed, scalar_grid), expected, atol=1.0e-14)
+    device = jax.devices("cpu")[0]
+
+    def forbid_host_contract(*args, **kwargs):
+        raise AssertionError("Device contraction must not fall back to host contract")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scalar_vmat, "contract", forbid_host_contract)
+        streamed_device = scalar_vmat.contract_device(
+            scalar_streamed,
+            scalar_vmat.device_basis(scalar_streamed, device),
+            scalar_grid,
+            device,
+        )
+    np.testing.assert_allclose(np.asarray(streamed_device), expected, atol=1e-14)
+    selected = (basis.n_channel - 1, 0, 1)
+    batched = np.stack((spin_grid, 2 * spin_grid))
+    streamed = spin_vmat.contract(spin_basis, batched, selected)
+    reference = expected[np.ix_(selected, selected)]
+    np.testing.assert_allclose(streamed, np.stack((reference, 2 * reference)), atol=1.0e-14)
+    assert spin_basis.projectors.shape[1] == theta_X.size * theta_Y.size * phi.size
+
     device = jax.devices("cpu")[0]
     device_matrix = spin_vmat.contract_device(
         spin_basis,
@@ -270,6 +295,42 @@ def test_orbital_off_diagonal_surface_couples_signed_lambda_components() -> None
     np.testing.assert_allclose(np.asarray(device_matrix), complex_matrix, atol=1.0e-14)
 
 
+def test_folded_complex_pes_matches_full_torsional_quadrature() -> None:
+    """Compare the folded integral with explicitly sampled reflected angles."""
+    pi = _monomer((3,), two_lambda_abs=2, two_S=1)
+    sigma = _monomer((0,), two_lambda_abs=0, two_S=0)
+    basis = ticc.build_fs_diatom_diatom_channels(pi, sigma, two_J=3, system_parity=1)
+    tx, wx, ty, wy, phi, wp = _quadrature()
+    orbitals = orbital_product_states(2, 0)
+    prepared = spin_vmat.prepare(basis, (1,), orbitals, tx, wx, ty, wy, phi, wp)
+    rng = np.random.default_rng(163)
+    values = rng.normal(size=(*prepared.grid_shape, 1, 2, 2)) + 1j * rng.normal(size=(*prepared.grid_shape, 1, 2, 2))
+    values = 0.5 * (values + values.conj().swapaxes(-1, -2))
+    _, amplitudes = scalar_vmat._primitive_amplitudes(
+        basis,
+        tx,
+        wx,
+        ty,
+        wy,
+        np.concatenate((phi, -phi)),
+        np.concatenate((wp, wp)) / 2,
+    )
+    full_values = np.concatenate((values, values[..., ::-1, ::-1]), axis=4).reshape(-1, 2, 2)
+    orbital_index = {(o.two_lambda_X, o.two_lambda_Y): i for i, o in enumerate(orbitals)}
+    reference = np.zeros((basis.n_channel, basis.n_channel), dtype=complex)
+    # With a spin-zero partner, the sole spin projector is the identity.
+    for i, left in enumerate(amplitudes):
+        for j, right in enumerate(amplitudes):
+            if basis[i].two_K != basis[j].two_K:
+                continue
+            for a, bra in left.items():
+                for b, ket in right.items():
+                    if (a[1], a[3]) == (b[1], b[3]):
+                        u, v = orbital_index[(a[0], a[2])], orbital_index[(b[0], b[2])]
+                        reference[i, j] += np.sum(bra.conj() * full_values[:, u, v] * ket) / np.pi
+    np.testing.assert_allclose(spin_vmat.contract(prepared, values), reference, atol=2e-14)
+
+
 def test_oh_h2_single_expansion_terms_match_hibridon_basis_20() -> None:
     vib = VibPODVR(np.array([1.0]), np.array([0.0]), np.ones((1, 1)))
     oh = build_fs_monomer_basis(
@@ -370,7 +431,7 @@ def test_oh_h2_single_expansion_terms_match_hibridon_basis_20() -> None:
     np.testing.assert_allclose(hibridon_frame(off_diagonal_grid), expected_off_diagonal, atol=6.0e-11)
 
 
-def test_spin_resolved_system_runs_through_cached_grid_and_solver() -> None:
+def test_spin_resolved_system_runs_through_cached_grid_and_solver(monkeypatch: pytest.MonkeyPatch) -> None:
     monomer = _monomer((1,), two_lambda_abs=0, two_S=1)
 
     def interaction(R: float, coordinates: np.ndarray) -> np.ndarray:
@@ -400,6 +461,29 @@ def test_spin_resolved_system_runs_through_cached_grid_and_solver() -> None:
         n_theta_Y=3,
         n_phi=4,
     )
+    from pyticc.scattering.energy_transfer.fine_structure_diatom_diatom import build_hamiltonian
+
+    hamiltonian = build_hamiltonian(system, potential_grid=potential_grid)
+    original_take = type(potential_grid).take
+    requests = []
+
+    def window_only(grid, radial):
+        requests.append(np.atleast_1d(radial).size)
+        return original_take(grid, radial)
+
+    def no_full_device_cache(*args, **kwargs):
+        raise AssertionError("2+2 FS must not upload the full PES grid")
+
+    monkeypatch.setattr(type(potential_grid), "take", window_only)
+    monkeypatch.setattr(type(potential_grid), "take_device", no_full_device_cache)
+    matrix = hamiltonian.V(3.0)
+    assert matrix.shape == (system.n_channel, system.n_channel)
+    assert requests == [1]
+    device = jax.devices("cpu")[0]
+    blocks = (tuple(range(system.n_channel)),)
+    device_matrix = hamiltonian.device_block_interaction(np.array([3.0]), blocks, device)[0]
+    np.testing.assert_allclose(np.asarray(device_matrix)[0], matrix, atol=1e-14)
+    assert requests == [1, 1]
     result = ticc.solve(system, [0.1], potential_grid, ticc.Propagation())
 
     assert np.asarray(potential_grid.values).shape[-3:] == (2, 1, 1)

@@ -9,12 +9,15 @@ from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
 from pyticc.fine_structure.atom_diatom import FSAtomDiatomBasis
 from pyticc.fine_structure.channel import FSChannelBasis
 from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
+from pyticc.hyperfine_structure.diatom_diatom import HFSDiatomDiatomBasis
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.system import Approx
 
 LogDArray = NDArray[np.float64] | NDArray[np.complex128]
-ScatteringBasis = ChannelBasis | ChannelBasisElectricSF | FSChannelBasis | FSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis
-FieldFreeBasis = ChannelBasis | FSChannelBasis | FSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis
+ScatteringBasis = (
+    ChannelBasis | ChannelBasisElectricSF | FSChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis
+)
+FieldFreeBasis = ChannelBasis | FSChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis
 
 
 # ----------------------------------------------------------------------------------------

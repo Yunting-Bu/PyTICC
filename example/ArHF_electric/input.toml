@@ -16,7 +16,6 @@ n_dvr = 100
 n_podvr = 5
 jmax = 8
 lmax = 1
-n_alpha = 3
 
 [electric]
 strength_au = 1.0e-3

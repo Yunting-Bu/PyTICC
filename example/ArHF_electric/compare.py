@@ -121,7 +121,6 @@ def main() -> None:
         jmax=1,
         M=0,
         lmax=1,
-        n_alpha=5,
         mass=mass_HF,
         energy_zero=diatom.energy_zero,
     )

@@ -10,6 +10,7 @@ from pyticc.basis.channel import ChannelBasis, ChannelBasisElectricSF
 from pyticc.basis.kblock import KBlock, build_cs_blocks, build_nncc_blocks
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
+from pyticc.hyperfine_structure.diatom_diatom import HFSDiatomDiatomBasis
 from pyticc.match.finalize import finalize_K_block, finalize_reactive_scattering, finalize_scattering
 from pyticc.propagation.config import Propagation
 from pyticc.propagation.delves import propagate_delves
@@ -116,13 +117,13 @@ def solve(
     electric_sf = isinstance(basis, ChannelBasisElectricSF)
     approximation = Approx.EXACT if electric_sf else hamiltonian.approx
     block_label = f"M={basis.M}" if electric_sf else f"Jtot={basis.Jtot}, system_parity={basis.system_parity:+d}"
-    if isinstance(basis, ChannelBasis | FSDiatomDiatomBasis) and basis.molecule_exchange:
+    if isinstance(basis, ChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis) and basis.molecule_exchange:
         block_label += f", molecule_exchange={basis.molecule_exchange:+d}"
     wall_start = perf_counter()
     cpu_start = process_time()
     logger.info(f"Solving {block_label}, approx={approximation.value}, channels={basis.n_channel}, energies={energies.size}")
 
-    if isinstance(basis, ChannelBasis | FSDiatomDiatomBasis) and basis.molecule_exchange and basis.n_channel == 0:
+    if isinstance(basis, ChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis) and basis.molecule_exchange and basis.n_channel == 0:
         logger.info("No allowed channels in this molecule-exchange block; skipping propagation")
         empty_logD = (
             np.empty((energies.size, 0, 0), dtype=np.complex128)

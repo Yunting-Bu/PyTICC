@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
+from scipy.sparse import csr_matrix
 
 from pyticc.basis.delves import DelvesBasis
 from pyticc.basis.monomer.delves import DelvesMonomer
@@ -20,7 +21,7 @@ class DelvesSurface:
 
     Formula:
         For a prepared ABC channel basis, finite-rho reference functions form
-        the matrix ``B(rho)``.  Existing primitive matrices are contracted and
+        the matrix ``B(rho)``. Channel matrices are integrated directly and
         the generalized eigenproblem is
 
         [B^T H B] c = [B^T S B] c diag(epsilon),
@@ -35,12 +36,16 @@ class DelvesSurface:
             shape ``(n_primitive,n_surface)``
         overlap_eigenvalues: NDArray[np.float64] - reference-channel overlap
             eigenvalues before canonical truncation, shape ``(n_reference,)``
+        reference_coefficients: NDArray[np.float64] | None - block-sparse
+            reference expansion B, shape (n_primitive,n_reference), retained
+            for efficient directed sector overlaps
     """
 
     rho: float
     energies: NDArray[np.float64]
     coefficients: NDArray[np.float64]
     overlap_eigenvalues: NDArray[np.float64]
+    reference_coefficients: NDArray[np.float64] | None = None
 
 
 # ----------------------------------------------------------------------------------------
@@ -76,7 +81,7 @@ class DelvesHamiltonian:
             primitive Delves support
         total_potential: TotalPES - scalar total three-body PES in bohr and
             Hartree
-        overlap_cut: float - canonical primitive-overlap eigenvalue cutoff
+        overlap_cut: float - canonical channel-overlap eigenvalue cutoff
         energy_zero: float - native-PES energy subtracted from the total
             potential, in Hartree; zero means the native PES convention
     """
@@ -110,7 +115,8 @@ class DelvesHamiltonian:
 
         Formula:
             Let ``B(rho)`` be the primitive-to-reference coefficient matrix.
-            Canonical orthogonalization of the contracted matrices gives
+            Channel-space integrals directly evaluate B^T H B and B^T S B
+            without allocating primitive H or S. Orthogonalization gives
 
             [B^T H B] c = [B^T S B] c diag(epsilon),
 
@@ -125,23 +131,29 @@ class DelvesHamiltonian:
             surface: DelvesSurface - energies, coefficients, and overlap
                 spectrum at the requested hyperradius
         """
-        primitive_H, primitive_S = get_surface_matrices_delves(self.basis, self.total_potential, rho)
+        reference_coefficients = None
         if self.basis.n_channel:
-            reference_coefficients, _ = get_delves_reference_basis(
+            reference_coefficients, reference_energies = get_delves_reference_basis(
                 self.basis,
                 self.total_potential,
                 rho,
                 asymptotic=False,
             )
-            channel_H = reference_coefficients.T @ primitive_H @ reference_coefficients
-            channel_S = reference_coefficients.T @ primitive_S @ reference_coefficients
+            channel_H, channel_S = get_surface_matrices_delves(
+                self.basis,
+                self.total_potential,
+                rho,
+                coefficients=reference_coefficients,
+                reference_energies=reference_energies,
+            )
             energies, contraction, overlap_eigenvalues = solve_surface_delves(
                 channel_H,
                 channel_S,
                 overlap_cut=self.overlap_cut,
             )
-            coefficients = reference_coefficients @ contraction
+            coefficients = np.asarray(csr_matrix(reference_coefficients) @ contraction)
         else:
+            primitive_H, primitive_S = get_surface_matrices_delves(self.basis, self.total_potential, rho)
             energies, coefficients, overlap_eigenvalues = solve_surface_delves(
                 primitive_H,
                 primitive_S,
@@ -152,6 +164,7 @@ class DelvesHamiltonian:
             energies=energies,
             coefficients=coefficients,
             overlap_eigenvalues=overlap_eigenvalues,
+            reference_coefficients=reference_coefficients,
         )
 
     def transform(self, surface_a: DelvesSurface, surface_b: DelvesSurface) -> NDArray[np.float64]:
@@ -171,6 +184,16 @@ class DelvesHamiltonian:
             transform: NDArray[np.float64] - source-to-target overlap matrix,
                 shape ``(n_surface_a,n_surface_b)``
         """
+        if surface_a.reference_coefficients is not None and surface_b.reference_coefficients is not None:
+            return get_sector_transform_delves(
+                self.basis,
+                surface_a.rho,
+                surface_a.coefficients,
+                surface_b.rho,
+                surface_b.coefficients,
+                reference_a=surface_a.reference_coefficients,
+                reference_b=surface_b.reference_coefficients,
+            )
         return get_sector_transform_delves(
             self.basis,
             surface_a.rho,

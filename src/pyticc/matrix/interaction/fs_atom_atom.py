@@ -84,7 +84,7 @@ def prepare_fs_atom_atom_vbasis(basis: FSAtomAtomBasis, pes: SpinResolvedAtomAto
     return FSAtomAtomVBasis(amplitudes, projectors, np.asarray([c.two_K for c in basis], dtype=np.int64))
 
 
-def magnetic_dipole_matrix(basis: FSAtomAtomBasis, vbasis: FSAtomAtomVBasis) -> NDArray[np.float64]:
+def dd_ele_ele_matrix(basis: FSAtomAtomBasis, vbasis: FSAtomAtomVBasis) -> NDArray[np.float64]:
     r"""Return the spin-only magnetic dipole angular matrix in BF channels.
 
     Formula:
@@ -112,3 +112,6 @@ def magnetic_dipole_matrix(basis: FSAtomAtomBasis, vbasis: FSAtomAtomVBasis) -> 
                 D[v, u] = np.sqrt((sx / 2 * (sx / 2 + 1) - x / 2 * (x / 2 + sign)) * (sy / 2 * (sy / 2 + 1) - y / 2 * (y / 2 - sign))) / 2
     result = np.einsum("cau,uv,dav->cd", vbasis.amplitudes, D, vbasis.amplitudes, optimize=True)
     return result * (vbasis.two_K[:, None] == vbasis.two_K[None, :])
+
+
+magnetic_dipole_matrix = dd_ele_ele_matrix

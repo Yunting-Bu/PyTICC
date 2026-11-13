@@ -1,29 +1,26 @@
-# NO(X 2Pi) effective fine-structure constants (14N16O)
-# Source: H. S. P. Müller, K. Kobayashi, K. Takahashi, K. Tomaru, F. Matsushima,
-# J. Mol. Spectrosc. 310, 92-98 (2015), doi:10.1016/j.jms.2014.12.002 (Table 4,
-# isotopic-invariant SPFIT fit; values combined from Dunham coefficients).
-# A(v) = A00 + A10(v+1/2), B(v) = U01 + Y11(v+1/2), etc.
+# NO(X 2Pi), 14N16O: leading v-dependent effective constants.
+# Source: Muller et al., JMS 310 (2015) 92-98, Tables 4 and 5, doi:10.1016/j.jms.2014.12.002.
+# Positive A follows the code H_SO=A*Lambda*Sigma and places 2Pi_1/2 below 2Pi_3/2.
+# X(v)=X00+X10*(v+1/2); B uses the isotope-corrected Y01, A and p use derived A00 and p00.
+# This leading model omits rotational corrections and distortion; v=2,3 are linear extrapolations.
 v,constant,value,unit
-0,A,-3691436.6,MHz
-0,B,50856.3,MHz
-0,gamma,-189.66,MHz
-0,P,350.62,MHz
-0,Q,2.8447,MHz
-1,A,-3684101.4,MHz
-1,B,50329.5,MHz
-1,gamma,-182.19,MHz
-1,P,350.02,MHz
-1,Q,2.778,MHz
-# v=2,3 extrapolated from the same Dunham coefficients (X(v)=X00+X10(v+1/2));
-# cross-checked against the NIST JPCRD 21, 831 (1992) NO review (A(v) Dunham
-# expansion valid to v<=22).
-2,A,-3690766.0,MHz
-2,B,49801.7,MHz
-2,gamma,-174.71,MHz
-2,P,349.61,MHz
-2,Q,2.734,MHz
-3,A,-3683435.0,MHz
-3,B,49273.0,MHz
-3,gamma,-167.23,MHz
-3,P,349.21,MHz
-3,Q,2.690,MHz
+0,A,3691809.4065,MHz
+0,B,50847.80255,MHz
+0,gamma,-189.66185,MHz
+0,P,350.40454,MHz
+0,Q,2.82257,MHz
+1,A,3684474.1595,MHz
+1,B,50321.03925,MHz
+1,gamma,-182.18555,MHz
+1,P,350.00104,MHz
+1,Q,2.778288,MHz
+2,A,3677138.9125,MHz
+2,B,49794.27595,MHz
+2,gamma,-174.70925,MHz
+2,P,349.59754,MHz
+2,Q,2.734006,MHz
+3,A,3669803.6655,MHz
+3,B,49267.51265,MHz
+3,gamma,-167.23295,MHz
+3,P,349.19404,MHz
+3,Q,2.689724,MHz

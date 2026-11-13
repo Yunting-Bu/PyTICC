@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from numbers import Integral
 
 import numpy as np
 from numpy.typing import NDArray
@@ -9,6 +10,7 @@ from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
 from pyticc.fine_structure.atom_diatom import FSAtomDiatomBasis
 from pyticc.fine_structure.channel import FSChannelBasis
 from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
+from pyticc.hyperfine_structure.diatom_diatom import HFSDiatomDiatomBasis
 from pyticc.system import MolInnerState
 
 CentrifugalKey = tuple[MolInnerState, MolInnerState, int]
@@ -337,6 +339,82 @@ def _get_Umat_FS_ladders(
                 value = -boundary * lambda_plus(J, K) * lambda_plus(j, K)
                 matrix[index, adjacent] = matrix[adjacent, index] = value
     return matrix
+
+
+def _hfs_channel_indices(basis: HFSDiatomDiatomBasis, channel_indices: Sequence[int] | None) -> tuple[int, ...]:
+    """Validate distinct complete-basis positions without silently overwriting K rows."""
+    if not isinstance(basis, HFSDiatomDiatomBasis):
+        raise TypeError("Expected an HFSDiatomDiatomBasis")
+    if channel_indices is None:
+        return tuple(range(len(basis)))
+    indices = tuple(channel_indices)
+    if any(isinstance(index, bool) or not isinstance(index, Integral) for index in indices):
+        raise ValueError("Hyperfine channel indices must be integers")
+    if any(index < 0 or index >= len(basis) for index in indices):
+        raise IndexError("Hyperfine channel index out of range")
+    if len(set(indices)) != len(indices):
+        raise ValueError("Hyperfine channel indices must be unique")
+    return tuple(int(index) for index in indices)
+
+
+def get_Umat_HFS_DiatomDiatom_BF(
+    basis: HFSDiatomDiatomBasis,
+    channel_indices: Sequence[int] | None = None,
+    *,
+    coriolis: bool = True,
+) -> NDArray[np.float64]:
+    r"""Return the complete parity-adapted centrifugal operator for two HFS diatoms.
+
+    Formula:
+        In units of hbar, f_X+f_Y=f12 and f12+l=J. For a fixed internal
+        ladder q=(block_X,tau_X,block_Y,tau_Y,2f12), use the normalized basis
+
+        |q,K;JMP>=(|q,+K;JM>+s_q|q,-K;JM>)/sqrt[2(1+delta_K0)],
+        s_q=P epsilon_X epsilon_Y (-1)^(f12-J), 0<=K<=min(J,f12).
+
+        K is integer for integer J and half-integer for half-integer J.
+        The dimensionless matrix U=<l^2> is zero between distinct q and has
+
+        U_KK=J(J+1)+f12(f12+1)-2K^2,
+        U_(K+1,K)=U_(K,K+1)=-b_K
+          sqrt[J(J+1)-K(K+1)] sqrt[f12(f12+1)-K(K+1)],
+
+        where b_0=sqrt(2) and b_K=1 otherwise. Folding +/-1/2 adds
+        Delta U_(1/2,1/2)=-s_q (J+1/2)(f12+1/2). No other entries occur.
+        K=0 is retained only when s_q=1, as imposed by the channel builder.
+        The centrifugal energy is hbar^2 U/(2 mu R^2), where mu is the
+        intermolecular reduced mass and R the separation of the monomer
+        centers of mass. This function returns U without the radial factor.
+
+        Whole-molecule exchange adaptation gives T_eta.T U T_eta. Its
+        coefficients are independent of K and the operator preserves q,
+        so the same canonical-ladder expressions apply without extra factors.
+
+    Inputs:
+        basis: HFSDiatomDiatomBasis - orthonormal fixed-(J,P) BF channels;
+            block indices resolve (v,f,epsilon), tau resolves the HFS level
+        channel_indices: Sequence[int] | None - unique nonnegative positions
+            in the complete basis; None uses its full order. A partial K
+            ladder returns the corresponding principal submatrix.
+        coriolis: bool - True retains all Coriolis terms; False omits both
+            adjacent-K and folded +/-1/2 terms and gives the strict-CS matrix
+
+    Returns:
+        matrix: NDArray[np.float64] - real symmetric dimensionless operator,
+            shape (n_selected,n_selected), rows and columns in selected order;
+            an empty selection gives shape (0,0)
+    """
+    indices = _hfs_channel_indices(basis, channel_indices)
+    rows = [
+        (
+            (c.block_X, c.tau_X, c.block_Y, c.tau_Y, c.two_f12),
+            c.two_f12,
+            c.two_K,
+            basis.monomer_X.blocks[c.block_X].parity * basis.monomer_Y.blocks[c.block_Y].parity,
+        )
+        for c in (basis[index] for index in indices)
+    ]
+    return _get_Umat_FS_ladders(basis.two_J, basis.system_parity, rows, coriolis=coriolis)
 
 
 def get_Umat_FS_AtomAtom_BF(

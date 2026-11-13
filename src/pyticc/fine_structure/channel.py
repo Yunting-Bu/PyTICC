@@ -116,15 +116,27 @@ def prepare_fs_monomer(
     n_podvr: int,
     vmax: int,
     mass: float,
-    two_j_values: Sequence[int],
+    two_jmax: int | None = None,
+    two_j_values: Sequence[int] | None = None,
     two_lambda_abs: int,
     two_S: int,
     constants: Sequence[FSConstants] | FSConstants | FSConstantsTable | str | Path,
     reflection_parity: int = 1,
     energy_zero: float | None = None,
 ) -> FSMonomerBasis:
-    """
+    r"""
     Prepare vibration through the existing DVR/PODVR path and add fine structure.
+
+    Supply two_jmax for a continuous rotational cutoff, or two_j_values for an
+    explicit selection. The two specifications are mutually exclusive.
+
+    Formula:
+        For p=2S mod 2, the cutoff supplies 2j=p,p+2,...,two_jmax.
+        A j block is retained only if a spin projection
+        Sigma=-S,-S+1,...,S yields Omega=Lambda+Sigma with |Omega|<=j
+        and integral j-Omega. Lambda belongs to {-|Lambda|,+|Lambda|},
+        with a single value for Lambda=0. Angular momenta are in hbar
+        units; doubled quantum numbers are dimensionless integers.
 
     Inputs:
         potential: Callable - isolated-diatom potential in bohr and Hartree
@@ -133,7 +145,10 @@ def prepare_fs_monomer(
         n_podvr: int - contracted PODVR size
         vmax: int - largest retained vibrational quantum number
         mass: float - diatomic reduced mass in atomic units
-        two_j_values: Sequence[int] - retained twice-j values
+        two_jmax: int | None - largest retained twice-j value; automatically
+            include every allowed j up to this bound, with the same parity as 2S
+        two_j_values: Sequence[int] | None - alternative explicit twice-j
+            selection, retained for compatibility and noncontinuous bases
         two_lambda_abs: int - twice |Lambda|
         two_S: int - twice spin S
         constants: Sequence[FSConstants] | FSConstants | FSConstantsTable | path
@@ -144,6 +159,17 @@ def prepare_fs_monomer(
     Returns:
         basis: FSMonomerBasis - PODVR vibration and fine-structure eigenlevels
     """
+    if (two_jmax is None) == (two_j_values is None):
+        raise ValueError("Specify exactly one of two_jmax or two_j_values")
+    if two_jmax is not None:
+        if not isinstance(two_jmax, int) or isinstance(two_jmax, bool) or two_jmax < 0:
+            raise ValueError("two_jmax must be a nonnegative integer")
+        if two_jmax % 2 != two_S % 2:
+            raise ValueError("two_jmax must have the same integer/half-integer parity as two_S")
+        if not build_primitive_states((0,), (two_jmax,), two_lambda_abs, two_S):
+            raise ValueError("two_jmax is below the smallest allowed j for this electronic state")
+        two_j_values = tuple(range(two_S % 2, two_jmax + 1, 2))
+    assert two_j_values is not None
     dvr = build_SineDVR(r[0], r[1], n_dvr, mass, potential)
     vib = build_VibPODVR(dvr, n_podvr, vmax)
     return build_fs_monomer_basis(

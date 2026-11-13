@@ -36,6 +36,7 @@ def _models() -> dict[ScatteringType, _ScatteringModel]:
         fine_structure_atom_atom,
         fine_structure_atom_diatom,
         fine_structure_diatom_diatom,
+        hyperfine_diatom_diatom,
     )
 
     return {
@@ -64,6 +65,10 @@ def _models() -> dict[ScatteringType, _ScatteringModel]:
         ScatteringType.DIATOM_DIATOM_FINE_STRUCTURE: _ScatteringModel(
             fine_structure_diatom_diatom.prepare_potential,
             fine_structure_diatom_diatom.build_hamiltonian,
+        ),
+        ScatteringType.DIATOM_DIATOM_HYPERFINE: _ScatteringModel(
+            hyperfine_diatom_diatom.prepare_potential,
+            hyperfine_diatom_diatom.build_hamiltonian,
         ),
         ScatteringType.ATOM_TRIATOM: _ScatteringModel(atom_triatom.prepare_potential, atom_triatom.build_hamiltonian),
     }

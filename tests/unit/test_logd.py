@@ -43,6 +43,19 @@ def test_logD_initial_conditions_distinguish_inelastic_and_capture() -> None:
     assert capture.dtype == np.complex128
 
 
+def test_capture_initial_condition_uses_local_eigenchannels() -> None:
+    angle = 0.37
+    transform = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+    eigenvalues = np.array([-9.0, 4.0])
+    Wmat = transform @ np.diag(eigenvalues) @ transform.T
+
+    capture = initialize_logD_capture(Wmat)
+    expected = transform @ np.diag([-3.0j, 2.0]) @ transform.T
+
+    np.testing.assert_allclose(capture, expected, rtol=1.0e-13, atol=1.0e-13)
+    assert np.max(np.abs(capture - np.diag(np.diag(capture)))) > 0.1
+
+
 def test_propagate_logD_sector_is_exact_for_constant_reference_potential() -> None:
     W = 4.0
     radial_half_step = 0.15
