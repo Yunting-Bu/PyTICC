@@ -1072,13 +1072,26 @@ potential_grid = ticc.prepare_potential(
     boundaries,
     half_steps,
     processes=1,
+    storage="potential.ptg",
+    memory_mb=512.0,
+    compression="fast",
     **geometry_quadrature,
 )
 ```
 
-`PotentialGrid` 保存 sector、全部径向端点/中点、内部坐标求积点和原始 PES 值；其 `Rmatch` 是最后一个径向边界。格点不变时，同一个对象可用于多个能量，PES 不会在传播期间重复调用。`processes` 只作用于这一步，Fortran 工作进程在批量求值结束后关闭。多数 GPU 路径将完整原始 PES 驻留设备；2+2 FS 例外：仅取当前径向窗口，不缓存全径向通道矩阵，也不将完整原始 PES 驻留 GPU。
+`PotentialGrid` 保存 sector、全部径向端点/中点、内部坐标求积点和原始 PES 值；其 `Rmatch` 是最后一个径向边界。格点不变时，同一个对象可用于多个能量，PES 不会在传播期间重复调用。`processes` 只作用于这一步，Fortran 工作进程在批量求值结束后关闭。
 
-2+2 FS 的自旋分辨收缩保存正 K 振幅和纯角向自旋投影，不生成完整通道对电子核，也不保存负 K 或重复稠密振幅。半区间扭转角积分通过反转两侧轨道 Lambda 的反射项归并，复数势能仍参与完整收缩。`PYTICC_KERNEL_BUDGET_MB`（默认 64 MiB，必须为正有限数）控制收缩临时数组目标；标量核超过此预算时也切换为分批收缩。选择 GPU 时，自旋分辨和标量超预算路径按通道对、径向点和积分网格上传切片，在 GPU 上完成振幅乘积、矩阵乘法与累加，输出保持在设备端；交换投影也在设备端完成。CPU 只负责基函数准备、切片和调度。预算不包括调用方持有的原始 PES、基函数振幅和输出矩阵，也不包括 JAX 编译缓存，因此不是进程总内存或显存硬上限。
+提供 `storage` 时，所有固定排列体系都按 R 分块计算并直接写入一个 `.ptg` 文件，完整 PES 不进入主存。容器内部使用 TOML 元数据、独立径向数值块和可逆字节重排，不使用 JSON；`fast` 和 `small` 都保持 float64/complex128 位级不变。读取时只解压当前传播窗口，GPU 也只接收当前窗口，不再缓存完整径向 PES。`memory_mb` 控制格点生成批次，单个 R 平面是不可再分的下限。
+
+已有文件在 `reuse=True`（默认）时直接打开。PyTICC 会核对散射类型和径向格点，但不会猜测用户 PES 源码或参数是否改变；PES 改变后应使用新文件名，或显式传入 `overwrite=True`。也可独立保存和加载：
+
+```python
+grid.save("potential.ptg", compression="fast")
+grid = ticc.load_potential_grid("potential.ptg")
+ticc.save_potential_grid(grid, "copy.ptg", compression="small")
+```
+
+2+2 FS 的自旋分辨收缩保存正 K 振幅和纯角向自旋投影，不生成完整通道对电子核，也不保存负 K 或重复稠密振幅。半区间扭转角积分通过反转两侧轨道 Lambda 的反射项归并，复数势能仍参与完整收缩。`PYTICC_KERNEL_BUDGET_MB`（默认 64 MiB，必须为正有限数）控制脱离传播单独调用矩阵元接口时的收缩临时数组目标；进入 `solve` 后还会自动与 `Propagation.memory_mb / 8` 取较小值，因此小内存传播不会被一个固定的 64 MiB GEMM 工作区击穿。该运行期上限通过线程局部上下文传递，GPU 预取线程和主线程互不修改全局环境。标量核超过预算时也切换为分批收缩。选择 GPU 时，自旋分辨和标量超预算路径按通道对、径向点和积分网格上传切片，在 GPU 上完成振幅乘积、矩阵乘法与累加，输出保持在设备端；交换投影也在设备端完成。CPU 只负责基函数准备、切片和调度。预算不包括调用方持有的原始 PES、基函数振幅和输出矩阵，也不包括 JAX 编译缓存，因此不是进程总内存或显存硬上限。
 
 势能格点制备始终输出开始和完成信息。Fortran 径向批处理还会按约 10% 的间隔输出真正完成的径向点数、当前 `R` 和累计 wall time，例如：
 
@@ -1111,11 +1124,19 @@ Propagation(
 ```
 
 - `mode="inelastic"` 使用非弹性散射内边界；`"capture"` 在内边界对完整 Hermitian 径向矩阵进行局域本征通道对角化，对局域开放通道施加纯入射波、对局域关闭通道施加衰减边界，再变换回传播通道基。
-- `memory_mb` 是传播临时数组的目标内存上限，单位 MiB。
+- `memory_mb` 是传播临时数组的统一目标内存上限，单位 MiB。它同时参与径向窗口、矩阵元收缩工作区和 LogD 修正矩阵工作区的选择。
 - `device` 接受 `"auto"`、`"cpu"`、`"gpu"` 或带设备编号的 `"cpu:N"`、`"gpu:N"`。`auto` 优先 GPU、无 GPU 时回退到 CPU；显式平台或编号不可用时直接报错。
 - `print_verbose=True` 输出 INFO 级传播进度。
 
-径向 `boundaries` 和 `half_steps` 属于 `PotentialGrid` 的制备参数。实际区间会被离散成固定 sector，`half_steps` 是名义半步长，并不要求区间长度恰好是其整数倍。`memory_mb` 控制传播矩阵批次的目标临时内存，不是进程总内存硬上限。`mode="capture"` 只改变内边界 LogD 初始化；传播格点、Hamiltonian 和后续结果类型不因该字符串自动改变。
+PyTICC 在首次导入时用 `XLA_PYTHON_CLIENT_PREALLOCATE=false` 作为 JAX 默认值，使 GPU 显存按需增长，避免空闲计算也预占约 75% 显存。若用户在导入 PyTICC 前已显式设置该环境变量，PyTICC 不会覆盖；若先单独导入并初始化 JAX，再导入 PyTICC，则该设置已经来不及影响当前进程。
+
+径向 `boundaries` 和 `half_steps` 属于 `PotentialGrid` 的制备参数。实际区间会被离散成固定 sector，`half_steps` 是名义半步长，并不要求区间长度恰好是其整数倍。径向窗口估算会计入所有同时传播的 CS/NNCC block，而不是只计最大 block。窗口较小时关闭下一窗 GPU 预取，避免双窗重叠；`V(R)` 转换成 `W(R)` 时复用原缓冲区，只保存下一窗必需的一个端点，并以一份交错的 start/mid/end 缓冲区传入 JAX，不再产生三份设备参数。
+
+LogD 始终对完整能量轴执行一次 JAX `vmap`，不提供能量分批路径，`memory_mb` 也不会改变能量并行度。旧 Y 缓冲区捐赠给同形状输出，避免每窗同时保留新旧两份状态。当修正矩阵本身超过工作区时，改为逐 sector 构造和立即消费，存储量由 `O(n_sector*n_channel²)` 降为 `O(n_channel²)`；小体系仍使用较快的批量路径。`memory_mb` 只约束径向窗口、矩阵元收缩和 LogD 修正矩阵等不会拆分能量轴的工作区。
+
+最终 BF→SF 变换和渐近匹配逐能量执行，不再额外常驻完整的 `Y_SF(n_energy,n_channel,n_channel)`。封闭通道消元和 S 矩阵求解会覆盖自身的临时算符。最终 LogD 从设备复制回主存后立即释放设备引用；CS/NNCC 结果逐 block 复制、匹配并释放，不同时保留全部 block 的双份结果。
+
+`memory_mb` 是保守的工作集目标，不是进程总内存或显存硬上限：最终 LogD、输出 S 矩阵、通道基、JAX 可执行文件和第三方库工作区仍需常驻；单个 sector、单个通道矩阵或单个 PES 平面也不能继续拆分。`mode="capture"` 只改变内边界 LogD 初始化；传播格点、Hamiltonian 和后续结果类型不因该字符串自动改变。
 
 ### 8.2 `solve`
 
@@ -1302,6 +1323,11 @@ lapack = false
 radial_boundaries = [4.5, 6.5, 8.0, 12.0]
 radial_half_steps = [0.05, 0.08, 0.10]
 processes = 4
+file = "potential.ptg"
+memory_limit_mb = 512.0
+compression = "fast"
+reuse = true
+overwrite = false
 
 [propagation]
 mode = "inelastic"
@@ -1325,6 +1351,11 @@ print_verbose = false
 | `[potential_grid].radial_boundaries` | 是 | `N+1` 个 bohr 值 |
 | `[potential_grid].radial_half_steps` | 是 | `N` 个 bohr 值 |
 | `[potential_grid].processes` | 否 | `1`；仅用于这次 PES 格点计算 |
+| `[potential_grid].file` | 否 | 单文件 `.ptg` 路径，相对于主输入 TOML；省略时保存在内存 |
+| `[potential_grid].memory_limit_mb` | 否 | `512.0`；PES 径向生成批次目标内存 |
+| `[potential_grid].compression` | 否 | `fast`；可选 `none/fast/small` |
+| `[potential_grid].reuse` | 否 | `true`；复用类型和径向格点匹配的已有文件 |
+| `[potential_grid].overwrite` | 否 | `false`；原子替换已有文件，优先于 `reuse` |
 | `[propagation].mode` | 是 | `inelastic` 或 `capture` |
 | `[propagation].memory_limit_mb` | 否 | `512.0` |
 | `[propagation].device` | 否 | `auto` |
@@ -1533,7 +1564,9 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 | `run` | `run(source, *, pes=None)`：运行 TOML 非反应输入，包括双边精细结构 A+BC |
 | `build_ScattSystem` | `build_ScattSystem(monomer_X, monomer_Y=None, *, Jtot=None, two_J=None, system_parity=None, M=None, channel=None, jmax=None, lmax=None, approx=Approx.EXACT, K_delta=1, potential=None, total_potential=None, reduced_mass=None, magnetic_dipole_coefficient=0.0)` |
 | `build_fs_hamiltonian` | `build_fs_hamiltonian(system, *, n_theta=24)` |
-| `prepare_potential` | `prepare_potential(system, boundaries, half_steps, *, processes=1, **quadrature)` |
+| `prepare_potential` | `prepare_potential(system, boundaries, half_steps, *, processes=1, storage=None, memory_mb=512.0, compression="fast", overwrite=False, reuse=True, **quadrature)` |
+| `save_potential_grid` | 将任意 `PotentialGrid` 原子保存为单文件分块 `.ptg` |
+| `load_potential_grid` | 打开 `.ptg`，不把完整 PES 读入主存 |
 | `solve` | `solve(system, Etot, potential_grid, propagation)` |
 | `Approx` | 枚举：`EXACT`、`CS`、`NNCC`；字符串值分别为 `exact/cs/nncc` |
 | `ScatteringType` | 枚举：`A+BC`、`A+BC_electric`、`A+BC_fine_structure`、`A+BC_both_fs`、`A+BC_diabatic`、`A+BC_Delves`、`AB+CD`、`AB+CD_fine_structure`、`A+BCD` |

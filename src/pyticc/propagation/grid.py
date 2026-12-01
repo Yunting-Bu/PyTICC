@@ -100,6 +100,8 @@ def iter_radial_windows(
     n_energy: int,
     memory_limit_mb: float,
     state_matrix_elements: int | None = None,
+    matrix_elements_per_point: int | None = None,
+    state_itemsize: int = 8,
 ) -> Iterator[tuple[tuple[RadialSector, ...], NDArray[np.float64]]]:
     """
     Yield memory-bounded radial windows and their unique propagation points.
@@ -122,6 +124,9 @@ def iter_radial_windows(
         memory_limit_mb: float - target transient-memory limit in MiB
         state_matrix_elements: int | None - sum of n_channel_block**2 for all
             simultaneously resident propagation states
+        matrix_elements_per_point: int | None - sum of block matrix elements
+            produced at each radial point; defaults to n_channel**2
+        state_itemsize: int - bytes per real or complex LogD element
 
     Yields:
         window: tuple[RadialSector, ...] - consecutive sectors in one window
@@ -129,23 +134,16 @@ def iter_radial_windows(
             shape (2 * n_window_sector + 1,)
     """
     n_sector = len(sectors)
-    if n_sector < 1 or n_grid < 0 or n_channel < 1 or n_energy < 1:
-        message = (
-            "Window dimensions must satisfy n_sector >= 1, n_grid >= 0, "
-            f"n_channel >= 1, and n_energy >= 1, but got {(n_sector, n_grid, n_channel, n_energy)}"
-        )
-        logger.error(message)
-        raise ValueError(message)
-
-    largest_matrix = n_channel**2
-    resident_elements = largest_matrix if state_matrix_elements is None else state_matrix_elements
-    budget = int(memory_limit_mb * _MEBIBYTE)
-    resident_bytes = 32 * n_energy * resident_elements
-    initial_point_bytes = 8 * (n_grid + 3 * largest_matrix)
-    sector_bytes = 16 * n_grid + 128 * largest_matrix
-    available = max(0, budget - resident_bytes - initial_point_bytes)
-    estimated = max(1, available // max(1, sector_bytes))
-    window_size = min(n_sector, _MAX_SECTORS_PER_WINDOW, estimated)
+    window_size = radial_window_size(
+        n_sector,
+        n_grid=n_grid,
+        n_channel=n_channel,
+        n_energy=n_energy,
+        memory_limit_mb=memory_limit_mb,
+        state_matrix_elements=state_matrix_elements,
+        matrix_elements_per_point=matrix_elements_per_point,
+        state_itemsize=state_itemsize,
+    )
     logger.trace(f"Using {ceil(n_sector / window_size)} radial windows of at most {window_size} sectors")
 
     for window_start in range(0, n_sector, window_size):
@@ -156,6 +154,56 @@ def iter_radial_windows(
             radial_points[2 * index + 1] = sector.radial_mid
             radial_points[2 * index + 2] = sector.radial_end
         yield window, radial_points
+
+
+# ----------------------------------------------------------------------------------------
+def radial_window_size(
+    n_sector: int,
+    *,
+    n_grid: int,
+    n_channel: int,
+    n_energy: int,
+    memory_limit_mb: float,
+    state_matrix_elements: int | None = None,
+    matrix_elements_per_point: int | None = None,
+    state_itemsize: int = 8,
+) -> int:
+    """Return the conservative number of sectors in one radial window.
+
+    Inputs:
+        n_sector: int - total number of propagation sectors
+        n_grid: int - internal PES values per radial point
+        n_channel: int - largest simultaneous channel block
+        n_energy: int - total-energy count
+        memory_limit_mb: float - transient-memory target in MiB
+        state_matrix_elements: int | None - sum of resident block sizes squared
+        matrix_elements_per_point: int | None - simultaneous interaction/W
+            elements per radial point; defaults to n_channel**2
+        state_itemsize: int - bytes per real or complex LogD element
+
+    Returns:
+        window_size: int - number of sectors, at least one and at most 64
+    """
+    if n_sector < 1 or n_grid < 0 or n_channel < 1 or n_energy < 1:
+        message = (
+            "Window dimensions must satisfy n_sector >= 1, n_grid >= 0, "
+            f"n_channel >= 1, and n_energy >= 1, but got {(n_sector, n_grid, n_channel, n_energy)}"
+        )
+        logger.error(message)
+        raise ValueError(message)
+
+    largest_matrix = n_channel**2
+    resident_elements = largest_matrix if state_matrix_elements is None else state_matrix_elements
+    point_elements = largest_matrix if matrix_elements_per_point is None else matrix_elements_per_point
+    if resident_elements < 1 or point_elements < 1 or state_itemsize < 1:
+        raise ValueError("Matrix element counts must be positive")
+    budget = int(memory_limit_mb * _MEBIBYTE)
+    resident_bytes = 4 * state_itemsize * n_energy * resident_elements
+    initial_point_bytes = 8 * (n_grid + 3 * point_elements)
+    sector_bytes = 16 * n_grid + 128 * point_elements
+    available = max(0, budget - resident_bytes - initial_point_bytes)
+    estimated = max(1, available // max(1, sector_bytes))
+    return min(n_sector, _MAX_SECTORS_PER_WINDOW, estimated)
 
 
 # ----------------------------------------------------------------------------------------

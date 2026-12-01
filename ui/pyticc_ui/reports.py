@@ -46,19 +46,14 @@ def level_report(monomer: Any) -> str:
     from pyticc import report
     from pyticc.basis.monomer import AtomSpec, DiabaticDiatomBasis, DiatomBasis, DiatomElectricBasis
     from pyticc.constants import AU2CM
-    from pyticc.fine_structure import FSAtomBasis, FSMonomerBasis
-    from pyticc.hyperfine_structure import HFSMonomerBasis
+    from pyticc.spin import SpinMonomerBasis
 
     if isinstance(monomer, DiatomBasis | DiabaticDiatomBasis):
         return report.rovib_levels(monomer)
-    if isinstance(monomer, FSMonomerBasis):
-        return report.fine_structure_levels(monomer)
+    if isinstance(monomer, SpinMonomerBasis):
+        return report.spin_levels(monomer)
     if isinstance(monomer, AtomSpec):
         return format_table(["j", "E_int/cm-1"], [[0, "0.00000000"]])
-    if isinstance(monomer, FSAtomBasis):
-        return format_table(
-            ["j", "E_int/cm-1"], [[j / 2, f"{energy * AU2CM:.8f}"] for j, energy in zip(monomer.two_j_levels, monomer.thresholds, strict=True)]
-        )
     if isinstance(monomer, DiatomElectricBasis):
         return format_table(
             ["m", "alpha", "E_int/cm-1"],
@@ -66,15 +61,6 @@ def level_report(monomer: Any) -> str:
                 [block.m, index, f"{energy * AU2CM:.8f}"]
                 for block in monomer.blocks
                 for index, energy in enumerate(monomer.relative_energies(block.m))
-            ],
-        )
-    if isinstance(monomer, HFSMonomerBasis):
-        return format_table(
-            ["v", "f", "tau", "epsilon", "E_int/cm-1"],
-            [
-                [block.v, block.two_f / 2, index, block.parity, f"{energy * AU2CM:.8f}"]
-                for block in monomer.blocks
-                for index, energy in enumerate(relative_levels(monomer, block))
             ],
         )
     if hasattr(monomer, "mis_iter"):

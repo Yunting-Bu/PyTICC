@@ -242,10 +242,6 @@ def build_RovibDVR(dvr: SineDVR, vmax: int, jmax: int, mass: float) -> RovibBasi
         message = f"vmax and jmax must be non-negative, but got vmax={vmax}, jmax={jmax}"
         logger.error(message)
         raise ValueError(message)
-    if not np.isfinite(mass) or mass <= 0.0:
-        message = f"mass must be positive and finite, but got {mass}"
-        logger.error(message)
-        raise ValueError(message)
 
     n_dvr = dvr.grids.size
     n_v = min(vmax + 1, n_dvr)

@@ -5,40 +5,15 @@ from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 
 from pyticc.basis.channel import ChannelBasis
-from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
-from pyticc.fine_structure.atom_diatom import FSAtomDiatomBasis
-from pyticc.fine_structure.channel import FSChannelBasis
-from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
-from pyticc.matrix.centrifugal import get_Umat_BF, get_Umat_FS_AtomAtom_BF, get_Umat_FS_AtomDiatom_BF, get_Umat_FS_BF, get_Umat_FS_DiatomDiatom_BF
+from pyticc.matrix.centrifugal import _spin_channel_indices, get_Umat_BF, get_Umat_spin_BF
+from pyticc.spin.channel import SpinChannelBasis
 
 
-# ----------------------------------------------------------------------------------------
 def get_Bmat_BF_to_SF(
     basis: ChannelBasis,
     channel_indices: Sequence[int] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    r"""
-    Get the body-fixed to space-fixed asymptotic transformation.
-
-    Channels are grouped by identical monomer states and coupled angular momentum.
-    Each corresponding centrifugal submatrix is diagonalized independently. This
-    avoids mixing degenerate eigenvectors from different asymptotic internal states.
-
-    Formula:
-        B.T @ U_BF @ B = diag(L * (L + 1)),
-        L = sqrt(eigenvalue + 1 / 4) - 1 / 2.
-
-    Inputs:
-        basis: ChannelBasis - complete field-free channel basis
-        channel_indices: Sequence[int] | None - complete-basis positions for one
-            propagation block, shape (n_channel,)
-
-    Returns:
-        Bmat: NDArray[np.float64] - BF-to-SF orthogonal transformation matrix,
-            shape (n_channel, n_channel)
-        L: NDArray[np.float64] - orbital angular momenta in SF channel order, shape
-            (n_channel,)
-    """
+    """Get the body-fixed to space-fixed asymptotic transformation for closed-shell channels."""
     indices = tuple(range(basis.n_channel)) if channel_indices is None else tuple(channel_indices)
     if not indices:
         message = "At least one channel is required for the BF-to-SF transformation"
@@ -75,271 +50,64 @@ def get_Bmat_BF_to_SF(
     return Bmat, L
 
 
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
 def transform_logD_BF_to_SF(Ymat: ArrayLike, Bmat: ArrayLike) -> NDArray[np.float64] | NDArray[np.complex128]:
-    r"""
-    Transform one or more log-derivative matrices from BF to SF representation.
-
-    Formula:
-        Y_SF = B.T @ Y_BF @ B.
-
-    Inputs:
-        Ymat: ArrayLike - BF log-derivative matrix or batch, shape
-            (..., n_channel, n_channel)
-        Bmat: ArrayLike - BF-to-SF transformation matrix, shape
-            (n_channel, n_channel)
-
-    Returns:
-        Y_SF: NDArray[np.float64] | NDArray[np.complex128] - transformed matrices,
-            shape (..., n_channel, n_channel)
-    """
+    """Transform one or more log-derivative matrices from BF to SF representation."""
     Ymat_array = np.asarray(Ymat)
     Bmat_array = np.asarray(Bmat, dtype=np.float64)
     if Bmat_array.ndim != 2 or Bmat_array.shape[0] != Bmat_array.shape[1]:
-        message = f"Bmat must be square, but got shape={Bmat_array.shape}"
-        logger.error(message)
-        raise ValueError(message)
+        raise ValueError(f"Bmat must be square, but got shape={Bmat_array.shape}")
     if Ymat_array.ndim < 2 or Ymat_array.shape[-2:] != Bmat_array.shape:
-        message = f"Ymat must end with matrix shape {Bmat_array.shape}, but got shape={Ymat_array.shape}"
-        logger.error(message)
-        raise ValueError(message)
-
+        raise ValueError(f"Ymat must end with matrix shape {Bmat_array.shape}, but got shape={Ymat_array.shape}")
     return np.einsum("ia,...ij,jb->...ab", Bmat_array, Ymat_array, Bmat_array, optimize=True)
 
 
-# ----------------------------------------------------------------------------------------
-def get_Bmat_FS_BF_to_SF(
-    basis: FSChannelBasis,
+def get_Bmat_spin_BF_to_SF(
+    basis: SpinChannelBasis,
     channel_indices: Sequence[int] | None = None,
     *,
     coriolis: bool = True,
+    require_complete_ladders: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    r"""
-    Diagonalize open-shell BF centrifugal ladders into asymptotic orbital L.
-
-    Formula:
-        B.T U_BF B = diag[L(L+1)],
-        L = sqrt(lambda+1/4)-1/2.
-
-        Channels are diagonalized independently for every molecular eigenstate
-        (block,tau), so degenerate thresholds never mix accidentally.
-
-    Inputs:
-        basis: FSChannelBasis - fine-structure BF channels
-        channel_indices: Sequence[int] | None - selected complete-basis positions
-        coriolis: bool - False uses the strict-CS centrifugal matrix, including
-            removal of the folded +/-1/2 term; L is then an effective order,
-            not an exact SF orbital quantum number
-
-    Returns:
-        Bmat: NDArray[np.float64] - orthogonal BF-to-SF transformation
-        L: NDArray[np.float64] - asymptotic end-over-end angular momenta
-    """
-    indices = tuple(range(basis.n_channel)) if channel_indices is None else tuple(channel_indices)
+    """Diagonalize unified spin BF centrifugal ladders into asymptotic orbital L."""
+    indices = _spin_channel_indices(basis, channel_indices)
     if not indices:
-        raise ValueError("At least one fine-structure channel is required")
-    channels = tuple(basis[index] for index in indices)
-    Umat = get_Umat_FS_BF(basis, indices, coriolis=coriolis)
-    Bmat = np.zeros((len(indices), len(indices)), dtype=np.float64)
-    L = np.empty(len(indices), dtype=np.float64)
-    groups: dict[tuple[int, int], list[int]] = {}
-    for local_index, channel in enumerate(channels):
-        groups.setdefault((channel.block, channel.tau), []).append(local_index)
-    for positions_list in groups.values():
-        positions = np.asarray(positions_list, dtype=np.int64)
-        eigenvalues, eigenvectors = np.linalg.eigh(Umat[np.ix_(positions, positions)])
-        signs = np.where(eigenvectors[-1] < 0.0, -1.0, 1.0)
-        eigenvectors *= signs
-        Bmat[np.ix_(positions, positions)] = eigenvectors
-        L[positions] = np.sqrt(np.maximum(eigenvalues, 0.0) + 0.25) - 0.5
-    return Bmat, L
+        raise ValueError("At least one spin channel is required for the BF-to-SF transformation")
 
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def get_Bmat_FS_DiatomDiatom_BF_to_SF(
-    basis: FSDiatomDiatomBasis,
-    channel_indices: Sequence[int] | None = None,
-    *,
-    coriolis: bool = True,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    r"""
-    Transform two-fine-structure-diatom BF channels to asymptotic orbital L.
-
-    Formula:
-        For every fixed internal ladder
-
-        q = (block_X,tau_X,block_Y,tau_Y,j_12),
-
-        independently diagonalize the dimensionless end-over-end operator,
-
-        B_q.T U_q B_q = diag[L(L+1)],
-        L = sqrt(lambda+1/4)-1/2.
-
-        Here ``U_q`` contains the parity-adapted integer- or half-integer K
-        ladder returned by ``get_Umat_FS_DiatomDiatom_BF``. The monomer
-        eigenstates are orthonormal, and B is real orthogonal. Each eigenvector
-        phase is fixed by making its last K component nonnegative. Row order is
-        BF channel order; column order is increasing centrifugal eigenvalue
-        within each internal ladder.
-
-    Inputs:
-        basis: FSDiatomDiatomBasis - complete fine-structure BF channels
-        channel_indices: Sequence[int] | None - selected complete-basis positions
-        coriolis: bool - False uses strict CS without the folded +/-1/2 term;
-            L then denotes effective centrifugal orders rather than exact SF L
-
-    Returns:
-        Bmat: NDArray[np.float64] - BF-to-SF orthogonal transformation,
-            shape ``(n_selected,n_selected)``
-        L: NDArray[np.float64] - asymptotic end-over-end angular momenta,
-            shape ``(n_selected,)``
-    """
-    indices = tuple(range(basis.n_channel)) if channel_indices is None else tuple(channel_indices)
-    if not indices:
-        message = "At least one two-diatom fine-structure channel is required"
-        logger.error(message)
-        raise ValueError(message)
-
-    channels = tuple(basis[index] for index in indices)
-    Umat = get_Umat_FS_DiatomDiatom_BF(basis, indices, coriolis=coriolis)
-    Bmat = np.zeros((len(indices), len(indices)), dtype=np.float64)
-    L = np.empty(len(indices), dtype=np.float64)
     groups: dict[tuple[int, int, int, int, int], list[int]] = {}
-    for local_index, channel in enumerate(channels):
-        key = (channel.block_X, channel.tau_X, channel.block_Y, channel.tau_Y, channel.two_j12)
-        groups.setdefault(key, []).append(local_index)
-
-    for positions_list in groups.values():
-        positions = np.asarray(positions_list, dtype=np.int64)
-        eigenvalues, eigenvectors = np.linalg.eigh(Umat[np.ix_(positions, positions)])
-        if np.min(eigenvalues) < -1.0e-10:
-            message = f"Two-diatom centrifugal matrix has a negative eigenvalue {np.min(eigenvalues)}"
-            logger.error(message)
-            raise ValueError(message)
-        signs = np.where(eigenvectors[-1] < 0.0, -1.0, 1.0)
-        eigenvectors *= signs
-        Bmat[np.ix_(positions, positions)] = eigenvectors
-        L[positions] = np.sqrt(np.maximum(eigenvalues, 0.0) + 0.25) - 0.5
-
-    return Bmat, L
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def get_Bmat_FS_AtomDiatom_BF_to_SF(
-    basis: FSAtomDiatomBasis,
-    channel_indices: Sequence[int] | None = None,
-    *,
-    coriolis: bool = True,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    r"""
-    Transform fine-structure atom-diatom BF channels to asymptotic orbital L.
-
-    Formula:
-        For every fixed internal ladder
-
-        q = (level_X,block_Y,tau_Y,j_12),
-
-        independently diagonalize the dimensionless end-over-end operator,
-
-        B_q.T U_q B_q = diag[L(L+1)],
-        L = sqrt(lambda+1/4)-1/2.
-
-        Here ``U_q`` contains the parity-adapted integer- or half-integer K
-        ladder returned by ``get_Umat_FS_AtomDiatom_BF``. The atomic levels and
-        monomer eigenstates are orthonormal, and B is real orthogonal. Each
-        eigenvector phase is fixed by making its last K component nonnegative.
-        Row order is BF channel order; column order is increasing centrifugal
-        eigenvalue within each internal ladder.
-
-    Inputs:
-        basis: FSAtomDiatomBasis - complete fine-structure atom-diatom channels
-        channel_indices: Sequence[int] | None - selected complete-basis positions
-        coriolis: bool - False uses strict CS without the folded +/-1/2 term;
-            L then denotes effective centrifugal orders rather than exact SF L
-
-    Returns:
-        Bmat: NDArray[np.float64] - BF-to-SF orthogonal transformation,
-            shape ``(n_selected,n_selected)``
-        L: NDArray[np.float64] - asymptotic end-over-end angular momenta,
-            shape ``(n_selected,)``
-    """
-    indices = tuple(range(basis.n_channel)) if channel_indices is None else tuple(channel_indices)
-    if not indices:
-        message = "At least one fine-structure atom-diatom channel is required"
-        logger.error(message)
-        raise ValueError(message)
-
-    channels = tuple(basis[index] for index in indices)
-    Umat = get_Umat_FS_AtomDiatom_BF(basis, indices, coriolis=coriolis)
-    Bmat = np.zeros((len(indices), len(indices)), dtype=np.float64)
-    L = np.empty(len(indices), dtype=np.float64)
-    groups: dict[tuple[int, int, int, int], list[int]] = {}
-    for local_index, channel in enumerate(channels):
-        key = (channel.level_X, channel.block_Y, channel.tau_Y, channel.two_j12)
-        groups.setdefault(key, []).append(local_index)
-
-    for positions_list in groups.values():
-        positions = np.asarray(positions_list, dtype=np.int64)
-        eigenvalues, eigenvectors = np.linalg.eigh(Umat[np.ix_(positions, positions)])
-        if np.min(eigenvalues) < -1.0e-10:
-            message = f"Atom-diatom fine-structure centrifugal matrix has a negative eigenvalue {np.min(eigenvalues)}"
-            logger.error(message)
-            raise ValueError(message)
-        signs = np.where(eigenvectors[-1] < 0.0, -1.0, 1.0)
-        eigenvectors *= signs
-        Bmat[np.ix_(positions, positions)] = eigenvectors
-        L[positions] = np.sqrt(np.maximum(eigenvalues, 0.0) + 0.25) - 0.5
-
-    return Bmat, L
-
-
-# ----------------------------------------------------------------------------------------
-
-
-def get_Bmat_FS_AtomAtom_BF_to_SF(
-    basis: FSAtomAtomBasis,
-    channel_indices: Sequence[int] | None = None,
-    *,
-    coriolis: bool = True,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    r"""Diagonalize the atomic centrifugal operator separately in each ladder.
-
-    Formula:
-        B_q.T U_q B_q=diag[l(l+1)], q=(level_X,level_Y,2j_12).
-        l=sqrt(u+1/4)-1/2. Eigenvectors have nonnegative final component.
-        In truncated-K or CS spaces l is an effective centrifugal order.
-        Never mix distinct internal levels merely because thresholds coincide.
-
-    Inputs:
-        basis: FSAtomAtomBasis - normalized positive-K channels
-        channel_indices: Sequence[int] | None - selected channel positions
-        coriolis: bool - include Coriolis operator (False for strict CS)
-    Returns:
-        B, l: arrays - dimensionless orthogonal matrix and orbital orders;
-            columns occupy their original internal-ladder positions
-    """
-    indices = tuple(range(len(basis))) if channel_indices is None else tuple(channel_indices)
-    if not indices:
-        raise ValueError("At least one atomic channel is required")
-    U = get_Umat_FS_AtomAtom_BF(basis, indices, coriolis=coriolis)
-    B, orders = np.zeros_like(U), np.empty(len(indices))
-    ladders: dict[tuple[int, int, int], list[int]] = {}
     for local, global_index in enumerate(indices):
-        ladders.setdefault(basis[global_index].ladder, []).append(local)
-    for positions in ladders.values():
-        eigenvalues, eigenvectors = np.linalg.eigh(U[np.ix_(positions, positions)])
-        if np.min(eigenvalues) < -1e-10:
-            raise ValueError("Negative atomic centrifugal eigenvalue")
-        eigenvectors *= np.where(eigenvectors[-1] < 0, -1, 1)
-        B[np.ix_(positions, positions)] = eigenvectors
-        orders[positions] = np.sqrt(np.maximum(eigenvalues, 0) + 0.25) - 0.5
-    return B, orders
+        groups.setdefault(basis[global_index].ladder, []).append(local)
+
+    Umat = get_Umat_spin_BF(basis, indices, coriolis=coriolis)
+    Bmat = np.zeros_like(Umat)
+    ell = np.empty(len(indices), dtype=np.float64)
+
+    for key, positions in groups.items():
+        block_X, _, block_Y, _, two_fXY = key
+        retained_K = tuple(basis[indices[pos]].two_K for pos in positions)
+        epsilon = basis.monomer_X.blocks[block_X].parity * basis.monomer_Y.blocks[block_Y].parity
+        phase = basis.system_parity * epsilon * (-1) ** ((two_fXY - basis.two_J) // 2)
+        expected_K = tuple(k for k in range(basis.two_J % 2, min(basis.two_J, two_fXY) + 1, 2) if k != 0 or phase == 1)
+        is_complete = coriolis and sorted(retained_K) == list(expected_K)
+        if require_complete_ladders and not is_complete:
+            raise ValueError(f"Exact BF-to-SF transformation requires complete K ladders; ladder {key} retains {retained_K}, expected {expected_K}")
+
+        eigenvalues, eigenvectors = np.linalg.eigh(Umat[np.ix_(positions, positions)])
+        if np.min(eigenvalues) < -1.0e-10:
+            raise ValueError(f"Spin centrifugal matrix has a negative eigenvalue {np.min(eigenvalues)}")
+        highest_K = int(np.argmax(retained_K))
+        eigenvectors *= np.where(eigenvectors[highest_K] < 0.0, -1.0, 1.0)
+        Bmat[np.ix_(positions, positions)] = eigenvectors
+        if is_complete:
+            allowed_ell = np.asarray(
+                [L for L in range(abs(basis.two_J - two_fXY) // 2, (basis.two_J + two_fXY) // 2 + 1) if epsilon * (-1) ** L == basis.system_parity],
+                dtype=np.float64,
+            )
+            expected = allowed_ell * (allowed_ell + 1.0)
+            tolerance = 128 * np.finfo(np.float64).eps * max(1.0, float(expected[-1]))
+            if not np.allclose(eigenvalues, expected, rtol=0.0, atol=tolerance):
+                raise ValueError("Spin centrifugal spectrum does not match the exact SF orbital channels")
+            ell[positions] = allowed_ell
+        else:
+            ell[positions] = np.sqrt(np.maximum(eigenvalues, 0.0) + 0.25) - 0.5
+
+    return Bmat, ell

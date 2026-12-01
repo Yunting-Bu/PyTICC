@@ -95,6 +95,24 @@ def test_get_Smat_real_open_channel_reaction_matrix_is_unitary() -> None:
     np.testing.assert_allclose(Smat.conj().T @ Smat, identity, rtol=1.0e-12, atol=1.0e-12)
 
 
+def test_get_Smat_transforms_each_propagated_matrix_before_matching() -> None:
+    energies = np.array([0.4, 0.6])
+    Rmatch = 7.0
+    reduced_mass = 2.0
+    E_int = np.array([0.0, 0.1])
+    L = np.array([0.0, 1.0])
+    angle = 0.31
+    transform = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+    propagated = np.array([[[0.5, 0.03], [0.03, 0.8]], [[0.6, -0.04], [-0.04, 0.9]]])
+    asymptotic = np.einsum("ia,eij,jb->eab", transform, propagated, transform)
+
+    expected = get_Smat(asymptotic, Rmatch, energies, reduced_mass, E_int, L)
+    actual = get_Smat(propagated, Rmatch, energies, reduced_mass, E_int, L, transform=transform)
+
+    for actual_matrix, expected_matrix in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(actual_matrix, expected_matrix, rtol=1.0e-13, atol=1.0e-13)
+
+
 def test_get_Smat_includes_closed_channels_before_extracting_open_block() -> None:
     energy = 0.2
     Rmatch = 8.0

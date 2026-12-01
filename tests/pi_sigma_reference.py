@@ -13,7 +13,7 @@ from sympy import Rational
 from sympy.physics.wigner import wigner_3j, wigner_6j, wigner_9j
 
 from pyticc.basis.angle import clebsch_gordan_half
-from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
+from pyticc.spin import SpinChannelBasis
 
 
 @cache
@@ -24,7 +24,7 @@ def _symbol(kind: int, values: tuple[int, ...]) -> float:
         return 0.0
 
 
-def sf_term_matrix(basis: FSDiatomDiatomBasis, orbital_orders: np.ndarray, l_X: int, l_Y: int, ell: int, diagonal: bool) -> np.ndarray:
+def sf_term_matrix(basis: SpinChannelBasis, orbital_orders: np.ndarray, l_X: int, l_Y: int, ell: int, diagonal: bool) -> np.ndarray:
     r"""Evaluate the independent SF coefficient matrix multiplying one B/F term.
 
     Formula:
@@ -58,18 +58,18 @@ def sf_term_matrix(basis: FSDiatomDiatomBasis, orbital_orders: np.ndarray, l_X: 
     labels = []
     for channel, orbital in zip(basis, orbital_orders, strict=True):
         bx, by = basis.monomer_X.blocks[channel.block_X], basis.monomer_Y.blocks[channel.block_Y]
-        primitive = bx.transform @ bx.coefficients[:, channel.tau_X]
+        primitive = bx.primitive_coefficients[:, channel.tau_X]
         c12 = sum(
             np.sqrt(2) * coefficient
             for state, coefficient in zip(bx.primitive_states, primitive, strict=True)
-            if state.two_lambda == 2 and state.two_omega == 1
+            if state.fs_state.two_lambda == 2 and state.fs_state.two_omega == 1
         )
         c32 = sum(
             np.sqrt(2) * coefficient
             for state, coefficient in zip(bx.primitive_states, primitive, strict=True)
-            if state.two_lambda == 2 and state.two_omega == 3
+            if state.fs_state.two_lambda == 2 and state.fs_state.two_omega == 3
         )
-        labels.append((bx.two_j, bx.parity * (-1) ** ((bx.two_j - 1) // 2), c12, c32, by.two_j, channel.two_j12, 2 * int(orbital)))
+        labels.append((bx.two_f, bx.parity * (-1) ** ((bx.two_f - 1) // 2), c12, c32, by.two_f, channel.two_fXY, 2 * int(orbital)))
     result = np.zeros((len(basis), len(basis)))
     for row, bra in enumerate(labels):
         jp, ep, ap, bp, kp, j12p, lp = bra
@@ -120,7 +120,7 @@ def _triple_d(jp: int, mp: int, op: int, rank: int, projection: int, body_projec
     )
 
 
-def bf_term_matrix(basis: FSDiatomDiatomBasis, l_X: int, l_Y: int, ell: int, diagonal: bool) -> np.ndarray:
+def bf_term_matrix(basis: SpinChannelBasis, l_X: int, l_Y: int, ell: int, diagonal: bool) -> np.ndarray:
     r"""Integrate one B/F term analytically using independent triple-D 3j identities.
 
     Formula:
@@ -146,31 +146,35 @@ def bf_term_matrix(basis: FSDiatomDiatomBasis, l_X: int, l_Y: int, ell: int, dia
     result = np.zeros((len(basis), len(basis)))
     for row, bra in enumerate(basis):
         bx, by = basis.monomer_X.blocks[bra.block_X], basis.monomer_Y.blocks[bra.block_Y]
-        xb, yb = bx.transform @ bx.coefficients[:, bra.tau_X], by.transform @ by.coefficients[:, bra.tau_Y]
+        xb, yb = bx.primitive_coefficients[:, bra.tau_X], by.primitive_coefficients[:, bra.tau_Y]
         for column, ket in enumerate(basis):
             if bra.two_K != ket.two_K:
                 continue
             kx, ky = basis.monomer_X.blocks[ket.block_X], basis.monomer_Y.blocks[ket.block_Y]
-            xk, yk = kx.transform @ kx.coefficients[:, ket.tau_X], ky.transform @ ky.coefficients[:, ket.tau_Y]
-            for ax, cxb in zip(bx.primitive_states, xb, strict=True):
-                for cx, cxk in zip(kx.primitive_states, xk, strict=True):
+            xk, yk = kx.primitive_coefficients[:, ket.tau_X], ky.primitive_coefficients[:, ket.tau_Y]
+            for pax, cxb in zip(bx.primitive_states, xb, strict=True):
+                ax = pax.fs_state
+                for pcx, cxk in zip(kx.primitive_states, xk, strict=True):
+                    cx = pcx.fs_state
                     delta = ax.two_lambda - cx.two_lambda
                     if ax.two_sigma != cx.two_sigma or (diagonal and delta != 0) or (not diagonal and abs(delta) != 4):
                         continue
                     phase = (-1) ** (l_X + l_Y - ell) if delta == -4 else 1
-                    for ay, cyb in zip(by.primitive_states, yb, strict=True):
-                        for cy, cyk in zip(ky.primitive_states, yk, strict=True):
+                    for pay, cyb in zip(by.primitive_states, yb, strict=True):
+                        ay = pay.fs_state
+                        for pcy, cyk in zip(ky.primitive_states, yk, strict=True):
+                            cy = pcy.fs_state
                             value = 0.0
                             for mx in range(-cx.two_j, cx.two_j + 1, 2):
                                 my = ket.two_K - mx
                                 if abs(my) > cy.two_j:
                                     continue
-                                cg_ket = clebsch_gordan_half(cx.two_j, mx, cy.two_j, my, ket.two_j12)
+                                cg_ket = clebsch_gordan_half(cx.two_j, mx, cy.two_j, my, ket.two_fXY)
                                 for M in range(-min(l_X, l_Y), min(l_X, l_Y) + 1):
                                     mxp, myp = mx + 2 * M, my - 2 * M
                                     if abs(mxp) > ax.two_j or abs(myp) > ay.two_j:
                                         continue
-                                    cg_bra = clebsch_gordan_half(ax.two_j, mxp, ay.two_j, myp, bra.two_j12)
+                                    cg_bra = clebsch_gordan_half(ax.two_j, mxp, ay.two_j, myp, bra.two_fXY)
                                     cg_potential = clebsch_gordan_half(2 * l_X, 2 * M, 2 * l_Y, -2 * M, 2 * ell)
                                     polar_X = _triple_d(ax.two_j, mxp, ax.two_omega, 2 * l_X, 2 * M, delta, cx.two_j, mx, cx.two_omega)
                                     polar_Y = _triple_d(ay.two_j, myp, ay.two_omega, 2 * l_Y, -2 * M, 0, cy.two_j, my, cy.two_omega)

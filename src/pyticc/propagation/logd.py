@@ -10,6 +10,7 @@ from pyticc._typing import JaxDevice
 jax.config.update("jax_enable_x64", True)
 
 LogDInput = jax.Array | NDArray[np.float64] | NDArray[np.complex128]
+_DEFAULT_WORKSPACE_BYTES = 64 * 1024**2
 
 
 # ----------------------------------------------------------------------------------------
@@ -304,35 +305,24 @@ def propagate_logD_sector(
 
 
 # ----------------------------------------------------------------------------------------
-def _propagate_logD_jax(
+def _propagate_prepared_jax(
     Y_initial: jax.Array,
     total_energies: jax.Array,
     reduced_mass: jax.Array,
     radial_half_steps: jax.Array,
-    W_base_start: jax.Array,
-    W_base_mid: jax.Array,
-    W_base_end: jax.Array,
+    reference_values: jax.Array,
+    Q_start: jax.Array,
+    Q_mid: jax.Array,
+    Q_end: jax.Array,
 ) -> jax.Array:
-    """
-    Propagate an energy batch over all sectors inside one compiled JAX kernel.
-
-    ``Y_initial`` has shape (n_energy, n_channel, n_channel), energies have shape
-    (n_energy,), half-steps have shape (n_sector,), and each W_base array has shape
-    (n_sector, n_channel, n_channel). The return shape matches ``Y_initial``.
-    """
+    """Propagate the complete energy axis using resident energy-independent corrections."""
     energy_shift = 2.0 * reduced_mass * total_energies[:, None]
-    reference_values, Q_start, Q_mid, Q_end = jax.vmap(_correction_matrices)(
-        radial_half_steps,
-        W_base_start,
-        W_base_mid,
-        W_base_end,
-    )
 
     def scan_sector(
         Ymat: jax.Array,
         sector: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
     ) -> tuple[jax.Array, None]:
-        """Advance a Y batch with shape (n_energy, n_channel, n_channel) by one sector."""
+        """Advance all Y matrices with shape (n_energy, n_channel, n_channel) by one sector."""
         radial_half_step, sector_reference, sector_Q_start, sector_Q_mid, sector_Q_end = sector
         energy_reference_values = sector_reference[None, :] - energy_shift
         Y_end = jax.vmap(_propagate_with_corrections, in_axes=(0, None, 0, None, None, None))(
@@ -350,12 +340,160 @@ def _propagate_logD_jax(
 
 
 # ----------------------------------------------------------------------------------------
-
-
-_propagate_logD_compiled = jax.jit(_propagate_logD_jax)
+def _propagate_logD_precomputed_jax(
+    Y_initial: jax.Array,
+    total_energies: jax.Array,
+    reduced_mass: jax.Array,
+    radial_half_steps: jax.Array,
+    W_base_start: jax.Array,
+    W_base_mid: jax.Array,
+    W_base_end: jax.Array,
+) -> jax.Array:
+    """Propagate the complete energy axis after preparing all sector corrections."""
+    reference_values, Q_start, Q_mid, Q_end = jax.vmap(_correction_matrices)(
+        radial_half_steps,
+        W_base_start,
+        W_base_mid,
+        W_base_end,
+    )
+    return _propagate_prepared_jax(
+        Y_initial,
+        total_energies,
+        reduced_mass,
+        radial_half_steps,
+        reference_values,
+        Q_start,
+        Q_mid,
+        Q_end,
+    )
 
 
 # ----------------------------------------------------------------------------------------
+
+
+def _propagate_logD_streamed_jax(
+    Y_initial: jax.Array,
+    total_energies: jax.Array,
+    reduced_mass: jax.Array,
+    radial_half_steps: jax.Array,
+    W_base_start: jax.Array,
+    W_base_mid: jax.Array,
+    W_base_end: jax.Array,
+) -> jax.Array:
+    """Propagate sectors while retaining only one set of LDMD corrections."""
+    energy_shift = 2.0 * reduced_mass * total_energies[:, None]
+
+    def scan_sector(
+        Ymat: jax.Array,
+        sector: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, None]:
+        """Build one sector's corrections and immediately consume them."""
+        radial_half_step, W_start, W_mid, W_end = sector
+        reference_values, Q_start, Q_mid, Q_end = _correction_matrices(radial_half_step, W_start, W_mid, W_end)
+        energy_reference_values = reference_values[None, :] - energy_shift
+        Y_end = jax.vmap(_propagate_with_corrections, in_axes=(0, None, 0, None, None, None))(
+            Ymat,
+            radial_half_step,
+            energy_reference_values,
+            Q_start,
+            Q_mid,
+            Q_end,
+        )
+        return Y_end, None
+
+    Y_final, _ = jax.lax.scan(scan_sector, Y_initial, (radial_half_steps, W_base_start, W_base_mid, W_base_end))
+    return Y_final
+
+
+# ----------------------------------------------------------------------------------------
+
+
+_propagate_logD_precomputed_compiled = jax.jit(_propagate_logD_precomputed_jax)
+_propagate_logD_streamed_compiled = jax.jit(_propagate_logD_streamed_jax)
+
+
+def _prepare_logD_corrections_points_jax(
+    radial_half_steps: jax.Array,
+    W_points: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Build every sector correction directly from interleaved W points."""
+    sector_indices = jnp.arange(radial_half_steps.size)
+
+    def corrections(index: jax.Array, half_step: jax.Array):
+        point = 2 * index
+        return _correction_matrices(half_step, W_points[point], W_points[point + 1], W_points[point + 2])
+
+    return jax.vmap(corrections)(sector_indices, radial_half_steps)
+
+
+def _propagate_logD_precomputed_points_jax(
+    Y_initial: jax.Array,
+    total_energies: jax.Array,
+    reduced_mass: jax.Array,
+    radial_half_steps: jax.Array,
+    W_points: jax.Array,
+) -> jax.Array:
+    """Propagate from one interleaved start/mid/end W buffer."""
+    reference_values, Q_start, Q_mid, Q_end = _prepare_logD_corrections_points_jax(radial_half_steps, W_points)
+    return _propagate_prepared_jax(
+        Y_initial,
+        total_energies,
+        reduced_mass,
+        radial_half_steps,
+        reference_values,
+        Q_start,
+        Q_mid,
+        Q_end,
+    )
+
+
+def _propagate_logD_streamed_points_jax(
+    Y_initial: jax.Array,
+    total_energies: jax.Array,
+    reduced_mass: jax.Array,
+    radial_half_steps: jax.Array,
+    W_points: jax.Array,
+) -> jax.Array:
+    """Stream LDMD corrections from one interleaved W buffer."""
+    energy_shift = 2.0 * reduced_mass * total_energies[:, None]
+    sector_indices = jnp.arange(radial_half_steps.size)
+
+    def scan_sector(Ymat: jax.Array, sector: tuple[jax.Array, jax.Array]):
+        half_step, index = sector
+        point = 2 * index
+        reference, Q_start, Q_mid, Q_end = _correction_matrices(
+            half_step,
+            W_points[point],
+            W_points[point + 1],
+            W_points[point + 2],
+        )
+        energy_reference = reference[None, :] - energy_shift
+        Y_end = jax.vmap(_propagate_with_corrections, in_axes=(0, None, 0, None, None, None))(
+            Ymat,
+            half_step,
+            energy_reference,
+            Q_start,
+            Q_mid,
+            Q_end,
+        )
+        return Y_end, None
+
+    Y_final, _ = jax.lax.scan(scan_sector, Y_initial, (radial_half_steps, sector_indices))
+    return Y_final
+
+
+_propagate_logD_precomputed_points_compiled = jax.jit(_propagate_logD_precomputed_points_jax, donate_argnums=(0,))
+_propagate_logD_streamed_points_compiled = jax.jit(_propagate_logD_streamed_points_jax, donate_argnums=(0,))
+
+
+def _workspace_budget(workspace_bytes: int | None) -> int:
+    """Validate and return a LogD workspace target in bytes."""
+    budget = _DEFAULT_WORKSPACE_BYTES if workspace_bytes is None else int(workspace_bytes)
+    if budget < 1:
+        raise ValueError("workspace_bytes must be positive")
+    return budget
+
+
 def propagate_logD(
     Y_initial: LogDInput,
     total_energies: LogDInput,
@@ -366,6 +504,7 @@ def propagate_logD(
     W_base_end: LogDInput,
     *,
     device: JaxDevice | None = None,
+    workspace_bytes: int | None = None,
 ) -> jax.Array:
     r"""
     Propagate all total energies through a sequence of LDMD sectors with JAX.
@@ -379,6 +518,10 @@ def propagate_logD(
         W(R; Etot) = W_base(R) - 2 * reduced_mass * Etot * I.
 
     ``jax.vmap`` propagates total energies and ``jax.lax.scan`` propagates sectors.
+    For small windows, all energy-independent LDMD corrections are precomputed
+    before the scan. Above ``workspace_bytes`` they are built and consumed one
+    sector at a time, reducing correction storage from O(n_sector*n_channel^2)
+    to O(n_channel^2).
 
     Inputs:
         Y_initial: LogDInput - initial matrices with shape (n_energy, n_channel, n_channel)
@@ -393,6 +536,8 @@ def propagate_logD(
         W_base_end: LogDInput - energy-independent matrices at sector ends, shape
             (n_sector, n_channel, n_channel)
         device: JaxDevice | None - optional explicit JAX execution device
+        workspace_bytes: int | None - maximum target for resident correction
+            matrices; defaults to 64 MiB
 
     Returns:
         Y_final: jax.Array - final log-derivative matrices, shape
@@ -405,8 +550,11 @@ def propagate_logD(
         logger.error(message)
         raise ValueError(message)
 
+    budget = _workspace_budget(workspace_bytes)
     matrix_dtype = jnp.result_type(Y_initial, W_base_start, W_base_mid, W_base_end)
-    return _propagate_logD_compiled(
+    correction_bytes = 3 * int(np.prod(W_base_mid.shape, dtype=np.int64)) * np.dtype(matrix_dtype).itemsize
+    compiled = _propagate_logD_precomputed_compiled if 2 * correction_bytes <= budget else _propagate_logD_streamed_compiled
+    return compiled(
         _device_array(Y_initial, device, matrix_dtype),
         _device_array(total_energies, device, jnp.float64),
         _device_array(reduced_mass, device, jnp.float64),
@@ -414,6 +562,64 @@ def propagate_logD(
         _device_array(W_base_start, device),
         _device_array(W_base_mid, device),
         _device_array(W_base_end, device),
+    )
+
+
+# ----------------------------------------------------------------------------------------
+def propagate_logD_points(
+    Y_initial: LogDInput,
+    total_energies: LogDInput,
+    reduced_mass: float,
+    radial_half_steps: LogDInput,
+    W_points: LogDInput,
+    *,
+    device: JaxDevice | None = None,
+    workspace_bytes: int | None = None,
+) -> jax.Array:
+    r"""Propagate the complete energy axis from one interleaved radial-matrix buffer.
+
+    Formula:
+        W_points = [W(R_0), W(R_{1/2}), W(R_1), ..., W(R_N)],
+
+        W_start[s] = W_points[2s],
+        W_mid[s] = W_points[2s+1],
+        W_end[s] = W_points[2s+2].
+
+    Keeping this representation through the JAX call avoids materializing
+    three device argument buffers for the same radial window.
+
+    Inputs:
+        Y_initial: LogDInput - initial matrices, shape
+            (n_energy,n_channel,n_channel); a JAX buffer may be donated
+        total_energies: LogDInput - total energies, shape (n_energy,)
+        reduced_mass: float - collision reduced mass in atomic units
+        radial_half_steps: LogDInput - half-steps, shape (n_sector,)
+        W_points: LogDInput - interleaved energy-independent matrices, shape
+            (2*n_sector+1,n_channel,n_channel)
+        device: JaxDevice | None - optional explicit JAX execution device
+        workspace_bytes: int | None - correction-matrix workspace target
+
+    Returns:
+        Y_final: jax.Array - propagated matrices with the shape of Y_initial
+    """
+    step_shape = tuple(radial_half_steps.shape)
+    points_shape = _validate_square("W_points", W_points)
+    if len(step_shape) != 1:
+        raise ValueError(f"radial_half_steps must be one-dimensional, but got shape={step_shape}")
+    expected_points = 2 * step_shape[0] + 1
+    if len(points_shape) != 3 or points_shape[0] != expected_points:
+        raise ValueError(f"W_points must have shape ({expected_points},n_channel,n_channel), but got {points_shape}")
+
+    budget = _workspace_budget(workspace_bytes)
+    matrix_dtype = jnp.result_type(Y_initial, W_points)
+    correction_bytes = 3 * step_shape[0] * points_shape[-1] ** 2 * np.dtype(matrix_dtype).itemsize
+    compiled = _propagate_logD_precomputed_points_compiled if 2 * correction_bytes <= budget else _propagate_logD_streamed_points_compiled
+    return compiled(
+        _device_array(Y_initial, device, matrix_dtype),
+        _device_array(total_energies, device, jnp.float64),
+        _device_array(reduced_mass, device, jnp.float64),
+        _device_array(radial_half_steps, device, jnp.float64),
+        _device_array(W_points, device),
     )
 
 

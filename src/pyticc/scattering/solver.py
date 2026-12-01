@@ -1,3 +1,4 @@
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import replace
 from time import perf_counter, process_time
@@ -9,8 +10,6 @@ from loguru import logger
 from pyticc.basis.channel import ChannelBasis, ChannelBasisElectricSF
 from pyticc.basis.kblock import KBlock, build_cs_blocks, build_nncc_blocks
 from pyticc.energy import EnergyInput, get_Etot
-from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
-from pyticc.hyperfine_structure.diatom_diatom import HFSDiatomDiatomBasis
 from pyticc.match.finalize import finalize_K_block, finalize_reactive_scattering, finalize_scattering
 from pyticc.propagation.config import Propagation
 from pyticc.propagation.delves import propagate_delves
@@ -21,6 +20,7 @@ from pyticc.scattering.hamiltonian import ScattHamiltonian
 from pyticc.scattering.model import get_scattering_model
 from pyticc.scattering.potential import PotentialGrid
 from pyticc.scattering.reactive.delves import DelvesHamiltonian
+from pyticc.spin.channel import SpinChannelBasis
 from pyticc.system import Approx, ScattSystem
 
 
@@ -117,13 +117,13 @@ def solve(
     electric_sf = isinstance(basis, ChannelBasisElectricSF)
     approximation = Approx.EXACT if electric_sf else hamiltonian.approx
     block_label = f"M={basis.M}" if electric_sf else f"Jtot={basis.Jtot}, system_parity={basis.system_parity:+d}"
-    if isinstance(basis, ChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis) and basis.molecule_exchange:
+    if isinstance(basis, ChannelBasis | SpinChannelBasis) and basis.molecule_exchange:
         block_label += f", molecule_exchange={basis.molecule_exchange:+d}"
     wall_start = perf_counter()
     cpu_start = process_time()
     logger.info(f"Solving {block_label}, approx={approximation.value}, channels={basis.n_channel}, energies={energies.size}")
 
-    if isinstance(basis, ChannelBasis | FSDiatomDiatomBasis | HFSDiatomDiatomBasis) and basis.molecule_exchange and basis.n_channel == 0:
+    if isinstance(basis, ChannelBasis | SpinChannelBasis) and basis.molecule_exchange and basis.n_channel == 0:
         logger.info("No allowed channels in this molecule-exchange block; skipping propagation")
         empty_logD = (
             np.empty((energies.size, 0, 0), dtype=np.complex128)
@@ -141,10 +141,12 @@ def solve(
         )
 
     if approximation is Approx.EXACT:
-        Y_propagated = propagate(hamiltonian, energies, radial_sectors, propagation)
+        Y_device = propagate(hamiltonian, energies, radial_sectors, propagation)
+        Y_propagated = np.asarray(Y_device)
+        del Y_device
         result: ScatteringResult | CoupledStatesResult = finalize_scattering(
             basis,
-            np.asarray(Y_propagated),
+            Y_propagated,
             energies,
             hamiltonian.reduced_mass,
             radial_sectors[-1].radial_end,
@@ -154,24 +156,26 @@ def solve(
         basis_bf = cast(FieldFreeBasis, basis)
         blocks = build_k_blocks(hamiltonian)
         channel_blocks = tuple(block.channel_indices for block in blocks)
-        Y_blocks = propagate_blocks(hamiltonian, channel_blocks, energies, radial_sectors, propagation)
-        results = tuple(
-            finalize_K_block(
-                basis_bf,
-                block,
-                np.asarray(Y_BF),
-                energies,
-                hamiltonian.reduced_mass,
-                radial_sectors[-1].radial_end,
-                approx=approximation,
+        Y_blocks = deque(propagate_blocks(hamiltonian, channel_blocks, energies, radial_sectors, propagation))
+        matched_blocks = []
+        for block in blocks:
+            Y_BF = np.asarray(Y_blocks.popleft())
+            matched_blocks.append(
+                finalize_K_block(
+                    basis_bf,
+                    block,
+                    Y_BF,
+                    energies,
+                    hamiltonian.reduced_mass,
+                    radial_sectors[-1].radial_end,
+                    approx=approximation,
+                )
             )
-            for block, Y_BF in zip(blocks, Y_blocks, strict=True)
-        )
         result = CoupledStatesResult(
             basis=basis_bf,
             Etot=energies,
             approx=approximation,
-            blocks=results,
+            blocks=tuple(matched_blocks),
         )
 
     timing = Timing(wall_seconds=perf_counter() - wall_start, cpu_seconds=process_time() - cpu_start)

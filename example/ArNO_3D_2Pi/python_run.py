@@ -14,7 +14,7 @@ def main() -> None:
 
     mass_ar, mass_n, mass_o = ticc.element_masses_au("Ar", "N", "O")
     try:
-        monomer = ticc.prepare_fs_monomer(
+        monomer = ticc.prepare_diatom_monomer(
             pes.monomer_Y,
             r=(1.7, 3.2),
             n_dvr=80,
@@ -26,10 +26,10 @@ def main() -> None:
             two_S=1,
             constants=root / "constant_2Pi_NO.csv",
         )
-        print(ticc.report.fine_structure_levels(monomer))
+        print(ticc.report.spin_levels(monomer))
 
         system = ticc.build_ScattSystem(
-            ticc.AtomSpec(),
+            ticc.prepare_structureless_atom(),
             monomer,
             two_J=1,
             system_parity=1,

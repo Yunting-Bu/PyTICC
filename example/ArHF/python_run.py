@@ -25,27 +25,27 @@ def main() -> None:
         r=(1.5, 4.5),
         n_dvr=100,
         n_podvr=5,
-        vmax=0,
-        jmax=4,
+        vmax=4,
+        jmax=40,
         mass=reduced_mass_HF,
     )
-    total_energies = np.array([100.0, 300.0, 500.0]) * ticc.CM2AU
+    total_energies = np.array([14272.6580, 14372.6580, 14472.6580]) * ticc.CM2AU
 
     system = ticc.build_ScattSystem(
         ticc.AtomSpec(),
         diatom_HF,
         Jtot=0,
         system_parity=1,
-        channel=ticc.ChannelSpec(E_Y_cut=2000.0 * ticc.CM2AU, K_cut=None),
+        channel=ticc.ChannelSpec(E_Y_cut=20000000.0 * ticc.CM2AU, K_cut=None),
         potential=pes,
         reduced_mass=reduced_mass_ArHF,
     )
     potential_grid = ticc.prepare_potential(
         system,
-        (4.5, 6.5, 8.0, 12.0),
-        (0.05, 0.08, 0.10),
-        n_theta=35,
-        processes=4,
+        (4.5, 6.5, 10.0, 25.0),
+        (0.005, 0.01, 0.05),
+        n_theta=45,
+        processes=8,
     )
     result = ticc.solve(
         system,
@@ -60,7 +60,7 @@ def main() -> None:
     print("\nEvj: ")
     print(ticc.report.rovib_levels(diatom_HF))
     print("\nS-matrix: ")
-    print(ticc.report.smatrix(result))
+    # print(ticc.report.smatrix(result))
 
 
 if __name__ == "__main__":

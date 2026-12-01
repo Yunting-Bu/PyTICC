@@ -13,6 +13,13 @@ from loguru import logger
 from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
+from pyticc.matrix.interaction.projection import (
+    kernel_budget_bytes,
+    symmetric_weighted_gemm,
+    symmetric_weighted_gemm_device,
+    use_symmetric_tiles,
+    weighted_gemm_device,
+)
 
 
 # ----------------------------------------------------------------------------------------
@@ -46,29 +53,12 @@ class VBasisDevice:
 
 
 # ----------------------------------------------------------------------------------------
-def _contract_block(
-    B_real: NDArray[np.float64],
-    B_imag: NDArray[np.float64] | None,
-    normalization: float,
-    potential: NDArray[np.float64],
-) -> NDArray[np.float64]:
-    """Contract one exact-K basis block with a flattened potential grid."""
-    weighted = B_real * potential[None, :]
-    Vmat = weighted @ B_real.T
-    if B_imag is not None:
-        weighted = B_imag * potential[None, :]
-        Vmat += weighted @ B_imag.T
-    Vmat *= normalization
-    return 0.5 * (Vmat + Vmat.T)
-
-
-# ----------------------------------------------------------------------------------------
 @jax.jit
 def _contract_block_device(B_real: jax.Array, B_imag: jax.Array | None, potential: jax.Array, normalization: float) -> jax.Array:
     """Contract one exact-K scalar interaction block on a JAX device."""
-    Vmat = (potential[:, None, :] * B_real[None, :, :]) @ B_real.T
+    Vmat = weighted_gemm_device(B_real, potential, B_real)
     if B_imag is not None:
-        Vmat += (potential[:, None, :] * B_imag[None, :, :]) @ B_imag.T
+        Vmat += weighted_gemm_device(B_imag, potential, B_imag)
     Vmat *= normalization
     return 0.5 * (Vmat + jnp.swapaxes(Vmat, -2, -1))
 
@@ -128,6 +118,7 @@ def contract(
 
     global_to_local = {global_index: local_index for local_index, global_index in enumerate(indices)}
     Vmat = np.zeros((batches.shape[0], len(indices), len(indices)), dtype=np.float64)
+    budget = kernel_budget_bytes()
     for K, group_indices in basis.channel_indices.items():
         selected = tuple(
             (basis_index, global_to_local[global_index]) for basis_index, global_index in enumerate(group_indices) if global_index in global_to_local
@@ -136,12 +127,14 @@ def contract(
             continue
 
         basis_positions, output_positions = zip(*selected, strict=True)
-        B_real = basis.B_real[K][np.asarray(basis_positions)]
-        B_imag = None if basis.B_imag is None else basis.B_imag[K][np.asarray(basis_positions)]
-        for radial_index in range(batches.shape[0]):
-            values_at_R = np.asarray(batches[radial_index], dtype=np.float64)
-            block = _contract_block(B_real, B_imag, basis.normalization, values_at_R)
-            Vmat[radial_index][np.ix_(output_positions, output_positions)] = block
+        rows = slice(None) if basis_positions == tuple(range(len(group_indices))) else np.asarray(basis_positions)
+        B_real = basis.B_real[K][rows]
+        block = symmetric_weighted_gemm(B_real, batches, budget)
+        if basis.B_imag is not None:
+            B_imag = basis.B_imag[K][rows]
+            block += symmetric_weighted_gemm(B_imag, batches, budget)
+        positions = np.asarray(output_positions)
+        Vmat[:, positions[:, None], positions[None, :]] = basis.normalization * block
 
     return Vmat if batched else Vmat[0]
 
@@ -194,6 +187,7 @@ def contract_device(
     selected_indices = {global_index: local_index for local_index, global_index in enumerate(indices)}
     potential_device = jax.device_put(batches, device)
     Vmat = jnp.zeros((batches.shape[0], len(indices), len(indices)), dtype=jnp.float64, device=device)
+    budget = kernel_budget_bytes()
     for K, group_indices in basis.channel_indices.items():
         selected = tuple(
             (basis_index, selected_indices[global_index])
@@ -204,9 +198,16 @@ def contract_device(
             continue
         basis_positions, output_positions = zip(*selected, strict=True)
         positions = np.asarray(output_positions, dtype=np.int64)
-        B_real = basis_device.B_real[K][np.asarray(basis_positions)]
-        B_imag = None if basis_device.B_imag is None else basis_device.B_imag[K][np.asarray(basis_positions)]
-        block = _contract_block_device(B_real, B_imag, potential_device, basis.normalization)
+        rows = slice(None) if basis_positions == tuple(range(len(group_indices))) else np.asarray(basis_positions)
+        B_real = basis_device.B_real[K][rows]
+        B_imag = None if basis_device.B_imag is None else basis_device.B_imag[K][rows]
+        if not use_symmetric_tiles(*B_real.shape) and B_real.size * batches.shape[0] * B_real.dtype.itemsize <= budget:
+            block = _contract_block_device(B_real, B_imag, potential_device, basis.normalization)
+        else:
+            block = symmetric_weighted_gemm_device(B_real, potential_device, budget)
+            if B_imag is not None:
+                block += symmetric_weighted_gemm_device(B_imag, potential_device, budget)
+            block *= basis.normalization
         Vmat = Vmat.at[:, positions[:, None], positions[None, :]].set(block)
     return Vmat if batched else Vmat[0]
 

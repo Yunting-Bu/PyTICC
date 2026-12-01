@@ -7,7 +7,7 @@ Atomic Ca(4s5p 3P) and He(1S) are fixed terms. Only the triplet block is used.
 
 import numpy as np
 
-from pyticc import SpinResolvedAtomAtomPES, atom_atom_orbital_states
+from pyticc import SpinResolvedPES, orbital_product_states
 
 
 def msv(r: float, de: float, re: float, be: float, rl: float, c6: float) -> float:
@@ -46,4 +46,4 @@ def interaction(r: float) -> np.ndarray:
     return np.diag([pi, sigma, pi])[None, ...]
 
 
-pes = SpinResolvedAtomAtomPES(interaction, (2,), atom_atom_orbital_states(2, 0))
+pes = SpinResolvedPES(interaction, (2,), orbital_product_states((-2, 0, 2), (0,)))

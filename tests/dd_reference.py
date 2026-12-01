@@ -5,8 +5,8 @@ from functools import cache
 import numpy as np
 
 from pyticc.basis.angle import clebsch_gordan_half, gauss_legendre_dvr
-from pyticc.magnetic import DD_ELE_NUC_COEFF
-from pyticc.matrix.interaction.hfs_angular import _primitive_amplitudes
+from pyticc.matrix.interaction.spin_amplitudes import AngularQuadrature, build_channel_amplitudes
+from pyticc.spin import DD_ELE_NUC_COEFF
 
 
 @cache
@@ -36,8 +36,8 @@ def direct_matrix(basis, interaction, R, indices, ntheta=12, nphi=24):
     x, w = gauss_legendre_dvr(-1, 1, ntheta)
     phi, wp = gauss_legendre_dvr(0, 2 * np.pi, nphi)
     theta = np.arccos(x)
-    quadrature = (theta, w, theta, w, phi, wp)
-    shape, amplitudes = _primitive_amplitudes(basis, quadrature)
+    quadrature = AngularQuadrature(theta_X=theta, theta_weights_X=w, theta_Y=theta, theta_weights_Y=w, phi=phi, phi_weights=wp)
+    shape, amplitudes = build_channel_amplitudes(basis, quadrature)
     rX, rY, tx, ty, ph = np.meshgrid(basis.monomer_X.vib.grids, basis.monomer_Y.vib.grids, theta, theta, phi, indexing="ij")
     rr = (rX, rY)
     angles = ((tx, ph), (ty, np.zeros_like(ph)))
@@ -60,7 +60,7 @@ def direct_matrix(basis, interaction, R, indices, ntheta=12, nphi=24):
                 continue
             if bra[e] != ket[e]:
                 continue
-            S = monomers[source].fine_structure.two_S
+            S = monomers[source].two_S
             row, col = (bra[e + 1] + S) // 2, (ket[e + 1] + S) // 2
             model = models[source]
             local = -model.ele_g_spin * spin_matrices(S)[:, row, col].copy()

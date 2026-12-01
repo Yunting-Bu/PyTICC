@@ -17,7 +17,14 @@ from pyticc.basis.monomer import AtomSpec, DiatomBasis, DiatomElectricBasis
 from pyticc.matrix.interaction import VBasisDevice, contract, contract_device, device_basis
 from pyticc.pes.adiabatic import PESWrapper, RadialInput, get_Vgrid_atom_diatom, get_Vgrid_atom_diatom_electric_sf
 from pyticc.scattering.hamiltonian import ScattHamiltonian
-from pyticc.scattering.potential import PotentialGrid, _potential_radial_grid, _require_type
+from pyticc.scattering.potential import (
+    CompressionMode,
+    PotentialGrid,
+    StoragePath,
+    _potential_radial_grid,
+    _require_type,
+    build_potential_grid,
+)
 from pyticc.system import ScatteringType, ScattSystem
 
 _SCATTERING_TYPE = ScatteringType.ATOM_DIATOM
@@ -32,6 +39,10 @@ def prepare_potential(
     *,
     n_theta: int = 16,
     processes: int = 1,
+    storage: StoragePath = None,
+    memory_mb: float = 512.0,
+    compression: CompressionMode = "fast",
+    overwrite: bool = False,
 ) -> PotentialGrid:
     """Evaluate an adiabatic atom-diatom PES on the complete propagation grid.
 
@@ -41,6 +52,10 @@ def prepare_potential(
         half_steps: Sequence[float] - propagation half-step in each interval
         n_theta: int - retained Jacobi-angle quadrature points
         processes: int - worker processes used for the radial PES batch
+        storage: path-like | None - optional single-file chunked archive
+        memory_mb: float - target memory for raw radial batches
+        compression: str - ``none``, ``fast``, or ``small`` archive mode
+        overwrite: bool - atomically replace an existing archive
 
     Returns:
         potential_grid: PotentialGrid - raw interaction values and quadrature data
@@ -60,16 +75,19 @@ def prepare_potential(
     theta = np.arccos(cos_theta)
     boundaries_value, half_steps_value, sectors, radial_points = _potential_radial_grid(boundaries, half_steps)
     radial = system.monomer_Y.rovib.grids
-    values = get_Vgrid_atom_diatom(system.potential, radial_points, radial, theta, processes=processes)
-    return PotentialGrid(
-        boundaries=boundaries_value,
-        half_steps=half_steps_value,
-        sectors=sectors,
-        radial_points=radial_points,
-        scattering_type=_SCATTERING_TYPE,
-        coordinates=(("r", radial), ("cos_theta", cos_theta)),
-        weights=(("theta", theta_weights),),
-        values=values,
+    return build_potential_grid(
+        boundaries_value,
+        half_steps_value,
+        sectors,
+        radial_points,
+        _SCATTERING_TYPE,
+        (("r", radial), ("cos_theta", cos_theta)),
+        (("theta", theta_weights),),
+        lambda batch: get_Vgrid_atom_diatom(system.potential, batch, radial, theta, processes=processes),
+        storage=storage,
+        memory_mb=memory_mb,
+        compression=compression,
+        overwrite=overwrite,
     )
 
 
@@ -182,6 +200,10 @@ def prepare_potential_electric_sf(
     n_delta: int = 16,
     delta_symmetry: bool = True,
     processes: int = 1,
+    storage: StoragePath = None,
+    memory_mb: float = 512.0,
+    compression: CompressionMode = "fast",
+    overwrite: bool = False,
 ) -> PotentialGrid:
     """Evaluate an electric-field atom-diatom PES on the complete SF grid.
 
@@ -194,6 +216,10 @@ def prepare_potential_electric_sf(
         n_delta: int - retained relative-azimuth quadrature points
         delta_symmetry: bool - whether to use the paired half-interval rule
         processes: int - worker processes used for the radial PES batch
+        storage: path-like | None - optional single-file chunked archive
+        memory_mb: float - target memory for raw radial batches
+        compression: str - ``none``, ``fast``, or ``small`` archive mode
+        overwrite: bool - atomically replace an existing archive
 
     Returns:
         potential_grid: PotentialGrid - raw interaction values and SF quadrature data
@@ -213,16 +239,19 @@ def prepare_potential_electric_sf(
     gamma = _electric_gamma(cos_theta_r, cos_theta_R, delta)
     boundaries_value, half_steps_value, sectors, radial_points = _potential_radial_grid(boundaries, half_steps)
     radial = system.monomer_Y.grids
-    values = get_Vgrid_atom_diatom_electric_sf(system.potential, radial_points, radial, gamma, processes=processes)
-    return PotentialGrid(
-        boundaries=boundaries_value,
-        half_steps=half_steps_value,
-        sectors=sectors,
-        radial_points=radial_points,
-        scattering_type=_ELECTRIC_SCATTERING_TYPE,
-        coordinates=(("r", radial), ("cos_theta_r", cos_theta_r), ("cos_theta_R", cos_theta_R), ("delta", delta), ("gamma", gamma)),
-        weights=(("theta_r", theta_r_weights), ("theta_R", theta_R_weights), ("delta", delta_weights)),
-        values=values,
+    return build_potential_grid(
+        boundaries_value,
+        half_steps_value,
+        sectors,
+        radial_points,
+        _ELECTRIC_SCATTERING_TYPE,
+        (("r", radial), ("cos_theta_r", cos_theta_r), ("cos_theta_R", cos_theta_R), ("delta", delta), ("gamma", gamma)),
+        (("theta_r", theta_r_weights), ("theta_R", theta_R_weights), ("delta", delta_weights)),
+        lambda batch: get_Vgrid_atom_diatom_electric_sf(system.potential, batch, radial, gamma, processes=processes),
+        storage=storage,
+        memory_mb=memory_mb,
+        compression=compression,
+        overwrite=overwrite,
     )
 
 

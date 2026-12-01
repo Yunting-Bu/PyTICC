@@ -133,6 +133,29 @@ def potential_grid_settings(config: TomlTable) -> tuple[tuple[float, ...], tuple
 
 
 # ----------------------------------------------------------------------------------------
+def potential_storage_settings(config: TomlTable, base: Path) -> dict[str, object]:
+    """Parse optional bounded-memory and single-file PES archive settings.
+
+    Inputs:
+        config: TomlTable - complete input configuration
+        base: Path - directory containing the TOML input file
+
+    Returns:
+        settings: dict[str,object] - keyword arguments for ``prepare_potential``
+    """
+    values = section(config, "potential_grid")
+    settings: dict[str, object] = {"memory_mb": float(values.get("memory_limit_mb", 512.0))}
+    if "file" in values:
+        settings.update(
+            storage=resolve_path(base, str(values["file"])),
+            compression=str(values.get("compression", "fast")),
+            overwrite=bool(values.get("overwrite", False)),
+            reuse=bool(values.get("reuse", True)),
+        )
+    return settings
+
+
+# ----------------------------------------------------------------------------------------
 
 
 # ----------------------------------------------------------------------------------------

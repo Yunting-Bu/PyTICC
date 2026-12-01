@@ -7,7 +7,7 @@ import pyticc as ticc
 def main() -> None:
     """Run H2 + OH(2Pi) by explicitly constructing every PyTICC object."""
     mass_H, mass_O = ticc.element_masses_au("H", "O")
-    diatom_H2 = ticc.prepare_fs_monomer(
+    diatom_H2 = ticc.prepare_diatom_monomer(
         h2_potential,
         r=(0.8, 3.2),
         n_dvr=24,
@@ -19,7 +19,7 @@ def main() -> None:
         two_S=0,
         constants=ticc.FSConstants.from_unit("cm-1", B=60.8),
     )
-    diatom_OH = ticc.prepare_fs_monomer(
+    diatom_OH = ticc.prepare_diatom_monomer(
         oh_potential,
         r=(1.2, 3.6),
         n_dvr=24,
@@ -31,7 +31,7 @@ def main() -> None:
         two_S=1,
         constants=ticc.FSConstants.from_unit("cm-1", A=-139.2, B=18.9),
     )
-    pes = ticc.SpinResolvedDiatomDiatomPES(
+    pes = ticc.SpinResolvedPES(
         interaction=interaction,
         two_total_spins=(1,),
         orbital_states=(ticc.OrbitalState(0, -2), ticc.OrbitalState(0, 2)),

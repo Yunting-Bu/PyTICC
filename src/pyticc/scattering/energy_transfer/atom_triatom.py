@@ -18,7 +18,7 @@ from pyticc.basis.triatom import TriatomBasis
 from pyticc.matrix.interaction import VBasisDevice, contract, contract_device, device_basis
 from pyticc.pes.adiabatic import PESWrapper, get_Vgrid_atom_triatom
 from pyticc.scattering.hamiltonian import ScattHamiltonian
-from pyticc.scattering.potential import PotentialGrid, _potential_radial_grid, _require_type
+from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, _potential_radial_grid, _require_type, build_potential_grid
 from pyticc.system import ScatteringType, ScattSystem
 
 _SCATTERING_TYPE = ScatteringType.ATOM_TRIATOM
@@ -34,6 +34,10 @@ def prepare_potential(
     n_theta_2: int = 16,
     n_phi: int = 16,
     processes: int = 1,
+    storage: StoragePath = None,
+    memory_mb: float = 512.0,
+    compression: CompressionMode = "fast",
+    overwrite: bool = False,
 ) -> PotentialGrid:
     """Evaluate an atom-triatom PES on the complete propagation grid.
 
@@ -45,6 +49,10 @@ def prepare_potential(
         n_theta_2: int - external polar-angle quadrature order
         n_phi: int - dihedral-angle quadrature order
         processes: int - worker processes used for the radial PES batch
+        storage: path-like | None - optional single-file chunked archive
+        memory_mb: float - target memory for raw radial batches
+        compression: str - ``none``, ``fast``, or ``small`` archive mode
+        overwrite: bool - atomically replace an existing archive
 
     Returns:
         potential_grid: PotentialGrid - raw interaction values and quadrature data
@@ -78,25 +86,28 @@ def prepare_potential(
         raise ValueError(message)
 
     boundaries_value, half_steps_value, sectors, radial_points = _potential_radial_grid(boundaries, half_steps)
-    values = get_Vgrid_atom_triatom(
-        system.potential,
+    return build_potential_grid(
+        boundaries_value,
+        half_steps_value,
+        sectors,
         radial_points,
-        radial_1.grids,
-        radial_2.grids,
-        np.arccos(cos_theta_1),
-        np.arccos(cos_theta_2),
-        phi,
-        processes=processes,
-    )
-    return PotentialGrid(
-        boundaries=boundaries_value,
-        half_steps=half_steps_value,
-        sectors=sectors,
-        radial_points=radial_points,
-        scattering_type=_SCATTERING_TYPE,
-        coordinates=(("r_1", radial_1.grids), ("r_2", radial_2.grids), ("cos_theta_1", cos_theta_1), ("cos_theta_2", cos_theta_2), ("phi", phi)),
-        weights=(("theta_1", theta_weights_1), ("theta_2", theta_weights_2), ("phi", phi_weights)),
-        values=values,
+        _SCATTERING_TYPE,
+        (("r_1", radial_1.grids), ("r_2", radial_2.grids), ("cos_theta_1", cos_theta_1), ("cos_theta_2", cos_theta_2), ("phi", phi)),
+        (("theta_1", theta_weights_1), ("theta_2", theta_weights_2), ("phi", phi_weights)),
+        lambda batch: get_Vgrid_atom_triatom(
+            system.potential,
+            batch,
+            radial_1.grids,
+            radial_2.grids,
+            np.arccos(cos_theta_1),
+            np.arccos(cos_theta_2),
+            phi,
+            processes=processes,
+        ),
+        storage=storage,
+        memory_mb=memory_mb,
+        compression=compression,
+        overwrite=overwrite,
     )
 
 

@@ -54,9 +54,7 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
         raise ValueError("Delves requires a finite channel maximum energy in cm-1 to construct its asymptotic basis.")
 
     if project.system == "hyperfine":
-        from pyticc.hyperfine_structure import build_hfs_diatom_diatom_channels
-
-        return build_hfs_diatom_diatom_channels(
+        return ticc.build_spin_channels(
             monomers["X"],
             monomers["Y"],
             twice_angular_momentum(values["J"]),
@@ -83,7 +81,9 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
         "K_delta": read("K_delta") if approximation == "nncc" else 1,
     }
     if "fine_structure" in project.system or "both_fs" in project.system:
-        kwargs.update(two_J=twice_angular_momentum(values["J"]), magnetic_dipole_coefficient=read("magnetic_dipole_coefficient"))
+        kwargs.update(two_J=twice_angular_momentum(values["J"]), dd_ele_ele_coeff=read("magnetic_dipole_coefficient"))
+        if project.system == "A+BC_fine_structure" and isinstance(monomers["X"], ticc.AtomSpec):
+            monomers = {**monomers, "X": ticc.prepare_structureless_atom()}
     elif project.system == "A+BC_electric":
         kwargs.update(M=read("M"), lmax=read("lmax"))
     else:
@@ -105,7 +105,8 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
     if not isinstance(extra, dict) or extra.keys() & kwargs.keys():
         raise ValueError("Additional system arguments must be a dictionary without duplicate dedicated fields")
     system = ticc.build_ScattSystem(monomers["X"], monomers.get("Y"), **kwargs, **extra)
-    if system.scattering_type.value != project.system:
+    expected_type = "spin_resolved" if ("fine_structure" in project.system or "both_fs" in project.system) else project.system
+    if system.scattering_type.value != expected_type:
         raise ValueError(f"Prepared monomers imply {system.scattering_type.value}, but the selected system is {project.system}")
     return system
 

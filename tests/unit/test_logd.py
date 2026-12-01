@@ -1,6 +1,12 @@
 import numpy as np
 
-from pyticc.propagation.logd import initialize_logD_capture, initialize_logD_inelastic, propagate_logD, propagate_logD_sector
+from pyticc.propagation.logd import (
+    initialize_logD_capture,
+    initialize_logD_inelastic,
+    propagate_logD,
+    propagate_logD_points,
+    propagate_logD_sector,
+)
 
 
 def _constant_logD(Y0: complex, W: float, length: float) -> complex:
@@ -155,3 +161,65 @@ def test_propagate_logD_matches_sequential_coupled_sector_updates() -> None:
         expected.append(np.asarray(Y_current))
 
     np.testing.assert_allclose(result, np.stack(expected), rtol=1.0e-12, atol=1.0e-12)
+
+
+def test_propagate_logD_streamed_workspace_matches_precomputed_workspace() -> None:
+    total_energies = np.array([0.02, 0.08])
+    reduced_mass = 1.4
+    radial_half_steps = np.array([0.03, 0.05, 0.04])
+    W_base_start = np.array(
+        [
+            [[1.2, 0.07], [0.07, 1.7]],
+            [[1.3, 0.05], [0.05, 1.6]],
+            [[1.4, 0.09], [0.09, 1.5]],
+        ]
+    )
+    W_base_mid = W_base_start + np.array([[[0.03, 0.01], [0.01, -0.02]]])
+    W_base_end = W_base_start + np.array([[[0.06, -0.01], [-0.01, -0.04]]])
+    Y_initial = np.broadcast_to(np.array([[1.1, 0.02], [0.02, 1.4]]), (2, 2, 2)).copy()
+
+    precomputed = propagate_logD(
+        Y_initial,
+        total_energies,
+        reduced_mass,
+        radial_half_steps,
+        W_base_start,
+        W_base_mid,
+        W_base_end,
+        workspace_bytes=1024**3,
+    )
+    streamed = propagate_logD(
+        Y_initial,
+        total_energies,
+        reduced_mass,
+        radial_half_steps,
+        W_base_start,
+        W_base_mid,
+        W_base_end,
+        workspace_bytes=1,
+    )
+    W_points = np.empty((2 * radial_half_steps.size + 1, 2, 2))
+    W_points[0:-1:2] = W_base_start
+    W_points[1::2] = W_base_mid
+    W_points[2::2] = W_base_end
+    interleaved = propagate_logD_points(
+        Y_initial,
+        total_energies,
+        reduced_mass,
+        radial_half_steps,
+        W_points,
+        workspace_bytes=1,
+    )
+    separated_points = propagate_logD(
+        Y_initial,
+        total_energies,
+        reduced_mass,
+        radial_half_steps,
+        W_points[0:-1:2],
+        W_points[1::2],
+        W_points[2::2],
+        workspace_bytes=1,
+    )
+
+    np.testing.assert_allclose(streamed, precomputed, rtol=1.0e-13, atol=1.0e-13)
+    np.testing.assert_allclose(interleaved, separated_points, rtol=1.0e-13, atol=1.0e-13)

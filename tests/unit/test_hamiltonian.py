@@ -4,6 +4,7 @@ import pyticc as ticc
 from pyticc.basis.channel import ChannelBasis, ChannelBasisElectricSF, build_ChannelBasis
 from pyticc.basis.monomer.diatom_electric import DiatomElectricBlock
 from pyticc.basis.rovib import RovibBasis
+from pyticc.matrix.interaction.projection import kernel_budget_bytes
 from pyticc.scattering.energy_transfer.atom_diatom import build_hamiltonian_electric_sf
 
 
@@ -61,6 +62,28 @@ def test_scatt_hamiltonian_exposes_V_H_and_W() -> None:
     np.testing.assert_allclose(hamiltonian.V(4.0), [[0.01]])
     np.testing.assert_allclose(hamiltonian.H(4.0), [[0.03]])
     np.testing.assert_allclose(hamiltonian.W(4.0, 0.025), [[0.02]])
+
+
+def test_V_blocks_applies_and_restores_runtime_interaction_workspace(monkeypatch) -> None:
+    monkeypatch.setenv("PYTICC_KERNEL_BUDGET_MB", "8")
+    observed: list[int] = []
+    original = _hamiltonian()
+
+    def blocks(radial_points, channel_blocks):
+        observed.append(kernel_budget_bytes())
+        return tuple(np.zeros((radial_points.size, len(indices), len(indices))) for indices in channel_blocks)
+
+    hamiltonian = ticc.ScattHamiltonian(
+        basis=original.basis,
+        reduced_mass=original.reduced_mass,
+        interaction=original.interaction,
+        block_interaction=blocks,
+    )
+    result = hamiltonian.V_blocks(np.array([3.0]), ((0,),), workspace_bytes=1024)
+
+    assert result[0].shape == (1, 1, 1)
+    assert observed == [1024]
+    assert kernel_budget_bytes() == 8 * 1024**2
 
 
 def test_system_build_hamiltonian_solve_flow() -> None:

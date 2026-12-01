@@ -8,27 +8,14 @@ from pyticc.basis.kblock import KBlock
 from pyticc.basis.monomer import DiabaticDiatomBasis, DiatomBasis
 from pyticc.constants import AU2CM
 from pyticc.energy import EnergyInput, get_Etot
-from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
-from pyticc.fine_structure.atom_diatom import FSAtomDiatomBasis
-from pyticc.fine_structure.channel import FSChannelBasis, FSMonomerBasis
-from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
-from pyticc.hyperfine_structure.diatom_diatom import HFSDiatomDiatomBasis
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.result import CoupledStatesResult, KBlockResult, ReactiveScatteringResult, ScatteringResult
+from pyticc.spin import SpinChannelBasis, SpinMonomerBasis
 from pyticc.system import MolInnerState
 
 QuantumSelection: TypeAlias = int | range | Sequence[int] | None
 EnergySelection: TypeAlias = int | slice | Sequence[int] | None
-ReportBasis: TypeAlias = (
-    ChannelBasis
-    | ChannelBasisElectricSF
-    | FSChannelBasis
-    | FSDiatomDiatomBasis
-    | HFSDiatomDiatomBasis
-    | FSAtomDiatomBasis
-    | FSAtomAtomBasis
-    | DelvesAsymptoticBasis
-)
+ReportBasis: TypeAlias = ChannelBasis | ChannelBasisElectricSF | SpinChannelBasis | DelvesAsymptoticBasis
 
 
 # ----------------------------------------------------------------------------------------
@@ -78,31 +65,19 @@ def rovib_levels(basis: DiatomBasis | DiabaticDiatomBasis) -> str:
 
 
 # ----------------------------------------------------------------------------------------
-def fine_structure_levels(basis: FSMonomerBasis) -> str:
-    """
-    Format retained open-shell diatomic fine-structure levels.
-
-    Levels are reported relative to the monomer scattering zero and sorted in
-    the stored fixed-(v,j,parity) block order.
-
-    Inputs:
-        basis: FSMonomerBasis - vibrational and fine-structure eigenbasis
-
-    Returns:
-        output: str - level table with energies in cm-1
-    """
-    rows = [
-        [
-            str(block.v),
-            str(block.two_j / 2),
-            str(tau),
-            str(block.parity),
-            f"{(energy - basis.energy_zero) * AU2CM:.8f}",
-        ]
-        for block in basis.blocks
-        for tau, energy in enumerate(block.energies)
-    ]
-    return _table(("v", "j", "tau", "epsilon", "E_int/cm-1"), rows)
+def spin_levels(basis: SpinMonomerBasis) -> str:
+    """Format retained atomic or diatomic fine/hyperfine monomer levels."""
+    ang = "f" if basis.has_nuclear_spin else "j"
+    fmt = ".12f" if basis.has_nuclear_spin else ".8f"
+    rows = []
+    for block in basis.blocks:
+        for tau, rel in enumerate(block.relative_energies):
+            energy = (block.reference_energy - basis.energy_zero) + float(rel)
+            row = [str(block.v)] if basis.is_diatom else []
+            row.extend([str(block.two_f / 2), str(tau), str(block.parity), f"{energy * AU2CM:{fmt}}"])
+            rows.append(row)
+    headers = ("v", ang, "tau", "epsilon", "E_int/cm-1") if basis.is_diatom else (ang, "tau", "epsilon", "E_int/cm-1")
+    return _table(headers, rows)
 
 
 # ----------------------------------------------------------------------------------------
@@ -183,102 +158,33 @@ def channels(basis: ReportBasis) -> str:
         ]
         return _table(("n", "alpha", "m", "l", "m_l", "E_int/cm-1"), rows)
 
-    if isinstance(basis, FSChannelBasis):
+    if isinstance(basis, SpinChannelBasis):
+        has_nuc = basis.monomer_X.has_nuclear_spin or basis.monomer_Y.has_nuclear_spin
+        ang = "f" if has_nuc else "j"
+        fmt = ".12f" if has_nuc else ".6f"
+        headers: list[str] = ["n"]
+        if basis.monomer_X.is_diatom:
+            headers.append("v_X")
+        headers.extend([f"{ang}_X", "tau_X", "epsilon_X"])
+        if basis.monomer_Y.is_diatom:
+            headers.append("v_Y")
+        headers.extend([f"{ang}_Y", "tau_Y", "epsilon_Y", f"{ang}_XY", "K", "E_int/cm-1"])
         rows = []
         for index, channel in enumerate(basis, start=1):
-            block = basis.monomer.blocks[channel.block]
-            rows.append(
-                [
-                    str(index),
-                    str(block.v),
-                    str(block.two_j / 2),
-                    str(channel.tau),
-                    str(block.parity),
-                    str(channel.two_K / 2),
-                    f"{channel.E_int * AU2CM:.6f}",
-                ]
+            bx = basis.monomer_X.blocks[channel.block_X]
+            by = basis.monomer_Y.blocks[channel.block_Y]
+            row = [str(index)]
+            if basis.monomer_X.is_diatom:
+                row.append(str(bx.v))
+            row.extend([str(bx.two_f / 2), str(channel.tau_X), str(bx.parity)])
+            if basis.monomer_Y.is_diatom:
+                row.append(str(by.v))
+            row.extend(
+                [str(by.two_f / 2), str(channel.tau_Y), str(by.parity), str(channel.two_fXY / 2), str(channel.K), f"{channel.E_int * AU2CM:{fmt}}"]
             )
-        return _table(("n", "v", "j", "tau", "epsilon", "K", "E_int/cm-1"), rows)
-
-    if isinstance(basis, HFSDiatomDiatomBasis):
-        rows = []
-        for index, channel in enumerate(basis, start=1):
-            left = basis.monomer_X.blocks[channel.block_X]
-            right = basis.monomer_Y.blocks[channel.block_Y]
-            rows.append(
-                [
-                    str(index),
-                    str(left.v),
-                    str(left.two_f / 2),
-                    str(channel.tau_X),
-                    str(left.parity),
-                    str(right.v),
-                    str(right.two_f / 2),
-                    str(channel.tau_Y),
-                    str(right.parity),
-                    str(channel.two_f12 / 2),
-                    str(channel.K),
-                    f"{channel.E_int * AU2CM:.12f}",
-                ]
-            )
+            rows.append(row)
         label = f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs\n" if basis.molecule_exchange else ""
-        return label + _table(("n", "v_X", "f_X", "tau_X", "epsilon_X", "v_Y", "f_Y", "tau_Y", "epsilon_Y", "f_12", "K", "E_int/cm-1"), rows)
-
-    if isinstance(basis, FSDiatomDiatomBasis):
-        rows = []
-        for index, channel in enumerate(basis, start=1):
-            block_X = basis.monomer_X.blocks[channel.block_X]
-            block_Y = basis.monomer_Y.blocks[channel.block_Y]
-            rows.append(
-                [
-                    str(index),
-                    str(block_X.v),
-                    str(block_X.two_j / 2),
-                    str(channel.tau_X),
-                    str(block_X.parity),
-                    str(block_Y.v),
-                    str(block_Y.two_j / 2),
-                    str(channel.tau_Y),
-                    str(block_Y.parity),
-                    str(channel.two_j12 / 2),
-                    str(channel.two_K / 2),
-                    f"{channel.E_int * AU2CM:.6f}",
-                ]
-            )
-        label = f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs\n" if basis.molecule_exchange else ""
-        return label + _table(("n", "v_X", "j_X", "tau_X", "epsilon_X", "v_Y", "j_Y", "tau_Y", "epsilon_Y", "j_12", "K", "E_int/cm-1"), rows)
-
-    if isinstance(basis, FSAtomAtomBasis):
-        rows = [
-            [
-                str(i),
-                str(basis.monomer_X.two_j_levels[c.level_X] / 2),
-                str(basis.monomer_Y.two_j_levels[c.level_Y] / 2),
-                str(c.two_j12 / 2),
-                str(c.K),
-                f"{c.E_int * AU2CM:.6f}",
-            ]
-            for i, c in enumerate(basis, start=1)
-        ]
-        return _table(("n", "j_X", "j_Y", "j_12", "K", "E_int/cm-1"), rows)
-    if isinstance(basis, FSAtomDiatomBasis):
-        rows = []
-        for index, channel in enumerate(basis, start=1):
-            block_Y = basis.monomer_Y.blocks[channel.block_Y]
-            rows.append(
-                [
-                    str(index),
-                    str(basis.atom.two_j_levels[channel.level_X] / 2),
-                    str(block_Y.v),
-                    str(block_Y.two_j / 2),
-                    str(channel.tau_Y),
-                    str(block_Y.parity),
-                    str(channel.two_j12 / 2),
-                    str(channel.two_K / 2),
-                    f"{channel.E_int * AU2CM:.6f}",
-                ]
-            )
-        return _table(("n", "j_X", "v_Y", "j_Y", "tau_Y", "epsilon_Y", "j_12", "K", "E_int/cm-1"), rows)
+        return label + _table(headers, rows)
 
     exchange_label = f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs\n" if basis.molecule_exchange else ""
     if basis.n_channel == 0:
@@ -478,58 +384,38 @@ def _matches_electric(
 
 
 # ----------------------------------------------------------------------------------------
-def _smatrix_fine_structure(result: ScatteringResult | CoupledStatesResult, energy_indices: EnergySelection, block_index: int | None = None) -> str:
-    """Format an open-shell atom--diatom S matrix in its asymptotic SF basis."""
-    basis = cast(FSChannelBasis, result.basis)
-    matrices, open_indices, angular_momenta = _field_free_data(result, block_index)
-    rows: list[list[str]] = []
-    for energy_index in _energy_indices(energy_indices, result.Etot.size):
-        indices = open_indices[energy_index]
-        matrix = matrices[energy_index]
-        L_values = angular_momenta[energy_index]
-        for incoming, incoming_global in enumerate(indices):
-            initial_channel = basis[int(incoming_global)]
-            initial_block = basis.monomer.blocks[initial_channel.block]
-            for outgoing, outgoing_global in enumerate(indices):
-                final_channel = basis[int(outgoing_global)]
-                final_block = basis.monomer.blocks[final_channel.block]
-                value = matrix[outgoing, incoming]
-                rows.append(
-                    [
-                        f"{result.Etot[energy_index] * AU2CM:.8f}",
-                        str(initial_block.v),
-                        str(initial_block.two_j / 2),
-                        str(initial_channel.tau),
-                        str(initial_block.parity),
-                        f"{L_values[incoming]:.8f}",
-                        str(final_block.v),
-                        str(final_block.two_j / 2),
-                        str(final_channel.tau),
-                        str(final_block.parity),
-                        f"{L_values[outgoing]:.8f}",
-                        f"{value.real:.16E}",
-                        f"{value.imag:.16E}",
-                    ]
-                )
-    headers = ("Etot/cm-1", "v", "j", "tau", "epsilon", "L", "v'", "j'", "tau'", "epsilon'", "L'", "Re(S)", "Im(S)")
-    return _table(headers, rows)
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def _smatrix_fine_structure_diatom_diatom(
-    result: ScatteringResult | CoupledStatesResult, energy_indices: EnergySelection, block_index: int | None = None
-) -> str:
-    """Format a two-diatom FS/HFS S matrix in its asymptotic SF basis."""
-    basis = cast(FSDiatomDiatomBasis | HFSDiatomDiatomBasis, result.basis)
-    hyperfine = isinstance(basis, HFSDiatomDiatomBasis)
-    angular_label = "f" if hyperfine else "j"
+def _smatrix_spin(result: ScatteringResult | CoupledStatesResult, energy_indices: EnergySelection, block_index: int | None = None) -> str:
+    """Format a unified spin-resolved S matrix in its asymptotic SF basis."""
+    basis = cast(SpinChannelBasis, result.basis)
+    has_nuc = basis.monomer_X.has_nuclear_spin or basis.monomer_Y.has_nuclear_spin
+    ang = "f" if has_nuc else "j"
     label = f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs\n" if basis.molecule_exchange else ""
     if basis.molecule_exchange and basis.n_channel == 0:
         return label + "No allowed channels in this molecule-exchange block."
     matrices, open_indices, angular_momenta = _field_free_data(result, block_index)
+
+    def side_headers(prime: str) -> list[str]:
+        cols: list[str] = []
+        if basis.monomer_X.is_diatom:
+            cols.append(f"v_X{prime}")
+        cols.extend([f"{ang}_X{prime}", f"tau_X{prime}", f"epsilon_X{prime}"])
+        if basis.monomer_Y.is_diatom:
+            cols.append(f"v_Y{prime}")
+        cols.extend([f"{ang}_Y{prime}", f"tau_Y{prime}", f"epsilon_Y{prime}", f"{ang}_XY{prime}", f"L{prime}"])
+        return cols
+
+    def side_values(ch, L_val: float) -> list[str]:
+        bx = basis.monomer_X.blocks[ch.block_X]
+        by = basis.monomer_Y.blocks[ch.block_Y]
+        vals: list[str] = []
+        if basis.monomer_X.is_diatom:
+            vals.append(str(bx.v))
+        vals.extend([str(bx.two_f / 2), str(ch.tau_X), str(bx.parity)])
+        if basis.monomer_Y.is_diatom:
+            vals.append(str(by.v))
+        vals.extend([str(by.two_f / 2), str(ch.tau_Y), str(by.parity), str(ch.two_fXY / 2), f"{L_val:.8f}"])
+        return vals
+
     rows: list[list[str]] = []
     for energy_index in _energy_indices(energy_indices, result.Etot.size):
         indices = open_indices[energy_index]
@@ -537,128 +423,17 @@ def _smatrix_fine_structure_diatom_diatom(
         L_values = angular_momenta[energy_index]
         for incoming, incoming_global in enumerate(indices):
             initial = basis[int(incoming_global)]
-            initial_X = basis.monomer_X.blocks[initial.block_X]
-            initial_Y = basis.monomer_Y.blocks[initial.block_Y]
             for outgoing, outgoing_global in enumerate(indices):
                 final = basis[int(outgoing_global)]
-                final_X = basis.monomer_X.blocks[final.block_X]
-                final_Y = basis.monomer_Y.blocks[final.block_Y]
                 value = matrix[outgoing, incoming]
                 rows.append(
-                    [
-                        f"{result.Etot[energy_index] * AU2CM:.8f}",
-                        str(initial_X.v),
-                        str(getattr(initial_X, "two_f" if hyperfine else "two_j") / 2),
-                        str(initial.tau_X),
-                        str(initial_X.parity),
-                        str(initial_Y.v),
-                        str(getattr(initial_Y, "two_f" if hyperfine else "two_j") / 2),
-                        str(initial.tau_Y),
-                        str(initial_Y.parity),
-                        str(getattr(initial, "two_f12" if hyperfine else "two_j12") / 2),
-                        f"{L_values[incoming]:.8f}",
-                        str(final_X.v),
-                        str(getattr(final_X, "two_f" if hyperfine else "two_j") / 2),
-                        str(final.tau_X),
-                        str(final_X.parity),
-                        str(final_Y.v),
-                        str(getattr(final_Y, "two_f" if hyperfine else "two_j") / 2),
-                        str(final.tau_Y),
-                        str(final_Y.parity),
-                        str(getattr(final, "two_f12" if hyperfine else "two_j12") / 2),
-                        f"{L_values[outgoing]:.8f}",
-                        f"{value.real:.16E}",
-                        f"{value.imag:.16E}",
-                    ]
+                    [f"{result.Etot[energy_index] * AU2CM:.8f}"]
+                    + side_values(initial, float(L_values[incoming]))
+                    + side_values(final, float(L_values[outgoing]))
+                    + [f"{value.real:.16E}", f"{value.imag:.16E}"]
                 )
-    headers = (
-        "Etot/cm-1",
-        "v_X",
-        f"{angular_label}_X",
-        "tau_X",
-        "epsilon_X",
-        "v_Y",
-        f"{angular_label}_Y",
-        "tau_Y",
-        "epsilon_Y",
-        f"{angular_label}_12",
-        "L",
-        "v_X'",
-        f"{angular_label}_X'",
-        "tau_X'",
-        "epsilon_X'",
-        "v_Y'",
-        f"{angular_label}_Y'",
-        "tau_Y'",
-        "epsilon_Y'",
-        f"{angular_label}_12'",
-        "L'",
-        "Re(S)",
-        "Im(S)",
-    )
+    headers = ["Etot/cm-1", *side_headers(""), *side_headers("'"), "Re(S)", "Im(S)"]
     return label + _table(headers, rows)
-
-
-# ----------------------------------------------------------------------------------------
-def _smatrix_fine_structure_atom_diatom(
-    result: ScatteringResult | CoupledStatesResult, energy_indices: EnergySelection, block_index: int | None = None
-) -> str:
-    """Format a fine-structure atom--diatom S matrix in its asymptotic SF basis."""
-    basis = cast(FSAtomDiatomBasis, result.basis)
-    matrices, open_indices, angular_momenta = _field_free_data(result, block_index)
-    rows: list[list[str]] = []
-    for energy_index in _energy_indices(energy_indices, result.Etot.size):
-        indices = open_indices[energy_index]
-        matrix = matrices[energy_index]
-        L_values = angular_momenta[energy_index]
-        for incoming, incoming_global in enumerate(indices):
-            initial = basis[int(incoming_global)]
-            initial_Y = basis.monomer_Y.blocks[initial.block_Y]
-            for outgoing, outgoing_global in enumerate(indices):
-                final = basis[int(outgoing_global)]
-                final_Y = basis.monomer_Y.blocks[final.block_Y]
-                value = matrix[outgoing, incoming]
-                rows.append(
-                    [
-                        f"{result.Etot[energy_index] * AU2CM:.8f}",
-                        str(basis.atom.two_j_levels[initial.level_X] / 2),
-                        str(initial_Y.v),
-                        str(initial_Y.two_j / 2),
-                        str(initial.tau_Y),
-                        str(initial_Y.parity),
-                        str(initial.two_j12 / 2),
-                        f"{L_values[incoming]:.8f}",
-                        str(basis.atom.two_j_levels[final.level_X] / 2),
-                        str(final_Y.v),
-                        str(final_Y.two_j / 2),
-                        str(final.tau_Y),
-                        str(final_Y.parity),
-                        str(final.two_j12 / 2),
-                        f"{L_values[outgoing]:.8f}",
-                        f"{value.real:.16E}",
-                        f"{value.imag:.16E}",
-                    ]
-                )
-    headers = (
-        "Etot/cm-1",
-        "j_X",
-        "v_Y",
-        "j_Y",
-        "tau_Y",
-        "epsilon_Y",
-        "j_12",
-        "L",
-        "j_X'",
-        "v_Y'",
-        "j_Y'",
-        "tau_Y'",
-        "epsilon_Y'",
-        "j_12'",
-        "L'",
-        "Re(S)",
-        "Im(S)",
-    )
-    return _table(headers, rows)
 
 
 # ----------------------------------------------------------------------------------------
@@ -1138,9 +913,9 @@ def smatrix(
             K_prime=K_prime,
         )
 
-    if isinstance(result.basis, FSChannelBasis):
+    if isinstance(result.basis, SpinChannelBasis):
         _reject_filters(
-            "fine-structure",
+            "spin-resolved",
             (
                 ("state", state),
                 ("v", v),
@@ -1153,57 +928,7 @@ def smatrix(
                 *delves_filters,
             ),
         )
-        return _smatrix_fine_structure(result, energy_indices, block_index)
-
-    if isinstance(result.basis, FSDiatomDiatomBasis | HFSDiatomDiatomBasis):
-        _reject_filters(
-            "two-diatom fine/hyperfine structure",
-            (
-                ("state", state),
-                ("v", v),
-                ("j", j),
-                ("state_prime", state_prime),
-                ("v_prime", v_prime),
-                ("j_prime", j_prime),
-                *diatom_filters,
-                *electric_filters,
-                *delves_filters,
-            ),
-        )
-        return _smatrix_fine_structure_diatom_diatom(result, energy_indices, block_index)
-
-    if isinstance(result.basis, FSAtomAtomBasis):
-        _reject_filters(
-            "atomic fine-structure",
-            (
-                ("state", state),
-                ("v", v),
-                ("j", j),
-                ("state_prime", state_prime),
-                ("v_prime", v_prime),
-                ("j_prime", j_prime),
-                *diatom_filters,
-                *electric_filters,
-                *delves_filters,
-            ),
-        )
-        return _smatrix_fine_structure_atom_atom(result, energy_indices, block_index)
-    if isinstance(result.basis, FSAtomDiatomBasis):
-        _reject_filters(
-            "fine-structure atom-diatom",
-            (
-                ("state", state),
-                ("v", v),
-                ("j", j),
-                ("state_prime", state_prime),
-                ("v_prime", v_prime),
-                ("j_prime", j_prime),
-                *diatom_filters,
-                *electric_filters,
-                *delves_filters,
-            ),
-        )
-        return _smatrix_fine_structure_atom_diatom(result, energy_indices, block_index)
+        return _smatrix_spin(result, energy_indices, block_index)
 
     if isinstance(result, ScatteringResult) and isinstance(result.basis, ChannelBasisElectricSF):
         _reject_filters(
@@ -1277,35 +1002,3 @@ def smatrix(
         j_prime=j_prime,
         block_index=block_index,
     )
-
-
-# ----------------------------------------------------------------------------------------
-
-
-def _smatrix_fine_structure_atom_atom(
-    result: ScatteringResult | CoupledStatesResult,
-    energy_indices: EnergySelection,
-    block_index: int | None,
-) -> str:
-    basis = cast(FSAtomAtomBasis, result.basis)
-    matrices, open_indices, angular_momenta = _field_free_data(result, block_index)
-    rows = []
-    for e in _energy_indices(energy_indices, result.Etot.size):
-        indices = open_indices[e]
-        for incoming, initial_index in enumerate(indices):
-            initial = basis[int(initial_index)]
-            for outgoing, final_index in enumerate(indices):
-                final = basis[int(final_index)]
-                value = matrices[e][outgoing, incoming]
-                row = [f"{result.Etot[e] * AU2CM:.8f}"]
-                for channel, position in ((initial, incoming), (final, outgoing)):
-                    row.extend(
-                        [
-                            str(basis.monomer_X.two_j_levels[channel.level_X] / 2),
-                            str(basis.monomer_Y.two_j_levels[channel.level_Y] / 2),
-                            str(channel.two_j12 / 2),
-                            f"{angular_momenta[e][position]:.8f}",
-                        ]
-                    )
-                rows.append(row + [f"{value.real:.16E}", f"{value.imag:.16E}"])
-    return _table(("Etot/cm-1", "j_X", "j_Y", "j_12", "L", "j_X'", "j_Y'", "j_12'", "L'", "Re(S)", "Im(S)"), rows)

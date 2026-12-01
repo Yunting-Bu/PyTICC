@@ -11,6 +11,7 @@ from pyticc.input.common import (
     energies,
     k_cut,
     potential_grid_settings,
+    potential_storage_settings,
     propagation,
     required,
     section,
@@ -76,6 +77,7 @@ def run(config: TomlTable, base: Path, pes: DiabaticPESWrapper) -> ScatteringRes
         half_steps,
         n_theta=int(required(quadrature, "n_theta")),
         processes=processes,
+        **potential_storage_settings(config, base),
     )
     result = solve(system, energies(required(config, "energies_cm"), base), potential_grid, propagation(config))
     if not isinstance(result, ScatteringResult):

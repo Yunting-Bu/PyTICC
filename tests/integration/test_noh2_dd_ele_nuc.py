@@ -10,8 +10,8 @@ import pytest
 
 import pyticc as ticc
 from pyticc.basis.podvr import VibPODVR
-from pyticc.magnetic import PROTON_G
 from pyticc.pes import load_pi_sigma_pes
+from pyticc.spin import PROTON_G
 from tests.hyperfine_models import h2_monomer, no_monomer
 
 FILES = ("pot_noh2_ccsdtf12_avtzbf.dat", "pot_noh2_mrci_extrap_cc.dat")
@@ -34,7 +34,7 @@ def monomers():
     no = replace(no, blocks=tuple(b for b in no.blocks if b.two_f == 3))
     for old, r in ((no, 2.180284), (h2, 1.448736)):
         vib = VibPODVR(np.array([r]), np.array([0.0]), np.ones((1, 1)))
-        new = replace(old, fine_structure=replace(old.fine_structure, vib=vib))
+        new = replace(old, fs=replace(old.fs, vib=vib))
         if old is no:
             no = new
         else:

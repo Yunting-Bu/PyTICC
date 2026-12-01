@@ -80,7 +80,7 @@ def prepare_monomer(project: Project, bundle: PotentialBundle, side: str) -> tup
             raise ValueError(f"Monomer {side} ({species_name(project, side)}), {name}: {error}") from error
 
     if kind == "FS atom":
-        monomer = ticc.build_fs_atom_basis(
+        monomer = ticc.prepare_atom_monomer(
             read("two_L"),
             read("two_S"),
             read("atom_parity"),
@@ -125,7 +125,7 @@ def prepare_monomer(project: Project, bundle: PotentialBundle, side: str) -> tup
                 kwargs["constants"] = ticc.FSConstants(**{key: ticc.energy_to_au(float(value), unit) for key, value in constants.items()})
             else:
                 kwargs["constants"] = project.path(values["constants"])
-            function = ticc.prepare_fs_monomer
+            function = ticc.prepare_diatom_fs
         elif kind == "Diabatic diatom":
             kwargs.update(jmax=read("jmax"), n_state=read("n_state"))
             function = ticc.prepare_DiabaticDiatom
@@ -143,14 +143,14 @@ def prepare_monomer(project: Project, bundle: PotentialBundle, side: str) -> tup
     if overlap:
         raise ValueError(f"Monomer {side}: configure {sorted(overlap)} in their dedicated fields")
     monomer = function(**kwargs, **extra)
-    if kind == "HFS diatom":
-        from pyticc.hyperfine_structure import NuclearSpinSpec, build_hfs_monomer_basis
-
+    if kind == "FS diatom":
+        monomer = ticc.build_spin_monomer(monomer)
+    elif kind == "HFS diatom":
         exchange = read("nuclear_exchange")
-        monomer = build_hfs_monomer_basis(
+        monomer = ticc.build_spin_monomer(
             monomer,
-            NuclearSpinSpec(tuple(read("nuclear_spins")), exchange_parity=exchange or None),
-            project.path(values["hfs_constants"]),
+            nuclear=ticc.NuclearSpinSpec(tuple(read("nuclear_spins")), exchange_parity=exchange or None),
+            hfs_constants=project.path(values["hfs_constants"]),
             two_f_values=read("two_f_values"),
             energy_zero=read("energy_zero"),
         )

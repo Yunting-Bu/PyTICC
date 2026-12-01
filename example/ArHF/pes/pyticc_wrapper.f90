@@ -29,8 +29,8 @@ subroutine pyticc_monomer_y_grid(r, V, n_grid)
     real(8), intent(out) :: V(n_grid)
 
     integer :: i
-    real(8), parameter :: autoang = 0.5292177249d0
-    real(8), parameter :: autocm = 219474.63137d0
+    real(8), parameter :: autoang = 0.529177210903d0
+    real(8), parameter :: autocm = 219474.6313705d0
     real(8), parameter :: re = 0.9168d0 / autoang
     real(8), parameter :: De = 49361.6d0 / autocm
     real(8), parameter :: a1 = 2.23729d0

@@ -18,7 +18,7 @@ from pyticc.matrix.interaction import VBasisDevice, contract, contract_device, d
 from pyticc.pes.adiabatic import PESWrapper, get_Vgrid_diatom_diatom
 from pyticc.pes.molecule_exchange import validate_exchange_potential, validate_exchange_quadrature
 from pyticc.scattering.hamiltonian import ScattHamiltonian
-from pyticc.scattering.potential import PotentialGrid, _potential_radial_grid, _require_type
+from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, _potential_radial_grid, _require_type, build_potential_grid
 from pyticc.system import ScatteringType, ScattSystem
 
 _SCATTERING_TYPE = ScatteringType.DIATOM_DIATOM
@@ -34,6 +34,10 @@ def prepare_potential(
     n_theta_Y: int = 15,
     n_phi: int = 12,
     processes: int = 1,
+    storage: StoragePath = None,
+    memory_mb: float = 512.0,
+    compression: CompressionMode = "fast",
+    overwrite: bool = False,
 ) -> PotentialGrid:
     """Evaluate a diatom-diatom PES on the complete propagation grid.
 
@@ -45,6 +49,10 @@ def prepare_potential(
         n_theta_Y: int - second polar-angle quadrature order
         n_phi: int - dihedral-angle quadrature order
         processes: int - worker processes used for the radial PES batch
+        storage: path-like | None - optional single-file chunked archive
+        memory_mb: float - target memory for raw radial batches
+        compression: str - ``none``, ``fast``, or ``small`` archive mode
+        overwrite: bool - atomically replace an existing archive
 
     Returns:
         potential_grid: PotentialGrid - raw interaction values and quadrature data
@@ -66,27 +74,36 @@ def prepare_potential(
     radial_Y = system.monomer_Y.rovib.grids
     if system.molecule_exchange:
         validate_exchange_quadrature(radial_X, radial_Y, cos_theta_X, cos_theta_Y, theta_weights_X, theta_weights_Y)
-    values = get_Vgrid_diatom_diatom(
-        system.potential,
+
+    def evaluate(batch: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Evaluate and validate one radial PES batch."""
+        values = get_Vgrid_diatom_diatom(
+            system.potential,
+            batch,
+            radial_X,
+            radial_Y,
+            np.arccos(cos_theta_X),
+            np.arccos(cos_theta_Y),
+            phi,
+            processes=processes,
+        )
+        if system.molecule_exchange:
+            validate_exchange_potential(values)
+        return values
+
+    return build_potential_grid(
+        boundaries_value,
+        half_steps_value,
+        sectors,
         radial_points,
-        radial_X,
-        radial_Y,
-        np.arccos(cos_theta_X),
-        np.arccos(cos_theta_Y),
-        phi,
-        processes=processes,
-    )
-    if system.molecule_exchange:
-        validate_exchange_potential(values)
-    return PotentialGrid(
-        boundaries=boundaries_value,
-        half_steps=half_steps_value,
-        sectors=sectors,
-        radial_points=radial_points,
-        scattering_type=_SCATTERING_TYPE,
-        coordinates=(("r_X", radial_X), ("r_Y", radial_Y), ("cos_theta_X", cos_theta_X), ("cos_theta_Y", cos_theta_Y), ("phi", phi)),
-        weights=(("theta_X", theta_weights_X), ("theta_Y", theta_weights_Y), ("phi", phi_weights)),
-        values=values,
+        _SCATTERING_TYPE,
+        (("r_X", radial_X), ("r_Y", radial_Y), ("cos_theta_X", cos_theta_X), ("cos_theta_Y", cos_theta_Y), ("phi", phi)),
+        (("theta_X", theta_weights_X), ("theta_Y", theta_weights_Y), ("phi", phi_weights)),
+        evaluate,
+        storage=storage,
+        memory_mb=memory_mb,
+        compression=compression,
+        overwrite=overwrite,
     )
 
 

@@ -7,7 +7,7 @@ from pyticc.constants import AMU2AU
 
 def main() -> None:
     # Ca(3P), [Ar]4s5p, L=1, S=1, J=0,1,2, parity=-1
-    monomer_X = ticc.build_fs_atom_basis(
+    monomer_X = ticc.prepare_atom_monomer(
         two_L=2,
         two_S=2,
         atom_parity=-1,
@@ -15,14 +15,7 @@ def main() -> None:
         level_energies=(0.0, 7.076, 27.44),
         unit="cm-1",
     )
-    monomer_Y = ticc.build_fs_atom_basis(
-        two_L=0,
-        two_S=0,
-        atom_parity=1,
-        two_j_levels=(0,),
-        level_energies=(0.0,),
-        unit="cm-1",
-    )
+    monomer_Y = ticc.prepare_structureless_atom()
     total_energies = np.array([113.04080295]) * ticc.CM2AU
     system = ticc.build_ScattSystem(
         monomer_X,

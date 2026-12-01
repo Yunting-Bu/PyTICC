@@ -7,7 +7,7 @@ import pyticc as ticc
 
 def main() -> None:
     """Run H2 + OH(2Pi) from the TOML system and electronic-order input."""
-    pes = ticc.SpinResolvedDiatomDiatomPES(
+    pes = ticc.SpinResolvedPES(
         interaction=interaction,
         monomer_X=h2_potential,
         monomer_Y=oh_potential,

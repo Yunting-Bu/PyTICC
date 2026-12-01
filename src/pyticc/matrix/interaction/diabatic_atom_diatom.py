@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from math import prod
 from typing import TypeAlias, cast
 
 import jax
@@ -16,6 +15,14 @@ from pyticc._typing import JaxDevice
 from pyticc.basis.angle import norm_YjK
 from pyticc.basis.channel import Channel, ChannelBasis
 from pyticc.basis.monomer import DiabaticDiatomBasis
+from pyticc.matrix.interaction.projection import (
+    channel_selection,
+    kernel_budget_bytes,
+    symmetric_weighted_gemm,
+    symmetric_weighted_gemm_device,
+    weighted_gemm,
+    weighted_gemm_bounded_device,
+)
 from pyticc.pes.diabatic import DiabaticPESWrapper, RadialInput, get_diabatic_potential_grid_atom_diatom
 from pyticc.system import MolInnerState
 
@@ -193,59 +200,53 @@ def sample(
 # ----------------------------------------------------------------------------------------
 def _as_grid_batch(
     values: PotentialArray,
-    grid_shape: tuple[int, ...],
-    trailing_shape: tuple[int, ...],
+    expected: tuple[int, ...],
     name: str,
-) -> tuple[NDArray[np.float64], bool]:
-    """Validate one scalar or radial-batched potential grid and expose a batch axis."""
-    raw = np.asarray(values)
-    if np.iscomplexobj(raw):
-        message = f"{name} must contain real values"
-        logger.error(message)
-        raise ValueError(message)
-    array = np.asarray(raw, dtype=np.float64)
-    expected = (*grid_shape, *trailing_shape)
-    if array.shape == expected:
-        batch = array.reshape((1, *expected))
-        batched = False
-    elif array.ndim == len(expected) + 1 and array.shape[1:] == expected:
-        batch = array
-        batched = True
-    else:
-        message = f"{name} has shape {array.shape}, but expected {expected} with an optional leading R axis"
-        logger.error(message)
-        raise ValueError(message)
-    if not np.all(np.isfinite(batch)):
-        message = f"{name} contains non-finite values"
-        logger.error(message)
-        raise ValueError(message)
-    return batch, batched
-
-
-# ----------------------------------------------------------------------------------------
-def _as_grid_batch_device(
-    values: PotentialArray,
-    grid_shape: tuple[int, ...],
-    trailing_shape: tuple[int, ...],
-    name: str,
-    device: JaxDevice,
-) -> tuple[jax.Array, bool]:
-    """Expose a scalar or radial-batched potential grid on one JAX device."""
-    if not isinstance(values, jax.Array):
-        batch, batched = _as_grid_batch(values, grid_shape, trailing_shape, name)
-        return jax.device_put(batch, device), batched
-
-    expected = (*grid_shape, *trailing_shape)
+    device: JaxDevice | None,
+) -> tuple[PotentialArray, bool]:
+    """Validate a PES grid and expose its radial batch axis."""
+    if device is None or not isinstance(values, jax.Array):
+        raw = np.asarray(values)
+        if np.iscomplexobj(raw):
+            raise ValueError(f"{name} must contain real values")
+        values = np.asarray(raw, dtype=np.float64)
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"{name} contains non-finite values")
     if values.shape == expected:
         return values.reshape((1, *expected)), False
     if values.ndim == len(expected) + 1 and values.shape[1:] == expected:
         return values, True
-    message = f"{name} has shape {values.shape}, but expected {expected} with an optional leading R axis"
-    logger.error(message)
-    raise ValueError(message)
+    raise ValueError(f"{name} has shape {values.shape}, but expected {expected} with an optional leading R axis")
 
 
-# ----------------------------------------------------------------------------------------
+def _potential_batches(
+    basis: DiabaticVBasisBF,
+    potential: DiabaticVGridBF,
+    device: JaxDevice | None,
+) -> tuple[tuple[PotentialArray, ...], PotentialArray, bool]:
+    """Validate matching grids for all diagonal and coupling PES components."""
+    if len(potential.diagonal) != basis.n_state:
+        raise ValueError(f"Expected {basis.n_state} diagonal potential grids, but got {len(potential.diagonal)}")
+    n_theta, n_state = basis.theta.size, basis.n_state
+    n_grid = basis.coupling_grid.size * n_theta
+    coupling, batched = _as_grid_batch(
+        potential.coupling, (basis.coupling_grid.size, n_theta, n_state, n_state), "Diabatic coupling potential", device
+    )
+    if isinstance(coupling, np.ndarray) and not np.allclose(coupling, coupling.swapaxes(-2, -1), rtol=1e-12, atol=1e-12):
+        raise ValueError("Diabatic coupling potential must be symmetric")
+    n_radial = coupling.shape[0]
+    diagonals = []
+    for state, (values, grid) in enumerate(zip(potential.diagonal, basis.diagonal_grids, strict=True)):
+        batch, diagonal_batched = _as_grid_batch(values, (grid.size, n_theta), f"State {state} diagonal potential", device)
+        if diagonal_batched != batched or batch.shape[0] != n_radial:
+            raise ValueError("Diagonal and coupling potential grids must use the same scalar or radial-batch shape")
+        diagonals.append(batch.reshape(n_radial, grid.size * n_theta))
+    coupling = coupling.reshape(n_radial, n_grid, n_state, n_state)
+    if device is not None:
+        return tuple(jax.device_put(batch, device) for batch in diagonals), jax.device_put(coupling, device), batched
+    return tuple(diagonals), coupling, batched
+
+
 def _selected_group(
     group_indices: tuple[int, ...],
     selected_indices: dict[int, int],
@@ -259,31 +260,35 @@ def _selected_group(
 
 
 # ----------------------------------------------------------------------------------------
+def _block_selections(
+    basis: DiabaticVBasisBF,
+    indices: tuple[int, ...],
+) -> Iterator[tuple[ElectronicK, ElectronicK, NDArray[np.int64] | slice, NDArray[np.int64] | slice, NDArray[np.int64], NDArray[np.int64]]]:
+    """Yield diagonal and independent cross-state blocks in each exact K."""
+    channel_selection(basis.n_channel, indices)
+    selected = {index: position for position, index in enumerate(indices)}
+    groups = {}
+    for key, group in basis.channel_indices.items():
+        rows, positions = _selected_group(group, selected)
+        if rows.size:
+            groups[key] = (slice(None) if rows.size == len(group) else rows, positions)
+    for key, (rows, positions) in groups.items():
+        yield key, key, rows, rows, positions, positions
+        state, K = key
+        for other_state in range(state + 1, basis.n_state):
+            other = (other_state, K)
+            if other in groups:
+                other_rows, other_positions = groups[other]
+                yield key, other, rows, other_rows, positions, other_positions
+
+
 def _contract_weighted_basis(
     left: NDArray[np.float64],
     weights: NDArray[np.float64],
     right: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Contract radial batches as memory-bounded large BLAS matrix products."""
-    result = np.empty((weights.shape[0], left.shape[0], right.shape[0]), dtype=np.float64)
-    right_transpose = right.T
-    bytes_per_batch = left.size * left.itemsize
-    chunk_size = max(1, _MAX_CONTRACTION_WORKSPACE_BYTES // bytes_per_batch)
-
-    for start in range(0, weights.shape[0], chunk_size):
-        stop = min(start + chunk_size, weights.shape[0])
-        weighted_left = np.multiply(left[None, :, :], weights[start:stop, None, :])
-        weighted_rows = weighted_left.reshape(-1, left.shape[1])
-        result_rows = result[start:stop].reshape(-1, right.shape[0])
-        np.matmul(weighted_rows, right_transpose, out=result_rows)
-    return result
-
-
-# ----------------------------------------------------------------------------------------
-@jax.jit
-def _contract_weighted_basis_device(left: jax.Array, weights: jax.Array, right: jax.Array) -> jax.Array:
-    """Contract radial batches on one JAX device."""
-    return (weights[:, None, :] * left[None, :, :]) @ right.T
+    return weighted_gemm(left, weights, right, min(kernel_budget_bytes(), _MAX_CONTRACTION_WORKSPACE_BYTES))
 
 
 # ----------------------------------------------------------------------------------------
@@ -306,8 +311,9 @@ def device_basis(V_basis: DiabaticVBasisBF, device: JaxDevice) -> DiabaticVBasis
 # ----------------------------------------------------------------------------------------
 def _evaluate_contraction_task(task: _ContractionTask) -> NDArray[np.float64]:
     """Evaluate one electronic-K contraction and enforce diagonal-block symmetry."""
-    block = _contract_weighted_basis(task.left, task.weights, task.right)
-    return 0.5 * (block + np.swapaxes(block, -2, -1)) if task.symmetric else block
+    if task.symmetric:
+        return symmetric_weighted_gemm(task.left, task.weights, min(kernel_budget_bytes(), _MAX_CONTRACTION_WORKSPACE_BYTES))
+    return _contract_weighted_basis(task.left, task.weights, task.right)
 
 
 # ----------------------------------------------------------------------------------------
@@ -340,93 +346,22 @@ def contract(
     Returns:
         Vmat: NDArray[np.float64] - symmetric channel matrix, optionally preceded by R
     """
-    if len(potential.diagonal) != V_basis.n_state:
-        message = f"Expected {V_basis.n_state} diagonal potential grids, but got {len(potential.diagonal)}"
-        logger.error(message)
-        raise ValueError(message)
-
-    diagonal_batches: list[NDArray[np.float64]] = []
-    batched_flags: list[bool] = []
-    for electronic_state, (values, radial_grid) in enumerate(zip(potential.diagonal, V_basis.diagonal_grids, strict=True)):
-        batch, batched = _as_grid_batch(values, (radial_grid.size, V_basis.theta.size), (), f"State {electronic_state} diagonal potential")
-        diagonal_batches.append(batch.reshape(batch.shape[0], -1))
-        batched_flags.append(batched)
-
-    coupling_batch, coupling_batched = _as_grid_batch(
-        potential.coupling,
-        (V_basis.coupling_grid.size, V_basis.theta.size),
-        (V_basis.n_state, V_basis.n_state),
-        "Diabatic coupling potential",
-    )
-    batched_flags.append(coupling_batched)
-    batch_sizes = {batch.shape[0] for batch in (*diagonal_batches, coupling_batch)}
-    if len(set(batched_flags)) != 1 or len(batch_sizes) != 1:
-        message = "Diagonal and coupling potential grids must use the same scalar or radial-batch shape"
-        logger.error(message)
-        raise ValueError(message)
-    if not np.allclose(coupling_batch, np.swapaxes(coupling_batch, -2, -1), rtol=1.0e-12, atol=1.0e-12):
-        message = "Diabatic coupling potential must be symmetric"
-        logger.error(message)
-        raise ValueError(message)
-
+    diagonal, coupling, batched = _potential_batches(V_basis, potential, None)
+    weights = cast(tuple[NDArray[np.float64], ...], diagonal)
+    coupling = cast(NDArray[np.float64], coupling)
     indices = tuple(range(V_basis.n_channel)) if channel_indices is None else tuple(channel_indices)
-    if len(set(indices)) != len(indices) or any(index < 0 or index >= V_basis.n_channel for index in indices):
-        message = "channel_indices must be unique complete-basis positions"
-        logger.error(message)
-        raise ValueError(message)
-    selected_indices = {global_index: local_index for local_index, global_index in enumerate(indices)}
-    n_batch = next(iter(batch_sizes))
-    Vmat = np.zeros((n_batch, len(indices), len(indices)), dtype=np.float64)
+    Vmat = np.zeros((coupling.shape[0], len(indices), len(indices)), dtype=np.float64)
     tasks: list[_ContractionTask] = []
+    for bra, ket, bra_rows, ket_rows, rows, columns in _block_selections(V_basis, indices):
+        if bra == ket:
+            B = V_basis.B_diagonal[bra][bra_rows]
+            tasks.append(_ContractionTask(B, weights[bra[0]], B, rows, columns, True))
+        else:
+            left = V_basis.B_coupling[bra][bra_rows]
+            right = V_basis.B_coupling[ket][ket_rows]
+            tasks.append(_ContractionTask(left, coupling[:, :, bra[0], ket[0]], right, rows, columns, False))
 
-    for key, group_indices in V_basis.channel_indices.items():
-        electronic_state, _ = key
-        rows, positions = _selected_group(group_indices, selected_indices)
-        if rows.size == 0:
-            continue
-        B = V_basis.B_diagonal[key][rows]
-        tasks.append(
-            _ContractionTask(
-                left=B,
-                weights=diagonal_batches[electronic_state],
-                right=B,
-                row_positions=positions,
-                column_positions=positions,
-                symmetric=True,
-            )
-        )
-
-    K_values = sorted({K for _, K in V_basis.channel_indices})
-    coupling_flat = coupling_batch.reshape(n_batch, prod(coupling_batch.shape[1:-2]), V_basis.n_state, V_basis.n_state)
-    for K in K_values:
-        for state_a in range(V_basis.n_state):
-            key_a = (state_a, K)
-            if key_a not in V_basis.channel_indices:
-                continue
-            rows_a, positions_a = _selected_group(V_basis.channel_indices[key_a], selected_indices)
-            if rows_a.size == 0:
-                continue
-            for state_b in range(state_a + 1, V_basis.n_state):
-                key_b = (state_b, K)
-                if key_b not in V_basis.channel_indices:
-                    continue
-                rows_b, positions_b = _selected_group(V_basis.channel_indices[key_b], selected_indices)
-                if rows_b.size == 0:
-                    continue
-                B_a = V_basis.B_coupling[key_a][rows_a]
-                B_b = V_basis.B_coupling[key_b][rows_b]
-                tasks.append(
-                    _ContractionTask(
-                        left=B_a,
-                        weights=coupling_flat[:, :, state_a, state_b],
-                        right=B_b,
-                        row_positions=positions_a,
-                        column_positions=positions_b,
-                        symmetric=False,
-                    )
-                )
-
-    blocks = _evaluate_contraction_tasks(tasks, batched=batched_flags[0])
+    blocks = _evaluate_contraction_tasks(tasks, batched=batched)
     for task, block in zip(tasks, blocks, strict=True):
         rows = task.row_positions
         columns = task.column_positions
@@ -434,7 +369,7 @@ def contract(
         if not task.symmetric:
             Vmat[:, columns[:, None], rows[None, :]] = np.swapaxes(block, -2, -1)
 
-    return Vmat if batched_flags[0] else Vmat[0]
+    return Vmat if batched else Vmat[0]
 
 
 # ----------------------------------------------------------------------------------------
@@ -460,91 +395,24 @@ def contract_device(
     Returns:
         Vmat: jax.Array - symmetric device channel matrix, optionally preceded by R
     """
-    if len(potential.diagonal) != V_basis.n_state:
-        message = f"Expected {V_basis.n_state} diagonal potential grids, but got {len(potential.diagonal)}"
-        logger.error(message)
-        raise ValueError(message)
-
-    diagonal_batches: list[jax.Array] = []
-    batched_flags: list[bool] = []
-    for electronic_state, (values, radial_grid) in enumerate(zip(potential.diagonal, V_basis.diagonal_grids, strict=True)):
-        batch, batched = _as_grid_batch_device(
-            values,
-            (radial_grid.size, V_basis.theta.size),
-            (),
-            f"State {electronic_state} diagonal potential",
-            device,
-        )
-        diagonal_batches.append(batch.reshape(batch.shape[0], -1))
-        batched_flags.append(batched)
-
-    coupling_batch, coupling_batched = _as_grid_batch_device(
-        potential.coupling,
-        (V_basis.coupling_grid.size, V_basis.theta.size),
-        (V_basis.n_state, V_basis.n_state),
-        "Diabatic coupling potential",
-        device,
-    )
-    batched_flags.append(coupling_batched)
-    batch_sizes = {batch.shape[0] for batch in (*diagonal_batches, coupling_batch)}
-    if len(set(batched_flags)) != 1 or len(batch_sizes) != 1:
-        message = "Diagonal and coupling potential grids must use the same scalar or radial-batch shape"
-        logger.error(message)
-        raise ValueError(message)
-    if not isinstance(potential.coupling, jax.Array) and not np.allclose(
-        potential.coupling,
-        np.swapaxes(potential.coupling, -2, -1),
-        rtol=1.0e-12,
-        atol=1.0e-12,
-    ):
-        message = "Diabatic coupling potential must be symmetric"
-        logger.error(message)
-        raise ValueError(message)
-
+    diagonal, coupling, batched = _potential_batches(V_basis, potential, device)
+    weights = cast(tuple[jax.Array, ...], diagonal)
+    coupling = cast(jax.Array, coupling)
     indices = tuple(range(V_basis.n_channel)) if channel_indices is None else tuple(channel_indices)
-    if len(set(indices)) != len(indices) or any(index < 0 or index >= V_basis.n_channel for index in indices):
-        message = "channel_indices must be unique complete-basis positions"
-        logger.error(message)
-        raise ValueError(message)
-    selected_indices = {global_index: local_index for local_index, global_index in enumerate(indices)}
-    n_batch = next(iter(batch_sizes))
-    Vmat = jnp.zeros((n_batch, len(indices), len(indices)), dtype=jnp.float64, device=device)
-    diagonal_device = tuple(diagonal_batches)
-    coupling_device = coupling_batch.reshape(n_batch, prod(coupling_batch.shape[1:-2]), V_basis.n_state, V_basis.n_state)
-
-    for key, group_indices in V_basis.channel_indices.items():
-        electronic_state, _ = key
-        rows, positions = _selected_group(group_indices, selected_indices)
-        if rows.size == 0:
-            continue
-        B = basis_device.B_diagonal[key][rows]
-        block = _contract_weighted_basis_device(B, diagonal_device[electronic_state], B)
-        block = 0.5 * (block + jnp.swapaxes(block, -2, -1))
-        Vmat = Vmat.at[:, positions[:, None], positions[None, :]].set(block)
-
-    K_values = sorted({K for _, K in V_basis.channel_indices})
-    for K in K_values:
-        for state_a in range(V_basis.n_state):
-            key_a = (state_a, K)
-            if key_a not in V_basis.channel_indices:
-                continue
-            rows_a, positions_a = _selected_group(V_basis.channel_indices[key_a], selected_indices)
-            if rows_a.size == 0:
-                continue
-            for state_b in range(state_a + 1, V_basis.n_state):
-                key_b = (state_b, K)
-                if key_b not in V_basis.channel_indices:
-                    continue
-                rows_b, positions_b = _selected_group(V_basis.channel_indices[key_b], selected_indices)
-                if rows_b.size == 0:
-                    continue
-                B_a = basis_device.B_coupling[key_a][rows_a]
-                B_b = basis_device.B_coupling[key_b][rows_b]
-                block = _contract_weighted_basis_device(B_a, coupling_device[:, :, state_a, state_b], B_b)
-                Vmat = Vmat.at[:, positions_a[:, None], positions_b[None, :]].set(block)
-                Vmat = Vmat.at[:, positions_b[:, None], positions_a[None, :]].set(jnp.swapaxes(block, -2, -1))
-
-    return Vmat if batched_flags[0] else Vmat[0]
+    Vmat = jnp.zeros((coupling.shape[0], len(indices), len(indices)), dtype=jnp.float64, device=device)
+    budget = kernel_budget_bytes()
+    for bra, ket, bra_rows, ket_rows, rows, columns in _block_selections(V_basis, indices):
+        if bra == ket:
+            B = basis_device.B_diagonal[bra][bra_rows]
+            block = symmetric_weighted_gemm_device(B, weights[bra[0]], budget)
+        else:
+            left = basis_device.B_coupling[bra][bra_rows]
+            right = basis_device.B_coupling[ket][ket_rows]
+            block = weighted_gemm_bounded_device(left, coupling[:, :, bra[0], ket[0]], right, budget)
+        Vmat = Vmat.at[:, rows[:, None], columns[None, :]].set(block)
+        if bra != ket:
+            Vmat = Vmat.at[:, columns[:, None], rows[None, :]].set(block.swapaxes(-2, -1))
+    return Vmat if batched else Vmat[0]
 
 
 # ----------------------------------------------------------------------------------------

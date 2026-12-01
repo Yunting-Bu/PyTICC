@@ -9,7 +9,12 @@ from pyticc.basis.channel import ChannelBasis, build_ChannelBasis
 from pyticc.basis.monomer import DiatomSpec
 from pyticc.propagation.device import resolve_device
 from pyticc.propagation.grid import RadialSector, build_radial_sectors
-from pyticc.propagation.runner import _evaluate_interaction_windows, propagate, propagate_blocks
+from pyticc.propagation.runner import (
+    _evaluate_interaction_windows,
+    _interaction_to_W_host,
+    propagate,
+    propagate_blocks,
+)
 
 
 def _basis() -> ChannelBasis:
@@ -109,6 +114,26 @@ def test_propagate_streams_small_windows_without_repeating_endpoints() -> None:
     np.testing.assert_allclose(streamed, full, rtol=1.0e-13, atol=1.0e-13)
 
 
+def test_interaction_to_W_host_reuses_owned_writable_buffer() -> None:
+    interactions = np.array(
+        [
+            [[0.1, 0.02], [0.02, 0.3]],
+            [[0.2, 0.04], [0.04, 0.4]],
+        ]
+    )
+    original = interactions.copy()
+    radial_points = np.array([3.0, 4.0])
+    E_int = np.array([0.5, 0.7])
+    Umat = np.diag([2.0, 6.0])
+
+    result = _interaction_to_W_host(interactions, radial_points, E_int, Umat, reduced_mass=1.5)
+    expected = 3.0 * original + Umat[None, :, :] / radial_points[:, None, None] ** 2
+    expected[:, np.arange(2), np.arange(2)] += 3.0 * E_int[None, :]
+
+    assert result is interactions
+    np.testing.assert_allclose(result, expected)
+
+
 def test_gpu_interaction_prefetch_starts_next_window_before_current_is_consumed() -> None:
     first_window = (RadialSector(3.0, 3.2),)
     second_window = (RadialSector(3.2, 3.4),)
@@ -164,12 +189,12 @@ def test_propagate_logs_completed_sector_count_radius_and_wall_time() -> None:
     try:
         propagate(
             _hamiltonian(lambda RR: np.zeros((np.atleast_1d(RR).size, basis.n_channel, basis.n_channel))),
-            [0.3],
+            [0.2, 0.3],
             _sectors(),
             ticc.Propagation(print_verbose=True),
         )
     finally:
         logger.remove(sink)
 
-    assert any("Propagation started" in message and "sectors=2" in message for message in messages)
+    assert any("Propagation started" in message and "sectors=2" in message and "energies=2" in message for message in messages)
     assert any("Propagation: 2/2 sectors" in message and "R=3.400000 bohr" in message and "wall=" in message for message in messages)

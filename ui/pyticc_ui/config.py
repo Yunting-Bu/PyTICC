@@ -104,7 +104,7 @@ def _upgrade_rotational_cutoffs(project: Project) -> None:
             values["two_j_values"] = ""
             continue
         try:
-            from pyticc.fine_structure.basis import build_primitive_states
+            from pyticc.spin import build_primitive_states
 
             retained = literal(values["two_j_values"])
             if not isinstance(retained, list | tuple) or not retained or any(type(value) is not int or value < 0 for value in retained):

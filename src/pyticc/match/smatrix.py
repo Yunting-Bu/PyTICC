@@ -1,6 +1,7 @@
 import numpy as np
 from loguru import logger
 from numpy.typing import ArrayLike, NDArray
+from scipy.linalg import solve
 
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.match.bessel import modified_bessel_K_logD, riccati_bessel_jy
@@ -124,12 +125,26 @@ def _open_reaction_matrix(
     if closed_indices.size:
         Y_open_closed = Y[np.ix_(open_indices, closed_indices)]
         Y_closed_open = Y[np.ix_(closed_indices, open_indices)]
-        closed_operator = Y[np.ix_(closed_indices, closed_indices)] - np.diag(Gamma_closed)
-        Y_open = Y_open - Y_open_closed @ np.linalg.solve(closed_operator, Y_closed_open)
+        closed_operator = Y[np.ix_(closed_indices, closed_indices)]
+        closed_diagonal = np.diag_indices(closed_indices.size)
+        closed_operator[closed_diagonal] -= Gamma_closed
+        closed_solution = solve(
+            closed_operator,
+            Y_closed_open,
+            overwrite_a=True,
+            overwrite_b=True,
+            check_finite=False,
+            assume_a="gen",
+        )
+        Y_open -= Y_open_closed @ closed_solution
 
-    left = Y_open * N_open[np.newaxis, :] - np.diag(N_prime_open)
-    right = Y_open * J_open[np.newaxis, :] - np.diag(J_prime_open)
-    return np.asarray(-np.linalg.solve(left, right), dtype=np.complex128)
+    diagonal = np.diag_indices(open_indices.size)
+    left = Y_open * N_open[np.newaxis, :]
+    right = Y_open * J_open[np.newaxis, :]
+    left[diagonal] -= N_prime_open
+    right[diagonal] -= J_prime_open
+    reaction = -solve(left, right, overwrite_a=True, overwrite_b=True, check_finite=False, assume_a="gen")
+    return np.asarray(reaction, dtype=np.complex128)
 
 
 # ----------------------------------------------------------------------------------------
@@ -143,6 +158,8 @@ def get_Smat(
     reduced_mass: float,
     E_int: ArrayLike,
     L: ArrayLike,
+    *,
+    transform: ArrayLike | None = None,
 ) -> tuple[NDArray[np.complex128], ...]:
     r"""
     Match SF log-derivative matrices to asymptotic scattering matrices.
@@ -168,6 +185,9 @@ def get_Smat(
             shape (n_channel,)
         L: ArrayLike - SF orbital angular momenta, including non-integral values,
             shape (n_channel,)
+        transform: ArrayLike | None - optional propagated-to-asymptotic
+            transformation B, shape (n_channel,n_channel); each energy is
+            transformed as B.T @ Y @ B immediately before matching
 
     Returns:
         Smat: tuple[NDArray[np.complex128], ...] - one matrix per energy; element i
@@ -178,6 +198,7 @@ def get_Smat(
     E_int_array = np.asarray(E_int, dtype=np.float64)
     L_array = np.asarray(L, dtype=np.float64)
     n_channel = E_int_array.size
+    transform_array = None if transform is None else np.asarray(transform, dtype=np.float64)
 
     expected_shape = (energies.size, n_channel, n_channel)
     if Ymat_array.shape != expected_shape:
@@ -186,6 +207,10 @@ def get_Smat(
         raise ValueError(message)
     if E_int_array.ndim != 1 or L_array.shape != E_int_array.shape:
         message = f"E_int and L must be one-dimensional arrays with the same shape, but got {E_int_array.shape} and {L_array.shape}"
+        logger.error(message)
+        raise ValueError(message)
+    if transform_array is not None and transform_array.shape != (n_channel, n_channel):
+        message = f"transform must have shape {(n_channel, n_channel)}, but got {transform_array.shape}"
         logger.error(message)
         raise ValueError(message)
     if Rmatch <= 0.0 or reduced_mass <= 0.0:
@@ -206,6 +231,8 @@ def get_Smat(
             continue
 
         Y = Ymat_array[energy_index]
+        if transform_array is not None:
+            Y = transform_array.T @ Y @ transform_array
         reaction_open = _open_reaction_matrix(
             Y,
             open_indices,
@@ -216,8 +243,12 @@ def get_Smat(
             N_prime_open,
             Gamma_closed,
         )
-        identity = np.eye(open_indices.size, dtype=np.complex128)
-        Smat = np.linalg.solve(identity + 1.0j * reaction_open, identity - 1.0j * reaction_open)
+        diagonal = np.diag_indices(open_indices.size)
+        left = 1.0j * reaction_open
+        right = -1.0j * reaction_open
+        left[diagonal] += 1.0
+        right[diagonal] += 1.0
+        Smat = solve(left, right, overwrite_a=True, overwrite_b=True, check_finite=False, assume_a="gen")
         scattering_matrices.append(np.asarray(Smat, dtype=np.complex128))
 
     return tuple(scattering_matrices)

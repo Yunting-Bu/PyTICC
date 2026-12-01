@@ -8,7 +8,7 @@ from scipy.interpolate import interp1d
 
 from pyticc.basis.angle import clebsch_gordan_half, norm_reduced_wigner_d_half
 from pyticc.constants import EnergyUnit, energy_to_au
-from pyticc.pes.spin_resolved_diatom_diatom import SpinResolvedDiatomDiatomPES, orbital_product_states
+from pyticc.pes.spin_resolved import SpinResolvedPES, orbital_product_states
 
 
 def _read_expansion(path: Path) -> tuple[NDArray[np.float64], tuple[tuple[int, int, int, bool], ...], NDArray[np.float64]]:
@@ -90,7 +90,7 @@ def _angular_term(
     return value
 
 
-def load_pi_sigma_pes(data_file: str | Path, *, coefficient_unit: EnergyUnit = "cm-1") -> SpinResolvedDiatomDiatomPES:
+def load_pi_sigma_pes(data_file: str | Path, *, coefficient_unit: EnergyUnit = "cm-1") -> SpinResolvedPES:
     r"""Load a rigid 2Pi+1Sigma B/F file as a complete two-orbital PES callback.
 
     The angular expansion follows Klos et al., JCP 146, 114301 (2017),
@@ -155,4 +155,4 @@ def load_pi_sigma_pes(data_file: str | Path, *, coefficient_unit: EnergyUnit = "
     def evaluate(R: float, coordinates: NDArray[np.float64]) -> NDArray[np.complex128]:
         return evaluate_many(np.asarray([R]), coordinates)[0]
 
-    return SpinResolvedDiatomDiatomPES(evaluate, (1,), orbital_product_states(2, 0), interaction_many=evaluate_many)
+    return SpinResolvedPES(evaluate, (1,), orbital_product_states((-2, 2), (0,)), interaction_many=evaluate_many)

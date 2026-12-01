@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from math import ceil
 from time import perf_counter
-from typing import TYPE_CHECKING, TypeAlias, cast
+from typing import TYPE_CHECKING, TypeAlias
 
 import jax
 import jax.numpy as jnp
@@ -15,15 +16,15 @@ from numpy.typing import NDArray
 from pyticc._typing import JaxDevice
 from pyticc.basis.channel import ChannelBasis
 from pyticc.energy import EnergyInput, get_Etot
-from pyticc.fine_structure.atom_atom import FSAtomAtomBasis
-from pyticc.fine_structure.atom_diatom import FSAtomDiatomBasis
-from pyticc.fine_structure.channel import FSChannelBasis
-from pyticc.fine_structure.diatom_diatom import FSDiatomDiatomBasis
-from pyticc.matrix.radial import get_Wmat
 from pyticc.propagation.config import Propagation
 from pyticc.propagation.device import resolve_device
-from pyticc.propagation.grid import RadialSector, iter_radial_windows
-from pyticc.propagation.logd import initialize_logD_capture, initialize_logD_inelastic, propagate_logD
+from pyticc.propagation.grid import RadialSector, iter_radial_windows, radial_window_size
+from pyticc.propagation.logd import (
+    initialize_logD_capture,
+    initialize_logD_inelastic,
+    propagate_logD_points,
+)
+from pyticc.spin.channel import SpinChannelBasis
 
 if TYPE_CHECKING:
     from pyticc.scattering.hamiltonian import ScattHamiltonian
@@ -38,6 +39,49 @@ InteractionWindow: TypeAlias = tuple[
     bool,
     tuple[InteractionMatrix, ...],
 ]
+_MEBIBYTE = 1024**2
+
+
+def _interaction_workspace_bytes(config: Propagation) -> int:
+    """Return the bounded PES-contraction scratch target."""
+    return max(1, int(config.memory_mb * _MEBIBYTE) // 4)
+
+
+def _correction_workspace_bytes(config: Propagation) -> int:
+    """Return the resident LDMD-correction target."""
+    return max(1, min(256 * _MEBIBYTE, int(config.memory_mb * _MEBIBYTE) // 4))
+
+
+@partial(jax.jit, donate_argnums=(0,))
+def _interaction_to_W_device(
+    interactions: jax.Array,
+    radial_points: jax.Array,
+    E_int: jax.Array,
+    Umat: jax.Array,
+    reduced_mass: float,
+) -> jax.Array:
+    """Consume device interaction matrices and return energy-independent W."""
+    W_points = 2.0 * reduced_mass * interactions + Umat[None, :, :] / radial_points[:, None, None] ** 2
+    diagonal = jnp.diag_indices(interactions.shape[-1])
+    return W_points.at[:, diagonal[0], diagonal[1]].add(2.0 * reduced_mass * E_int[None, :])
+
+
+def _interaction_to_W_host(
+    interactions: NDArray[np.float64] | NDArray[np.complex128],
+    radial_points: NDArray[np.float64],
+    E_int: NDArray[np.float64],
+    Umat: NDArray[np.float64],
+    reduced_mass: float,
+) -> NDArray[np.float64] | NDArray[np.complex128]:
+    """Reuse a writable host interaction batch as energy-independent W."""
+    W_points = np.asarray(interactions)
+    if not W_points.flags.writeable or not W_points.flags.owndata:
+        W_points = W_points.copy()
+    W_points *= 2.0 * reduced_mass
+    W_points += Umat[None, :, :] / radial_points[:, None, None] ** 2
+    diagonal = np.diag_indices(W_points.shape[-1])
+    W_points[:, diagonal[0], diagonal[1]] += 2.0 * reduced_mass * E_int[None, :]
+    return W_points
 
 
 # ----------------------------------------------------------------------------------------
@@ -141,12 +185,13 @@ def propagate(
     """
     energies = get_Etot(Etot)
     indices = tuple(range(hamiltonian.basis.n_channel))
+    workspace_bytes = _interaction_workspace_bytes(config)
 
     def interaction_provider(
         radial_points: NDArray[np.float64], blocks: tuple[tuple[int, ...], ...], device: JaxDevice
     ) -> tuple[InteractionMatrix, ...]:
         """Evaluate the complete exact interaction matrix at new R points."""
-        return hamiltonian.V_blocks(radial_points, blocks, device)
+        return hamiltonian.V_blocks(radial_points, blocks, device, workspace_bytes=workspace_bytes)
 
     return _propagate_blocks(
         (indices,),
@@ -209,30 +254,49 @@ def _propagate_blocks(
         raise ValueError(message)
 
     block_sizes = tuple(len(indices) for indices in blocks)
+    resident_elements = sum(size**2 for size in block_sizes)
+    correction_workspace_bytes = _correction_workspace_bytes(config)
+    state_itemsize = np.dtype(np.complex128 if config.mode == "capture" else np.float64).itemsize
+    planned_window_size = radial_window_size(
+        len(radial_sectors),
+        n_grid=potential_grid_size,
+        n_channel=max(block_sizes),
+        n_energy=energies.size,
+        memory_limit_mb=config.memory_mb,
+        state_matrix_elements=resident_elements,
+        matrix_elements_per_point=resident_elements,
+        state_itemsize=state_itemsize,
+    )
     windows = iter_radial_windows(
         radial_sectors,
         n_grid=potential_grid_size,
         n_channel=max(block_sizes),
         n_energy=energies.size,
         memory_limit_mb=config.memory_mb,
-        state_matrix_elements=sum(size**2 for size in block_sizes),
+        state_matrix_elements=resident_elements,
+        matrix_elements_per_point=resident_elements,
+        state_itemsize=state_itemsize,
     )
     n_sector = len(radial_sectors)
     progress_interval = max(1, ceil(n_sector / 10))
     next_progress = progress_interval
     completed_sectors = 0
     propagation_start = perf_counter()
-    prefetch_interactions = selected_device.device.platform == "gpu"
+    memory_constrained = planned_window_size < min(len(radial_sectors), 64)
+    prefetch_interactions = selected_device.device.platform == "gpu" and not memory_constrained
     logger.info(f"Propagation device: {selected_device.label}, x64={jax.config.read('jax_enable_x64')}")
     if config.print_verbose:
         logger.info(
             f"Propagation started: blocks={len(blocks)}, sectors={n_sector}, channels={max(block_sizes)}, "
-            f"energies={energies.size}, pes_prefetch={prefetch_interactions}"
+            f"energies={energies.size}, radial_window={planned_window_size}, pes_prefetch={prefetch_interactions}"
         )
 
     Y_states: list[jax.Array | None] = [None] * len(blocks)
     cached_R: float | None = None
-    cached_interactions: list[InteractionMatrix | None] = [None] * len(blocks)
+    cached_W: list[InteractionMatrix | None] = [None] * len(blocks)
+    gpu_interactions = selected_device.device.platform == "gpu"
+    device_E_int = tuple(jax.device_put(values, selected_device.device) for values in E_int_blocks) if gpu_interactions else ()
+    device_Umat = tuple(jax.device_put(values, selected_device.device) for values in Umat_blocks) if gpu_interactions else ()
 
     interaction_windows = _evaluate_interaction_windows(
         windows,
@@ -255,54 +319,48 @@ def _propagate_blocks(
                 logger.error(message)
                 raise ValueError(message)
 
-            cached_interaction = cached_interactions[block_index]
-            if reuse_endpoint and cached_interaction is not None:
-                concatenate = jnp.concatenate if isinstance(new_interaction, jax.Array) else np.concatenate
-                interactions = concatenate((cached_interaction[None, :, :], new_interaction), axis=0)
-            else:
-                interactions = new_interaction
-
-            if isinstance(interactions, jax.Array):
-                radial_device = jax.device_put(radial_points, selected_device.device)
-                E_int_device = jax.device_put(E_int, selected_device.device)
-                Umat_device = jax.device_put(Umat, selected_device.device)
-                W_points = Umat_device[None, :, :] / radial_device[:, None, None] ** 2 + 2.0 * reduced_mass * interactions
-                diagonal = jnp.diag_indices(n_channel)
-                W_points = W_points.at[:, diagonal[0], diagonal[1]].add(2.0 * reduced_mass * E_int_device[None, :])
-            else:
-                W_points = np.stack(
-                    [
-                        get_Wmat(float(RR), 0.0, reduced_mass, E_int, Umat, interaction)
-                        for RR, interaction in zip(radial_points, interactions, strict=True)
-                    ]
+            if isinstance(new_interaction, jax.Array):
+                new_W = _interaction_to_W_device(
+                    new_interaction,
+                    jax.device_put(new_points, selected_device.device),
+                    device_E_int[block_index],
+                    device_Umat[block_index],
+                    reduced_mass,
                 )
-            W_base_start = W_points[0:-1:2]
-            W_base_mid = W_points[1::2]
-            W_base_end = W_points[2::2]
+            else:
+                new_W = _interaction_to_W_host(new_interaction, new_points, E_int, Umat, reduced_mass)
+            previous_W = cached_W[block_index]
+            if reuse_endpoint and previous_W is not None:
+                concatenate = jnp.concatenate if isinstance(new_W, jax.Array) else np.concatenate
+                W_points = concatenate((previous_W[None, :, :], new_W), axis=0)
+            else:
+                W_points = new_W
             sector_half_steps = np.asarray([sector.radial_half_step for sector in window], dtype=np.float64)
-
+            cached_W[block_index] = W_points[-1].copy()
             Y_current = Y_states[block_index]
             if Y_current is None:
                 identity = np.eye(n_channel, dtype=np.float64)
-                W_initial = W_base_start[0][None, :, :] - 2.0 * reduced_mass * energies[:, None, None] * identity
+                W_initial = W_points[0][None, :, :] - 2.0 * reduced_mass * energies[:, None, None] * identity
                 if config.mode == "inelastic":
                     Y_current = initialize_logD_inelastic(jax.device_put(W_initial, selected_device.device))
                 else:
                     Y_current = initialize_logD_capture(jax.device_put(W_initial, selected_device.device))
 
-            Y_states[block_index] = propagate_logD(
+            Y_states[block_index] = propagate_logD_points(
                 Y_current,
                 energies,
                 reduced_mass,
                 sector_half_steps,
-                W_base_start,
-                W_base_mid,
-                W_base_end,
+                W_points,
                 device=selected_device.device,
+                workspace_bytes=correction_workspace_bytes,
             )
-            cached_interactions[block_index] = interactions[-1].copy()
 
         cached_R = float(radial_points[-1])
+        if memory_constrained:
+            for Y_state in Y_states:
+                if Y_state is not None:
+                    Y_state.block_until_ready()
         completed_sectors += len(window)
         if config.print_verbose and (completed_sectors == n_sector or completed_sectors >= next_progress):
             for Y_state in Y_states:
@@ -319,7 +377,7 @@ def _propagate_blocks(
         message = "Propagation produced no radial windows"
         logger.error(message)
         raise RuntimeError(message)
-    return tuple(cast(jax.Array, Y_state) for Y_state in Y_states)
+    return tuple(Y_state for Y_state in Y_states if Y_state is not None)
 
 
 # ----------------------------------------------------------------------------------------
@@ -352,7 +410,7 @@ def propagate_blocks(
         Y_blocks: tuple[jax.Array, ...] - final BF log derivatives, one array
             per block
     """
-    if not isinstance(hamiltonian.basis, ChannelBasis | FSChannelBasis | FSDiatomDiatomBasis | FSAtomDiatomBasis | FSAtomAtomBasis):
+    if not isinstance(hamiltonian.basis, ChannelBasis | SpinChannelBasis):
         message = "Block propagation requires a field-free BF channel basis"
         logger.error(message)
         raise TypeError(message)
@@ -361,11 +419,17 @@ def propagate_blocks(
     blocks = tuple(tuple(indices) for indices in channel_blocks)
     E_int_blocks = tuple(basis.E_int[np.asarray(indices, dtype=np.int64)] for indices in blocks)
     Umat_blocks = tuple(hamiltonian.centrifugal(indices) for indices in blocks)
+    workspace_bytes = _interaction_workspace_bytes(config)
     return _propagate_blocks(
         blocks,
         E_int_blocks,
         Umat_blocks,
-        lambda radial_points, selected_blocks, device: hamiltonian.V_blocks(radial_points, selected_blocks, device),
+        lambda radial_points, selected_blocks, device: hamiltonian.V_blocks(
+            radial_points,
+            selected_blocks,
+            device,
+            workspace_bytes=workspace_bytes,
+        ),
         energies,
         hamiltonian.reduced_mass,
         radial_sectors,

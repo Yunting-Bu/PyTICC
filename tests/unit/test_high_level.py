@@ -233,7 +233,7 @@ def test_solve_atom_diatom_cs_returns_independent_K_blocks() -> None:
         np.testing.assert_allclose(Smat_BF.conj().T @ Smat_BF, np.eye(Smat_BF.shape[0]), atol=1.0e-12)
 
 
-def test_solve_atom_diatom_nncc_reuses_one_batched_pes_grid() -> None:
+def test_solve_atom_diatom_nncc_reuses_one_prepared_pes_grid() -> None:
     rovib = _rotational_rovib(4)
     diatom = _diatom(rovib)
     calls = 0
@@ -251,7 +251,7 @@ def test_solve_atom_diatom_nncc_reuses_one_batched_pes_grid() -> None:
 
     assert isinstance(result, ticc.CoupledStatesResult)
     assert [block.block.K_values for block in result.blocks] == [(0, 1, 2), (1, 2, 3), (2, 3, 4)]
-    assert calls == 1
+    assert calls == 2
     owned_indices = sorted(index for block in result.blocks for index in block.block.owned_channel_indices)
     assert owned_indices == list(range(result.basis.n_channel))
 
@@ -281,5 +281,6 @@ def test_solve_atom_diatom_nncc_shares_each_radial_window_across_blocks() -> Non
 
     assert isinstance(result, ticc.CoupledStatesResult)
     assert len(result.blocks) == 3
-    assert len(evaluated_R) == 1
-    np.testing.assert_allclose(evaluated_R[0], [3.0, 3.1, 3.2, 3.3, 3.4])
+    assert len(evaluated_R) == 2
+    np.testing.assert_allclose(evaluated_R[0], [3.0])
+    np.testing.assert_allclose(evaluated_R[1], [3.1, 3.2, 3.3, 3.4])

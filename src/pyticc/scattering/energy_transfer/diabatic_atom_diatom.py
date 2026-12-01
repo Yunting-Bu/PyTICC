@@ -15,7 +15,7 @@ from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.monomer import AtomSpec, DiabaticDiatomBasis
 from pyticc.pes.diabatic import DiabaticPESWrapper, get_diabatic_potential_grid_atom_diatom
 from pyticc.scattering.hamiltonian import ScattHamiltonian
-from pyticc.scattering.potential import PotentialGrid, _potential_radial_grid, _require_type
+from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, _potential_radial_grid, _require_type, build_potential_grid
 from pyticc.system import Approx, ScatteringType, ScattSystem
 
 _SCATTERING_TYPE = ScatteringType.ATOM_DIATOM_DIABATIC
@@ -29,6 +29,10 @@ def prepare_potential(
     *,
     n_theta: int = 16,
     processes: int = 1,
+    storage: StoragePath = None,
+    memory_mb: float = 512.0,
+    compression: CompressionMode = "fast",
+    overwrite: bool = False,
 ) -> PotentialGrid:
     """Evaluate a diabatic atom-diatom PES on the complete propagation grid.
 
@@ -38,6 +42,10 @@ def prepare_potential(
         half_steps: Sequence[float] - propagation half-step in each interval
         n_theta: int - retained Jacobi-angle quadrature points
         processes: int - worker processes used for the radial PES batch
+        storage: path-like | None - optional single-file chunked archive
+        memory_mb: float - target memory for raw radial batches
+        compression: str - ``none``, ``fast``, or ``small`` archive mode
+        overwrite: bool - atomically replace an existing archive
 
     Returns:
         potential_grid: PotentialGrid - state-resolved raw PES values and grids
@@ -62,28 +70,30 @@ def prepare_potential(
     radial_sizes = tuple(grid.size for grid in radial_grids)
     combined_grid = np.concatenate(radial_grids)
     boundaries_value, half_steps_value, sectors, radial_points = _potential_radial_grid(boundaries, half_steps)
-    combined = get_diabatic_potential_grid_atom_diatom(
-        system.potential,
-        radial_points,
-        combined_grid,
-        theta,
-        processes=processes,
-    )
-    sampled = np.split(combined, np.cumsum(radial_sizes[:-1]), axis=1)
-    values = vmat.DiabaticVGridBF(
-        diagonal=tuple(sampled[state][..., state, state] for state in range(diatom.n_state)),
-        coupling=sampled[-1],
-    )
+
+    def evaluate(batch: NDArray[np.float64]) -> vmat.DiabaticVGridBF:
+        """Evaluate and separate one radial batch of diabatic components."""
+        combined = get_diabatic_potential_grid_atom_diatom(system.potential, batch, combined_grid, theta, processes=processes)
+        sampled = np.split(combined, np.cumsum(radial_sizes[:-1]), axis=1)
+        return vmat.DiabaticVGridBF(
+            diagonal=tuple(sampled[state][..., state, state] for state in range(diatom.n_state)),
+            coupling=sampled[-1],
+        )
+
     coordinates = tuple((f"diagonal_r_{state}", grid) for state, grid in enumerate(diagonal_grids))
-    return PotentialGrid(
-        boundaries=boundaries_value,
-        half_steps=half_steps_value,
-        sectors=sectors,
-        radial_points=radial_points,
-        scattering_type=_SCATTERING_TYPE,
-        coordinates=(*coordinates, ("coupling_r", coupling_grid), ("cos_theta", cos_theta)),
-        weights=(("theta", theta_weights),),
-        values=values,
+    return build_potential_grid(
+        boundaries_value,
+        half_steps_value,
+        sectors,
+        radial_points,
+        _SCATTERING_TYPE,
+        (*coordinates, ("coupling_r", coupling_grid), ("cos_theta", cos_theta)),
+        (("theta", theta_weights),),
+        evaluate,
+        storage=storage,
+        memory_mb=memory_mb,
+        compression=compression,
+        overwrite=overwrite,
     )
 
 
