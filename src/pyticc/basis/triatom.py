@@ -44,6 +44,8 @@ class TriatomBasis:
 
     ``t`` is zero-based in Python. Non-finite entries in ``Eint`` represent states
     absent from the retained basis. Positive K blocks reuse the K=1 eigenvectors.
+    Both parity-adapted K=0 sectors are retained so that the monomer basis is
+    independent of the total scattering angular momentum and parity.
 
     Members:
         Eint: NDArray[np.float64] - internal energies indexed as Eint[j, t], shape
@@ -52,13 +54,14 @@ class TriatomBasis:
         tmax: int - maximum contracted-state index
         tmin: int - minimum contracted-state index
         exchange_parity: int - A2B exchange parity, or 0 for an ABC monomer
-        parity_block_sign: int - epsilon*(-1)^J used to construct the K=0 basis
-        K0_available: NDArray[np.bool_] | None - availability of each (j, t, K=0)
-            state, shape (jmax + 1, tmax + 1)
+        K0_available: NDArray[np.bool_] | None - availability of each
+            (p,j,t,K=0) state, shape (2,jmax + 1,tmax + 1); the leading index
+            is 0 for p=-1 and 1 for p=+1
         positive_K_available: NDArray[np.bool_] | None - availability of each
             positive-K state, shape (jmax + 1, tmax + 1)
         positive_K_blocks: dict[int, TriatomBlock] - canonical K=1 blocks indexed by j
-        K0_blocks: dict[int, TriatomBlock] - parity-adapted K=0 blocks indexed by j
+        K0_blocks: dict[tuple[int,int], TriatomBlock] - parity-adapted K=0
+            blocks indexed by (j,p), where p is -1 or +1
         cos_theta: NDArray[np.float64] | None - bending quadrature coordinates in
             cos(theta), shape (n_theta,)
         theta_weights: NDArray[np.float64] | None - bending quadrature weights,
@@ -71,11 +74,10 @@ class TriatomBasis:
     tmax: int
     tmin: int = 0
     exchange_parity: int = 0
-    parity_block_sign: int = 1
     K0_available: NDArray[np.bool_] | None = None
     positive_K_available: NDArray[np.bool_] | None = None
     positive_K_blocks: dict[int, TriatomBlock] = field(default_factory=dict)
-    K0_blocks: dict[int, TriatomBlock] = field(default_factory=dict)
+    K0_blocks: dict[tuple[int, int], TriatomBlock] = field(default_factory=dict)
     radial_1: VibPODVR | None = None
     radial_2: VibPODVR | None = None
     cos_theta: NDArray[np.float64] | None = None
@@ -103,19 +105,36 @@ class TriatomBasis:
             message = f"exchange_parity must be -1, 0, or 1, but got {self.exchange_parity}"
             logger.error(message)
             raise ValueError(message)
-        if self.parity_block_sign not in (-1, 1):
-            message = f"parity_block_sign must be -1 or 1, but got {self.parity_block_sign}"
+        finite = np.isfinite(self.Eint)
+        if self.K0_available is None:
+            K0_available = np.zeros((2, *finite.shape), dtype=np.bool_)
+            for (j, parity), block in self.K0_blocks.items():
+                K0_available[(parity + 1) // 2, j, block.t_indices] = True
+            object.__setattr__(self, "K0_available", K0_available)
+        elif self.K0_available.shape != (2, *finite.shape):
+            message = f"K0_available must have shape {(2, *finite.shape)}, but got {self.K0_available.shape}"
+            logger.error(message)
+            raise ValueError(message)
+        if self.positive_K_available is None:
+            positive_K_available = np.zeros(finite.shape, dtype=np.bool_)
+            for j, block in self.positive_K_blocks.items():
+                positive_K_available[j, block.t_indices] = True
+            object.__setattr__(self, "positive_K_available", positive_K_available)
+        elif self.positive_K_available.shape != finite.shape:
+            message = f"positive_K_available must have shape {finite.shape}, but got {self.positive_K_available.shape}"
             logger.error(message)
             raise ValueError(message)
 
-        finite = np.isfinite(self.Eint)
-        if self.K0_available is None:
-            K0_available = finite.copy()
-            if self.parity_block_sign == -1:
-                K0_available[0] = False
-            object.__setattr__(self, "K0_available", K0_available)
-        if self.positive_K_available is None:
-            object.__setattr__(self, "positive_K_available", finite.copy())
+        for (j, parity), block in self.K0_blocks.items():
+            if parity not in (-1, 1) or block.j != j or block.K != 0:
+                message = f"Invalid K=0 triatomic block key {(j, parity)} for block (j={block.j}, K={block.K})"
+                logger.error(message)
+                raise ValueError(message)
+        for j, block in self.positive_K_blocks.items():
+            if block.j != j or block.K != 1:
+                message = f"Invalid positive-K triatomic block key {j} for block (j={block.j}, K={block.K})"
+                logger.error(message)
+                raise ValueError(message)
 
     def mis_iter(self, E_cut: float) -> Iterator[MolInnerState]:
         """Iterate over contracted ``(j, t)`` states below an energy cutoff."""
@@ -134,11 +153,42 @@ class TriatomBasis:
         return float(self.Eint[mis.j, mis.t])
 
     def allows_K(self, mis: MolInnerState, K: int) -> bool:
-        """Return whether a contracted state exists in the requested helicity block."""
+        """Return whether a contracted state exists in any requested-helicity sector."""
         if mis.t is None:
             return False
-        availability = self.K0_available if K == 0 else self.positive_K_available
-        return bool(availability is not None and availability[mis.j, mis.t])
+        if K == 0:
+            return bool(self.K0_available is not None and np.any(self.K0_available[:, mis.j, mis.t]))
+        return bool(self.positive_K_available is not None and self.positive_K_available[mis.j, mis.t])
+
+    def allows_K0(self, mis: MolInnerState, parity_block_sign: int) -> bool:
+        """Return whether a contracted state exists in one parity-adapted K=0 sector."""
+        if parity_block_sign not in (-1, 1):
+            message = f"parity_block_sign must be -1 or 1, but got {parity_block_sign}"
+            logger.error(message)
+            raise ValueError(message)
+        if mis.t is None:
+            return False
+        return bool(self.K0_available is not None and self.K0_available[(parity_block_sign + 1) // 2, mis.j, mis.t])
+
+    def block(self, j: int, K: int, parity_block_sign: int | None = None) -> TriatomBlock:
+        """Return one canonical positive-K or parity-adapted K=0 contraction block."""
+        if K == 0:
+            if parity_block_sign not in (-1, 1):
+                message = "A K=0 triatomic block requires parity_block_sign=-1 or +1"
+                logger.error(message)
+                raise ValueError(message)
+            try:
+                return self.K0_blocks[(j, parity_block_sign)]
+            except KeyError as error:
+                message = f"Triatomic basis has no block for j={j}, K=0, parity_block_sign={parity_block_sign:+d}"
+                logger.error(message)
+                raise ValueError(message) from error
+        try:
+            return self.positive_K_blocks[j]
+        except KeyError as error:
+            message = f"Triatomic basis has no block for j={j}, K={K}"
+            logger.error(message)
+            raise ValueError(message) from error
 
 
 # ----------------------------------------------------------------------------------------
@@ -147,6 +197,8 @@ def get_triatom_expansion(
     j: int,
     K: int,
     t: int,
+    *,
+    parity_block_sign: int | None = None,
 ) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
     """
     Expand one contracted triatomic state in the unsymmetrized primitive basis.
@@ -159,6 +211,7 @@ def get_triatom_expansion(
         j: int - triatomic rotational angular momentum
         K: int - system helicity
         t: int - zero-based contracted-state index
+        parity_block_sign: int | None - parity sector p for K=0; unused for K>0
 
     Returns:
         qn: NDArray[np.int64] - unsymmetrized primitive quantum numbers, shape
@@ -166,13 +219,7 @@ def get_triatom_expansion(
         coefficients: NDArray[np.float64] - expansion coefficients, shape
             (n_primitive,)
     """
-    blocks = basis.K0_blocks if K == 0 else basis.positive_K_blocks
-    try:
-        block = blocks[j]
-    except KeyError as error:
-        message = f"Triatomic basis has no block for j={j}, K={K}"
-        logger.error(message)
-        raise ValueError(message) from error
+    block = basis.block(j, K, parity_block_sign)
 
     columns = np.flatnonzero(block.t_indices == t)
     if columns.size != 1:
@@ -185,7 +232,8 @@ def get_triatom_expansion(
     vmax_2 = int(np.max(block.qn[:, 3]))
     vmax = max(vmax_1, vmax_2)
     qn = _unsym_qn(j, j1max, vmax, vmax)
-    transform = _symmetry_transform(qn, block.qn, K, basis.parity_block_sign, basis.exchange_parity)
+    parity = 1 if K > 0 else int(parity_block_sign)
+    transform = _symmetry_transform(qn, block.qn, K, parity, basis.exchange_parity)
     coefficients = transform @ block.coefficients[:, int(columns[0])]
     return qn, np.asarray(coefficients, dtype=np.float64)
 
@@ -340,7 +388,6 @@ def build_TriatomBasis(
     j1max: int,
     j2max: int,
     tmax: int,
-    parity_block_sign: int,
     exchange_parity: int = 0,
     energy_zero: float | None = None,
     matching_tolerance: float = 1.0e-8,
@@ -352,10 +399,9 @@ def build_TriatomBasis(
     Formula:
         |j2 t K> = sum_chi T_chi,t^(j2 K) |chi j2 K>
 
-    The K=0 Hamiltonian is diagonalized in the requested parity block. For j2>0
-    and ``Kmax != 0``, K=1 defines the global t labels and all positive K blocks
-    reuse its eigenvectors. With ``Kmax=0``, each K=0 block instead retains and
-    labels its own lowest ``tmax+1`` states, matching a J=0 ABC+D calculation.
+    Both K=0 parity sectors are diagonalized. For j2>0, K=1 defines the global
+    t labels, including when ``Kmax=0`` is requested only to omit positive-K
+    scattering blocks. All positive K blocks reuse the K=1 eigenvectors.
 
     Inputs:
         potential: TriatomPES - vectorized monomer potential mapping coordinates
@@ -370,7 +416,6 @@ def build_TriatomBasis(
         j1max: int - maximum bending angular momentum
         j2max: int - maximum triatomic rotational angular momentum
         tmax: int - maximum retained contracted-state index
-        parity_block_sign: int - epsilon*(-1)^J for the K=0 basis
         exchange_parity: int - A2B exchange parity, or 0 for ABC
         energy_zero: float | None - energy subtracted from every level; lowest level when None
         matching_tolerance: float - maximum K=0/K=1 matching error in atomic units
@@ -378,19 +423,21 @@ def build_TriatomBasis(
             basis, while None or a positive value preserves positive-K blocks
 
     Returns:
-        basis: TriatomBasis - contracted basis with Eint and K-availability arrays
-            of shape (j2max + 1, tmax + 1)
+        basis: TriatomBasis - contracted basis with Eint shape
+            (j2max + 1,tmax + 1), K0_available shape
+            (2,j2max + 1,tmax + 1), and positive_K_available shape
+            (j2max + 1,tmax + 1)
     """
-    if parity_block_sign not in (-1, 1):
-        message = f"parity_block_sign must be -1 or 1, but got {parity_block_sign}"
-        logger.error(message)
-        raise ValueError(message)
     if exchange_parity not in (-1, 0, 1):
         message = f"exchange_parity must be -1, 0, or 1, but got {exchange_parity}"
         logger.error(message)
         raise ValueError(message)
     if Kmax is not None and Kmax < 0:
         message = f"Kmax must be non-negative or None, but got {Kmax}"
+        logger.error(message)
+        raise ValueError(message)
+    if matching_tolerance < 0.0:
+        message = f"matching_tolerance must be non-negative, but got {matching_tolerance}"
         logger.error(message)
         raise ValueError(message)
     if exchange_parity != 0 and (n_podvr[0] != n_podvr[1] or vmax[0] != vmax[1]):
@@ -403,10 +450,10 @@ def build_TriatomBasis(
     data = prepare_triatom_hamiltonian(potential, radial_1, radial_2, masses, equilibrium, n_theta, j1max)
     n_state = tmax + 1
     Eint = np.full((j2max + 1, n_state), np.inf, dtype=np.float64)
-    K0_available = np.zeros(Eint.shape, dtype=np.bool_)
+    K0_available = np.zeros((2, *Eint.shape), dtype=np.bool_)
     positive_K_available = np.zeros(Eint.shape, dtype=np.bool_)
     positive_K_blocks: dict[int, TriatomBlock] = {}
-    K0_blocks: dict[int, TriatomBlock] = {}
+    K0_blocks: dict[tuple[int, int], TriatomBlock] = {}
     ground_energy: float | None = None
 
     for j2 in range(j2max + 1):
@@ -414,41 +461,80 @@ def build_TriatomBasis(
         H_unsym = get_hmat_triatom_unsym(data, j2, unsym_qn)
 
         if j2 == 0:
-            ground_qn = _adapted_qn(j2, 0, j1max, vmax[0], vmax[1], 1, exchange_parity)
-            ground_transform = _symmetry_transform(unsym_qn, ground_qn, 0, 1, exchange_parity)
-            ground_values, _ = _diagonalize(ground_transform.T @ H_unsym @ ground_transform, 1)
-            ground_energy = float(ground_values[0])
-
-        positive_energies: NDArray[np.float64] | None = None
-        if j2 > 0 and Kmax != 0:
-            positive_qn = _adapted_qn(j2, 1, j1max, vmax[0], vmax[1], parity_block_sign, exchange_parity)
-            positive_transform = _symmetry_transform(unsym_qn, positive_qn, 1, parity_block_sign, exchange_parity)
-            positive_energies, positive_coefficients = _diagonalize(positive_transform.T @ H_unsym @ positive_transform, n_state)
-            positive_K_blocks[j2] = TriatomBlock(
-                j=j2,
-                K=1,
-                qn=positive_qn,
-                coefficients=positive_coefficients,
-                t_indices=np.arange(positive_energies.size, dtype=np.int64),
-            )
-            Eint[j2, : positive_energies.size] = positive_energies
-            positive_K_available[j2, : positive_energies.size] = True
-
-        K0_qn = _adapted_qn(j2, 0, j1max, vmax[0], vmax[1], parity_block_sign, exchange_parity)
-        if K0_qn.size:
-            K0_transform = _symmetry_transform(unsym_qn, K0_qn, 0, parity_block_sign, exchange_parity)
-            K0_energies, K0_coefficients = _diagonalize(K0_transform.T @ H_unsym @ K0_transform, n_state)
-
-            if positive_energies is None:
+            K0_qn = _adapted_qn(j2, 0, j1max, vmax[0], vmax[1], 1, exchange_parity)
+            if K0_qn.size:
+                K0_transform = _symmetry_transform(unsym_qn, K0_qn, 0, 1, exchange_parity)
+                K0_energies, K0_coefficients = _diagonalize(K0_transform.T @ H_unsym @ K0_transform, n_state)
                 t_indices = np.arange(K0_energies.size, dtype=np.int64)
-                Eint[j2, : K0_energies.size] = K0_energies
+                Eint[j2, t_indices] = K0_energies
+                K0_available[1, j2, t_indices] = True
+                K0_blocks[(j2, 1)] = TriatomBlock(
+                    j=j2,
+                    K=0,
+                    qn=K0_qn,
+                    coefficients=K0_coefficients,
+                    t_indices=t_indices,
+                )
+                ground_energy = float(K0_energies[0])
+        else:
+            positive_qn = _adapted_qn(j2, 1, j1max, vmax[0], vmax[1], 1, exchange_parity)
+            positive_transform = _symmetry_transform(unsym_qn, positive_qn, 1, 1, exchange_parity)
+            positive_H = positive_transform.T @ H_unsym @ positive_transform
+            if Kmax == 0:
+                n_keep = min(n_state, positive_H.shape[0])
+                positive_energies = np.asarray(eigh(positive_H, subset_by_index=(0, n_keep - 1), eigvals_only=True))
+                positive_coefficients = None
             else:
-                rows, columns = _match_K0_states(K0_energies, positive_energies, matching_tolerance)
-                t_indices = columns
-                K0_coefficients = K0_coefficients[:, rows]
+                positive_energies, positive_coefficients = _diagonalize(positive_H, n_state)
+            t_indices = np.arange(positive_energies.size, dtype=np.int64)
+            Eint[j2, t_indices] = positive_energies
+            if Kmax != 0:
+                if positive_coefficients is None:
+                    raise RuntimeError("Positive-K coefficients were not computed for a retained block")
+                positive_K_blocks[j2] = TriatomBlock(
+                    j=j2,
+                    K=1,
+                    qn=positive_qn,
+                    coefficients=positive_coefficients,
+                    t_indices=t_indices,
+                )
+                positive_K_available[j2, t_indices] = True
 
-            K0_available[j2, t_indices] = True
-            K0_blocks[j2] = TriatomBlock(j=j2, K=0, qn=K0_qn, coefficients=K0_coefficients, t_indices=t_indices)
+            parity_data: list[tuple[int, NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]] = []
+            for parity in (-1, 1):
+                K0_qn = _adapted_qn(j2, 0, j1max, vmax[0], vmax[1], parity, exchange_parity)
+                if not K0_qn.size:
+                    continue
+                K0_transform = _symmetry_transform(unsym_qn, K0_qn, 0, parity, exchange_parity)
+                K0_energies, K0_coefficients = _diagonalize(K0_transform.T @ H_unsym @ K0_transform, n_state)
+                parity_data.append((parity, K0_qn, K0_energies, K0_coefficients))
+
+            if not parity_data:
+                raise RuntimeError(f"No K=0 symmetry-adapted states exist for j={j2}")
+            combined_energies = np.concatenate([values[2] for values in parity_data])
+            matched_rows, matched_columns = _match_K0_states(combined_energies, positive_energies, matching_tolerance)
+            if matched_columns.size != positive_energies.size:
+                message = (
+                    f"Only {matched_columns.size} of {positive_energies.size} K=0 states for j={j2} "
+                    f"matched the canonical K=1 energies within tolerance {matching_tolerance:.3e}"
+                )
+                logger.error(message)
+                raise ValueError(message)
+            offset = 0
+            for parity, K0_qn, K0_energies, K0_coefficients in parity_data:
+                selected = (matched_rows >= offset) & (matched_rows < offset + K0_energies.size)
+                local_rows = matched_rows[selected] - offset
+                parity_t_indices = matched_columns[selected]
+                if local_rows.size:
+                    K0_available[(parity + 1) // 2, j2, parity_t_indices] = True
+                    K0_blocks[(j2, parity)] = TriatomBlock(
+                        j=j2,
+                        K=0,
+                        qn=K0_qn,
+                        coefficients=K0_coefficients[:, local_rows],
+                        t_indices=parity_t_indices,
+                    )
+                offset += K0_energies.size
 
         logger.info(f"Solved triatomic eigenstates for j={j2}")
 
@@ -464,7 +550,6 @@ def build_TriatomBasis(
         jmax=j2max,
         tmax=tmax,
         exchange_parity=exchange_parity,
-        parity_block_sign=parity_block_sign,
         K0_available=K0_available,
         positive_K_available=positive_K_available,
         positive_K_blocks=positive_K_blocks,
@@ -491,7 +576,6 @@ def prepare_Triatom(
     j1max: int,
     j2max: int,
     tmax: int,
-    parity_block_sign: int,
     exchange_parity: int = 0,
     energy_zero: float | None = None,
     matching_tolerance: float = 1.0e-8,
@@ -530,7 +614,6 @@ def prepare_Triatom(
         j1max: int - maximum bending angular momentum
         j2max: int - maximum triatomic rotational angular momentum
         tmax: int - maximum retained contracted-state index
-        parity_block_sign: int - epsilon*(-1)^J for the K=0 basis
         exchange_parity: int - A2B exchange parity, or 0 for ABC
         energy_zero: float | None - energy subtracted from every level; lowest
             level when None
@@ -539,8 +622,7 @@ def prepare_Triatom(
             explicitly K=0-only contracted basis
 
     Returns:
-        basis: TriatomBasis - contracted basis with Eint and K-availability arrays
-            of shape (j2max + 1, tmax + 1)
+        basis: TriatomBasis - contracted basis containing both K=0 parity sectors
     """
     if potential is None:
         message = "Triatomic monomer preparation requires a monomer potential"
@@ -576,7 +658,6 @@ def prepare_Triatom(
         j1max=j1max,
         j2max=j2max,
         tmax=tmax,
-        parity_block_sign=parity_block_sign,
         exchange_parity=exchange_parity,
         energy_zero=energy_zero,
         matching_tolerance=matching_tolerance,

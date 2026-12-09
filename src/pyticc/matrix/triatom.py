@@ -135,6 +135,89 @@ def prepare_triatom_hamiltonian(
 
 
 # ----------------------------------------------------------------------------------------
+def _angular_kinetic_matrix(
+    data: TriatomHamiltonianData,
+    j1max: int,
+    kind: str,
+    omega: int,
+) -> NDArray[np.float64]:
+    r"""Evaluate one D--H angular kinetic matrix on the stored bending grid.
+
+    The normalized associated Legendre functions satisfy
+    ``integral_-1^1 Theta_j^m(x) Theta_l^m(x) dx = delta_jl``. With
+    ``x=cos(theta)``, the matrices are
+
+    Formula:
+        E[j',j;Omega]   = integral Theta_j'^Omega(x)
+                            (1+x)^-1 Theta_j^Omega(x) dx,
+        D+/-[j',j;Omega] = integral Theta_j'^(Omega+/-1)(x)
+                            x(1-x^2)^-1/2 Theta_j^Omega(x) dx,
+        F+/-[j',j;Omega] = integral Theta_j'^(Omega+/-2)(x)
+                            (1+x)^-1 Theta_j^Omega(x) dx,
+        G+/-[j',j;Omega] = integral Theta_j'^(Omega+/-1)(x)
+                            (1-x^2)^-1/2 Theta_j^Omega(x) dx,
+        H+/-[j',j;Omega] = integral Theta_j'^(Omega+/-2)(x)
+                            Theta_j^Omega(x) dx.
+
+    Gauss--Legendre nodes lie strictly inside (-1,1). In particular, E for
+    Omega=0 is evaluated on the complete stored bending DVR because its
+    integrand is singular at x=-1; it must not use the lower exact quadrature
+    order available to the polynomial D, F, G, and H cases.
+
+    Inputs:
+        data: TriatomHamiltonianData - bending nodes, weights, and angular basis
+        j1max: int - largest bending angular momentum included in the matrix
+        kind: str - one of E, Dp, Dm, Fp, Fm, Gp, Gm, Hp, or Hm
+        omega: int - ket projection Omega
+
+    Returns:
+        matrix: NDArray[np.float64] - angular matrix indexed as [j',j], shape
+            (j1max + 1,j1max + 1)
+    """
+    x = data.cos_theta
+    if np.any(x <= -1.0) or np.any(x >= 1.0):
+        raise ValueError("Triatomic angular kinetic matrices require open Gauss-Legendre nodes in (-1,1)")
+    sin_theta = np.sqrt((1.0 - x) * (1.0 + x))
+    if kind == "E":
+        omega_prime = omega
+        factor = np.divide(1.0, 1.0 + x)
+    elif kind == "Dp":
+        omega_prime = omega + 1
+        factor = x / sin_theta
+    elif kind == "Dm":
+        omega_prime = omega - 1
+        factor = x / sin_theta
+    elif kind == "Fp":
+        omega_prime = omega + 2
+        factor = np.divide(1.0, 1.0 + x)
+    elif kind == "Fm":
+        omega_prime = omega - 2
+        factor = np.divide(1.0, 1.0 + x)
+    elif kind == "Gp":
+        omega_prime = omega + 1
+        factor = 1.0 / sin_theta
+    elif kind == "Gm":
+        omega_prime = omega - 1
+        factor = 1.0 / sin_theta
+    elif kind == "Hp":
+        omega_prime = omega + 2
+        factor = np.ones_like(x)
+    elif kind == "Hm":
+        omega_prime = omega - 2
+        factor = np.ones_like(x)
+    else:
+        raise ValueError(f"Unknown triatomic angular kinetic matrix kind {kind!r}")
+
+    if not np.all(np.isfinite(factor)):
+        raise FloatingPointError(f"Non-finite {kind} angular factor on the bending quadrature")
+    if abs(omega_prime) > j1max:
+        return np.zeros((j1max + 1, j1max + 1), dtype=np.float64)
+    bra = data.angular[omega_prime][:, : j1max + 1]
+    ket = data.angular[omega][:, : j1max + 1]
+    return np.asarray(bra.T @ ((data.theta_weights * factor)[:, None] * ket), dtype=np.float64)
+
+
+# ----------------------------------------------------------------------------------------
 def get_hmat_triatom_unsym(
     data: TriatomHamiltonianData,
     j2: int,
@@ -173,43 +256,7 @@ def get_hmat_triatom_unsym(
         key = (kind, omega)
         if key in angular_matrices:
             return angular_matrices[key]
-
-        x = data.cos_theta
-        sin_theta = np.sqrt(1.0 - x**2)
-        if kind == "E":
-            omega_prime = omega
-            factor = 1.0 / (1.0 + x)
-        elif kind == "Dp":
-            omega_prime = omega + 1
-            factor = x / sin_theta
-        elif kind == "Dm":
-            omega_prime = omega - 1
-            factor = x / sin_theta
-        elif kind == "Fp":
-            omega_prime = omega + 2
-            factor = 1.0 / (1.0 + x)
-        elif kind == "Fm":
-            omega_prime = omega - 2
-            factor = 1.0 / (1.0 + x)
-        elif kind == "Gp":
-            omega_prime = omega + 1
-            factor = 1.0 / sin_theta
-        elif kind == "Gm":
-            omega_prime = omega - 1
-            factor = 1.0 / sin_theta
-        elif kind == "Hp":
-            omega_prime = omega + 2
-            factor = np.ones_like(x)
-        else:
-            omega_prime = omega - 2
-            factor = np.ones_like(x)
-
-        if abs(omega_prime) > j1max:
-            result = np.zeros((j1max + 1, j1max + 1))
-        else:
-            bra = data.angular[omega_prime]
-            ket = data.angular[omega]
-            result = bra.T @ ((data.theta_weights * factor)[:, None] * ket)
+        result = _angular_kinetic_matrix(data, j1max, kind, omega)
         angular_matrices[key] = result
         return result
 

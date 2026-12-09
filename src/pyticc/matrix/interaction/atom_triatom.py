@@ -25,6 +25,7 @@ def _triatom_grid_wavefunction(
     theta_weights_2: NDArray[np.float64],
     phi: NDArray[np.float64],
     phi_weights: NDArray[np.float64],
+    parity_block_sign: int | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """
     Evaluate one contracted triatomic channel function on its five-dimensional grid.
@@ -37,13 +38,7 @@ def _triatom_grid_wavefunction(
         logger.error(message)
         raise ValueError(message)
 
-    blocks = triatom.K0_blocks if K == 0 else triatom.positive_K_blocks
-    try:
-        block = blocks[j]
-    except KeyError as error:
-        message = f"Triatomic basis has no block for j={j}, K={K}"
-        logger.error(message)
-        raise ValueError(message) from error
+    block = triatom.block(j, K, parity_block_sign)
     columns = np.flatnonzero(block.t_indices == t)
     if columns.size != 1:
         message = f"Triatomic state (j={j}, t={t}, K={K}) is not present in its contraction block"
@@ -173,6 +168,7 @@ def prepare(
             channel = basis[channel_index]
             triatom_state = channel.mis_X if channel.mis_X.t is not None else channel.mis_Y
             t = cast(int, triatom_state.t)
+            parity_block_sign = basis.system_parity * (-1) ** (channel.mis_X.j + channel.mis_Y.j + channel.j_couple + basis.Jtot)
             real, imag = _triatom_grid_wavefunction(
                 triatom,
                 triatom_state.j,
@@ -184,6 +180,7 @@ def prepare(
                 theta_weights_2,
                 phi,
                 phi_weights,
+                parity_block_sign if K == 0 else None,
             )
             B_real[local_index] = real.reshape(-1)
             B_imag[local_index] = imag.reshape(-1)

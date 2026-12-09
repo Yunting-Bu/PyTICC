@@ -4,7 +4,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.linalg import solve
 
 from pyticc.energy import EnergyInput, get_Etot
-from pyticc.match.bessel import modified_bessel_K_logD, riccati_bessel_jy
+from pyticc.match.bessel import modified_bessel_K_logD, riccati_bessel_jy_scaled
 
 
 # ----------------------------------------------------------------------------------------
@@ -22,9 +22,11 @@ def _reference_functions(
     NDArray[np.float64],
     NDArray[np.float64],
     NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
 ]:
     r"""
-    Evaluate open-channel reference functions and closed-channel decay log derivatives.
+    Evaluate scaled open references and closed-channel decay log derivatives.
 
     Closed-channel growing reference functions are not evaluated because the physical
     scattering boundary condition contains only the decaying solution.
@@ -32,7 +34,13 @@ def _reference_functions(
     Formula:
         J_o = k_o^{-1/2} \hat j_L(k_o R),
         N_o = k_o^{-1/2} \hat n_L(k_o R),
+        (J_o,J'_o)=(c_J,d_J)exp(s_J),
+        (N_o,N'_o)=(c_N,d_N)exp(s_N),
         Gamma_c = d/dR ln[sqrt(kappa_c R) K_{L+1/2}(kappa_c R)].
+
+        Each value/derivative pair is normalized with hypot after conversion
+        to energy-normalized references. Derivatives are with respect to R;
+        s_J and s_N are independent natural-log scales in atomic units.
 
     Inputs:
         E_int: NDArray[np.float64] - channel thresholds, shape (n_channel,)
@@ -41,10 +49,12 @@ def _reference_functions(
     Returns:
         open_indices: NDArray[np.int64] - global open-channel indices, shape (n_open,)
         closed_indices: NDArray[np.int64] - global closed-channel indices, shape (n_closed,)
-        J_open: NDArray[np.float64] - regular open reference values, shape (n_open,)
-        N_open: NDArray[np.float64] - irregular open reference values, shape (n_open,)
-        J_prime_open: NDArray[np.float64] - regular open reference derivatives, shape (n_open,)
-        N_prime_open: NDArray[np.float64] - irregular open reference derivatives, shape (n_open,)
+        J_open: NDArray[np.float64] - scaled regular values, shape (n_open,)
+        N_open: NDArray[np.float64] - scaled irregular values, shape (n_open,)
+        J_prime_open: NDArray[np.float64] - scaled regular derivatives, shape (n_open,)
+        N_prime_open: NDArray[np.float64] - scaled irregular derivatives, shape (n_open,)
+        J_scale: NDArray[np.float64] - regular log scales, shape (n_open,)
+        N_scale: NDArray[np.float64] - irregular log scales, shape (n_open,)
         Gamma_closed: NDArray[np.float64] - decaying closed-reference log derivatives,
             shape (n_closed,)
     """
@@ -60,16 +70,26 @@ def _reference_functions(
     N_open = np.empty(open_indices.size, dtype=np.float64)
     J_prime_open = np.empty(open_indices.size, dtype=np.float64)
     N_prime_open = np.empty(open_indices.size, dtype=np.float64)
+    J_scale = np.empty(open_indices.size, dtype=np.float64)
+    N_scale = np.empty(open_indices.size, dtype=np.float64)
     Gamma_closed = np.empty(closed_indices.size, dtype=np.float64)
 
     for open_position, index in enumerate(open_indices):
         wave_number = float(np.sqrt(2.0 * reduced_mass * abs(energy_difference[index])))
         argument = wave_number * Rmatch
-        j_value, n_value, j_derivative, n_derivative = riccati_bessel_jy(float(L[index]), argument)
+        j_value, n_value, j_derivative, n_derivative, j_scale, n_scale = riccati_bessel_jy_scaled(float(L[index]), argument)
         J_open[open_position] = j_value / np.sqrt(wave_number)
         N_open[open_position] = n_value / np.sqrt(wave_number)
         J_prime_open[open_position] = np.sqrt(wave_number) * j_derivative
         N_prime_open[open_position] = np.sqrt(wave_number) * n_derivative
+        j_norm = np.hypot(J_open[open_position], J_prime_open[open_position])
+        n_norm = np.hypot(N_open[open_position], N_prime_open[open_position])
+        J_open[open_position] /= j_norm
+        J_prime_open[open_position] /= j_norm
+        N_open[open_position] /= n_norm
+        N_prime_open[open_position] /= n_norm
+        J_scale[open_position] = j_scale + np.log(j_norm)
+        N_scale[open_position] = n_scale + np.log(n_norm)
 
     for closed_position, index in enumerate(closed_indices):
         wave_number = float(np.sqrt(2.0 * reduced_mass * abs(energy_difference[index])))
@@ -77,14 +97,14 @@ def _reference_functions(
         K_logD = modified_bessel_K_logD(float(L[index] + 0.5), argument)
         Gamma_closed[closed_position] = 0.5 / Rmatch + wave_number * K_logD
 
-    return open_indices, closed_indices, J_open, N_open, J_prime_open, N_prime_open, Gamma_closed
+    return open_indices, closed_indices, J_open, N_open, J_prime_open, N_prime_open, J_scale, N_scale, Gamma_closed
 
 
 # ----------------------------------------------------------------------------------------
 
 
 # ----------------------------------------------------------------------------------------
-def _open_reaction_matrix(
+def _match_open_channels(
     Y: NDArray[np.float64] | NDArray[np.complex128],
     open_indices: NDArray[np.int64],
     closed_indices: NDArray[np.int64],
@@ -92,15 +112,24 @@ def _open_reaction_matrix(
     N_open: NDArray[np.float64],
     J_prime_open: NDArray[np.float64],
     N_prime_open: NDArray[np.float64],
+    J_scale: NDArray[np.float64],
+    N_scale: NDArray[np.float64],
     Gamma_closed: NDArray[np.float64],
 ) -> NDArray[np.complex128]:
     r"""
-    Eliminate closed channels and construct the physical open-open reaction matrix.
+    Eliminate closed channels and match scaled references directly to S-I.
 
     Formula:
         Y_eff = Y_oo - Y_oc (Y_cc - Gamma_c)^(-1) Y_co,
 
-        K_oo = -(Y_eff N_o - N'_o)^(-1) (Y_eff J_o - J'_o).
+        A=Y_eff N_tilde-N'_tilde, B=Y_eff J_tilde-J'_tilde,
+        r_i=exp(s_Ji-s_Ni),
+        T=[A-i B diag(r)]^(-1) B,
+        S_ij=delta_ij+2i T_ij exp(s_Jj-s_Ni).
+
+        This is S=(I+iK)^(-1)(I-iK), K=-(YN-N')^(-1)(YJ-J'),
+        without restoring full reference amplitudes or constructing a K pole.
+        Rows index outgoing and columns incoming energy-normalized channels.
 
     Here ``Gamma_c = N'_c N_c^(-1)`` is the logarithmic derivative of the
     exponentially decaying closed-channel solution. Thus all propagated closed-channel
@@ -111,15 +140,17 @@ def _open_reaction_matrix(
         Y: NDArray - asymptotic SF log-derivative matrix, shape (n_channel,n_channel)
         open_indices: NDArray[np.int64] - global open-channel indices, shape (n_open,)
         closed_indices: NDArray[np.int64] - global closed-channel indices, shape (n_closed,)
-        J_open: NDArray[np.float64] - regular open reference values, shape (n_open,)
-        N_open: NDArray[np.float64] - irregular open reference values, shape (n_open,)
-        J_prime_open: NDArray[np.float64] - regular open reference derivatives, shape (n_open,)
-        N_prime_open: NDArray[np.float64] - irregular open reference derivatives, shape (n_open,)
+        J_open: NDArray[np.float64] - scaled regular values, shape (n_open,)
+        N_open: NDArray[np.float64] - scaled irregular values, shape (n_open,)
+        J_prime_open: NDArray[np.float64] - scaled regular derivatives, shape (n_open,)
+        N_prime_open: NDArray[np.float64] - scaled irregular derivatives, shape (n_open,)
+        J_scale: NDArray[np.float64] - regular log scales, shape (n_open,)
+        N_scale: NDArray[np.float64] - irregular log scales, shape (n_open,)
         Gamma_closed: NDArray[np.float64] - decaying closed-reference log derivatives,
             shape (n_closed,)
 
     Returns:
-        reaction_open: NDArray - physical reaction matrix, shape (n_open,n_open)
+        Smat: NDArray[np.complex128] - physical S matrix, shape (n_open,n_open)
     """
     Y_open = Y[np.ix_(open_indices, open_indices)]
     if closed_indices.size:
@@ -143,8 +174,17 @@ def _open_reaction_matrix(
     right = Y_open * J_open[np.newaxis, :]
     left[diagonal] -= N_prime_open
     right[diagonal] -= J_prime_open
-    reaction = -solve(left, right, overwrite_a=True, overwrite_b=True, check_finite=False, assume_a="gen")
-    return np.asarray(reaction, dtype=np.complex128)
+    with np.errstate(under="ignore"):
+        relative_scale = np.exp(J_scale - N_scale)
+    operator = left - 1.0j * right * relative_scale[None, :]
+    correction = solve(operator, right, overwrite_a=True, overwrite_b=True, check_finite=False, assume_a="gen")
+    magnitude = np.abs(correction)
+    phase = np.divide(correction, magnitude, out=np.zeros_like(correction), where=magnitude != 0.0)
+    with np.errstate(divide="ignore", under="ignore"):
+        log_magnitude = np.log(magnitude) + J_scale[None, :] - N_scale[:, None]
+        Smat = 2.0j * phase * np.exp(log_magnitude)
+    Smat[diagonal] += 1.0
+    return np.asarray(Smat, dtype=np.complex128)
 
 
 # ----------------------------------------------------------------------------------------
@@ -166,8 +206,10 @@ def get_Smat(
 
     Open channels use energy-normalized Riccati-Bessel reference functions. Closed
     channels are eliminated through their decaying-reference logarithmic derivatives,
-    leaving the physical open-open reaction matrix without evaluating growing closed
-    solutions. The returned matrices follow the order of
+    leaving physical open channels without evaluating growing closed solutions.
+    Independent logarithmic reference scales are retained through the linear solve,
+    and S-I is formed directly to avoid large reference values and K-matrix poles.
+    The returned matrices follow the order of
     ``flatnonzero(E_int < Etot[i])``.
 
     Formula:
@@ -225,7 +267,7 @@ def get_Smat(
     scattering_matrices: list[NDArray[np.complex128]] = []
     for energy_index, energy in enumerate(energies):
         references = _reference_functions(float(energy), Rmatch, reduced_mass, E_int_array, L_array)
-        open_indices, closed_indices, J_open, N_open, J_prime_open, N_prime_open, Gamma_closed = references
+        open_indices, closed_indices, J_open, N_open, J_prime_open, N_prime_open, J_scale, N_scale, Gamma_closed = references
         if open_indices.size == 0:
             scattering_matrices.append(np.empty((0, 0), dtype=np.complex128))
             continue
@@ -233,7 +275,7 @@ def get_Smat(
         Y = Ymat_array[energy_index]
         if transform_array is not None:
             Y = transform_array.T @ Y @ transform_array
-        reaction_open = _open_reaction_matrix(
+        Smat = _match_open_channels(
             Y,
             open_indices,
             closed_indices,
@@ -241,15 +283,11 @@ def get_Smat(
             N_open,
             J_prime_open,
             N_prime_open,
+            J_scale,
+            N_scale,
             Gamma_closed,
         )
-        diagonal = np.diag_indices(open_indices.size)
-        left = 1.0j * reaction_open
-        right = -1.0j * reaction_open
-        left[diagonal] += 1.0
-        right[diagonal] += 1.0
-        Smat = solve(left, right, overwrite_a=True, overwrite_b=True, check_finite=False, assume_a="gen")
-        scattering_matrices.append(np.asarray(Smat, dtype=np.complex128))
+        scattering_matrices.append(Smat)
 
     return tuple(scattering_matrices)
 

@@ -1,6 +1,7 @@
 import numpy as np
+from scipy import special
 
-from pyticc.match import get_Smat, modified_bessel_IK_logD, modified_bessel_K_logD, riccati_bessel_jy
+from pyticc.match import get_Smat, modified_bessel_IK_logD, modified_bessel_K_logD, riccati_bessel_jy, riccati_bessel_jy_scaled
 from pyticc.propagation import propagate_logD
 
 
@@ -51,6 +52,15 @@ def test_get_Smat_free_single_channel_returns_identity() -> None:
     (Smat,) = get_Smat(Ymat[None, :, :], Rmatch, [energy], reduced_mass, E_int, L)
 
     np.testing.assert_allclose(Smat, np.eye(1), rtol=1.0e-13, atol=1.0e-13)
+
+    for ell, match_distance in [(150.0, 1.0), (200.3, 1.0), (1000.0, 100.0), (2000.0, 0.01)]:
+        cj, _, dj, _, _, _ = riccati_bessel_jy_scaled(ell, match_distance)
+        (Smat,) = get_Smat(np.array([[[dj / cj]]]), match_distance, [0.5], 1.0, [0.0], [ell])
+        np.testing.assert_allclose(Smat, np.eye(1), atol=1e-14)
+
+    # Pure irregular l=0 reference has Y=-tan(kR), infinite K, and S=-1.
+    (Smat,) = get_Smat(np.array([[[-np.tan(1.0)]]]), 1.0, [0.5], 1.0, [0.0], [0.0])
+    np.testing.assert_allclose(Smat, [[-1.0]], atol=2e-14)
 
 
 def test_free_single_channel_propagation_and_matching_returns_identity() -> None:
@@ -155,12 +165,43 @@ def test_closed_channel_elimination_matches_full_reaction_matrix() -> None:
     np.testing.assert_allclose(Smat, expected, rtol=2.0e-13, atol=2.0e-13)
 
 
-def test_decaying_closed_reference_log_derivative_remains_finite_at_large_argument() -> None:
+def test_reference_functions_remain_accurate_at_large_argument_and_order() -> None:
     combined_K_logD = modified_bessel_IK_logD(48.5, 2500.0)[1]
     decay_K_logD = modified_bessel_K_logD(48.5, 2500.0)
 
     assert np.isfinite(decay_K_logD)
     np.testing.assert_allclose(decay_K_logD, combined_K_logD, rtol=1.0e-14, atol=1.0e-14)
+
+    for ell in [0.0, 1.3, 20.0, 100.0]:
+        for x in [0.1, 10.0, 100.0, 150.0]:
+            cj, cy, dj, dy, sj, sy = riccati_bessel_jy_scaled(ell, x)
+            nu = ell + 0.5
+            scale = np.sqrt(np.pi * x / 2.0)
+            expected = scale * np.array(
+                [
+                    special.jv(nu, x),
+                    special.yv(nu, x),
+                    special.jvp(nu, x) + special.jv(nu, x) / (2 * x),
+                    special.yvp(nu, x) + special.yv(nu, x) / (2 * x),
+                ]
+            )
+            actual = np.array([cj * np.exp(sj), cy * np.exp(sy), dj * np.exp(sj), dy * np.exp(sy)])
+            np.testing.assert_allclose(actual, expected, rtol=3e-12, atol=0.0)
+            np.testing.assert_allclose(cj * cj + dj * dj, 1.0, atol=3e-16)
+            np.testing.assert_allclose(cy * cy + dy * dy, 1.0, atol=3e-16)
+
+    # Reference logarithms and ratios were evaluated independently with 80-digit arithmetic.
+    references = [
+        (200.3, 1.0, -1006.4336346651025, 1000.4381904977832, 201.29752228417047, -200.2974974817465, 200.80247768555835, -200.8025024867519),
+        (1000.0, 100.0, -2001.5744114754408, 1998.5831994532331, 9.9599499502643275, -9.9498490420097343, 10.054801411940048, -10.054900323977454),
+        (2000.0, 0.01, -23811.68567474452, 23798.786204949688, 200099.99999750187, -199999.99999749937, 200050.00000249812, -200050.00000250062),
+    ]
+    for ell, x, log_j, log_y, j_logD, y_logD, I_logD, K_logD in references:
+        cj, cy, dj, dy, sj, sy = riccati_bessel_jy_scaled(ell, x)
+        np.testing.assert_allclose([sj + np.log(abs(cj)), sy + np.log(abs(cy))], [log_j, log_y], rtol=0.0, atol=2e-10)
+        np.testing.assert_allclose([dj / cj, dy / cy], [j_logD, y_logD], rtol=3e-14)
+        np.testing.assert_allclose(np.log(cj * dy - dj * cy) + sj + sy, 0.0, atol=1e-11)
+        np.testing.assert_allclose(modified_bessel_IK_logD(ell + 0.5, x), [I_logD, K_logD], rtol=3e-14)
 
 
 def test_get_Smat_complex_capture_boundary_is_nonunitary() -> None:
@@ -177,3 +218,24 @@ def test_get_Smat_complex_capture_boundary_is_nonunitary() -> None:
 
     np.testing.assert_allclose(Smat[0, 0], 2.0 / 3.0, rtol=1.0e-12, atol=1.0e-12)
     assert abs(Smat[0, 0]) < 1.0
+
+    for capture in [False, True]:
+        for high_channel_closed in [False, True]:
+            absorption = 1.0j if capture else 0.0
+            Ymat = np.array([[0.4 - 0.2 * absorption, 0.7], [0.7, 201.0 - 0.3 * absorption]])
+            ell = 1000.0 if high_channel_closed else 200.0
+            gamma = -1000.0005002499997 if high_channel_closed else -199.99749371851355
+            effective_Y = Ymat[0, 0] - Ymat[0, 1] ** 2 / (Ymat[1, 1] - gamma)
+            K = -(effective_Y * np.sin(1.0) - np.cos(1.0)) / (-effective_Y * np.cos(1.0) - np.sin(1.0))
+            expected = (1.0 - 1.0j * K) / (1.0 + 1.0j * K)
+            thresholds = [0.0, 1.0 if high_channel_closed else 0.0]
+
+            (Smat,) = get_Smat(Ymat[None, :, :], 1.0, [0.5], 1.0, thresholds, [0.0, ell])
+
+            assert Smat.shape == ((1, 1) if high_channel_closed else (2, 2))
+            np.testing.assert_allclose(Smat[0, 0], expected, atol=3e-14)
+            np.testing.assert_allclose(Smat, Smat.T, atol=3e-14)
+            if capture:
+                assert 0.49 < 1.0 - np.sum(abs(Smat[:, 0]) ** 2) < 0.51
+            else:
+                np.testing.assert_allclose(Smat.conj().T @ Smat, np.eye(Smat.shape[0]), atol=3e-14)

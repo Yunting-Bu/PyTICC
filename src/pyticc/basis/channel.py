@@ -441,6 +441,37 @@ def _allow_closed_shell_K0(
 
 
 # ----------------------------------------------------------------------------------------
+def _triatom_K0_parity(
+    mis_X: MolInnerState,
+    mis_Y: MolInnerState,
+    j_couple: int,
+    Jtot: int,
+    system_parity: int,
+) -> int:
+    r"""Return the parity sign selecting a triatomic K=0 contraction block.
+
+    Formula:
+        p = epsilon (-1)^(j_X + j_Y + j_XY + J),
+
+    where epsilon is the conserved total spatial parity, j_X and j_Y are the
+    monomer angular momenta, j_XY is their coupled angular momentum, and J is
+    the total scattering angular momentum. All angular momenta are integral and
+    dimensionless.
+
+    Inputs:
+        mis_X: MolInnerState - first monomer internal state
+        mis_Y: MolInnerState - second monomer internal state
+        j_couple: int - coupled monomer angular momentum j_XY
+        Jtot: int - conserved total angular momentum J
+        system_parity: int - conserved total parity epsilon, -1 or +1
+
+    Returns:
+        parity: int - K=0 triatomic contraction sign p, -1 or +1
+    """
+    return system_parity * (-1) ** (mis_X.j + mis_Y.j + j_couple + Jtot)
+
+
+# ----------------------------------------------------------------------------------------
 
 
 # ----------------------------------------------------------------------------------------
@@ -521,17 +552,7 @@ def build_ChannelBasis(system: ScattSystem, channel: ChannelSpec | None = None) 
     if channel_spec is None:
         channel_spec = ChannelSpec()
     monomer_types = (monomer_X.type, monomer_Y.type)
-    atom_triatom = monomer_types in (
-        (MonomerType.ATOM, MonomerType.TRIATOM),
-        (MonomerType.TRIATOM, MonomerType.ATOM),
-    )
-    parity_block_sign = system.system_parity * (-1) ** system.Jtot
-    if atom_triatom:
-        triatom = monomer_X if monomer_X.type is MonomerType.TRIATOM else monomer_Y
-        if getattr(triatom, "parity_block_sign", parity_block_sign) != parity_block_sign:
-            message = "Triatomic basis parity_block_sign does not match system_parity*(-1)^Jtot"
-            logger.error(message)
-            raise ValueError(message)
+    has_triatom = MonomerType.TRIATOM in monomer_types
     channels: list[Channel] = []
 
     states_X = _selected_diatom_states(
@@ -555,7 +576,16 @@ def build_ChannelBasis(system: ScattSystem, channel: ChannelSpec | None = None) 
                 for K in range(Kmax + 1):
                     if not monomer_X.allows_K(mis_X, K) or not monomer_Y.allows_K(mis_Y, K):
                         continue
-                    if K == 0 and not atom_triatom:
+                    if K == 0 and has_triatom:
+                        triatom = monomer_X if monomer_X.type is MonomerType.TRIATOM else monomer_Y
+                        triatom_state = mis_X if monomer_X.type is MonomerType.TRIATOM else mis_Y
+                        allows_K0 = getattr(triatom, "allows_K0", None)
+                        if not callable(allows_K0):
+                            raise TypeError("MonomerType.TRIATOM requires a monomer with allows_K0")
+                        parity = _triatom_K0_parity(mis_X, mis_Y, j_couple, system.Jtot, system.system_parity)
+                        if not allows_K0(triatom_state, parity):
+                            continue
+                    elif K == 0:
                         if not _allow_closed_shell_K0(mis_X, mis_Y, j_couple, system.Jtot, system.system_parity):
                             continue
 

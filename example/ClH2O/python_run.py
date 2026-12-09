@@ -67,7 +67,6 @@ def main() -> None:
         j1max=2,
         j2max=1,
         tmax=2,
-        parity_block_sign=1,
         exchange_parity=1,
     )
     reduced_mass = ticc.reduced_mass(mass_cl, 2.0 * mass_h + mass_o)

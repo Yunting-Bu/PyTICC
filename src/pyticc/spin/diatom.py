@@ -448,21 +448,33 @@ def build_diatom_fs_basis(
     two_S: int,
     constants: Sequence[FSConstants] | FSConstants | FSConstantsTable | str | Path,
     *,
+    vmin: int = 0,
     reflection_parity: int = 1,
     energy_zero: float | None = None,
 ) -> DiatomFSBasis:
     """Diagonalize every retained vibrational, rotational, and parity block."""
+    if not isinstance(vmin, int) or isinstance(vmin, bool) or vmin < 0 or vmin >= vib.energies.size:
+        raise ValueError(f"vmin must satisfy 0 <= vmin < {vib.energies.size}, got {vmin}")
+    retained_v = range(vmin, vib.energies.size)
     table = load_fs_constants_csv(constants) if isinstance(constants, str | Path) else constants
     if isinstance(table, FSConstantsTable):
-        per_v = tuple(table.for_v(v) for v in range(vib.energies.size))
+        per_v = {v: table.for_v(v) for v in retained_v}
     elif isinstance(table, FSConstants):
-        per_v = (table,) * vib.energies.size
+        per_v = {v: table for v in retained_v}
     else:
-        per_v = tuple(table)
-    if len(per_v) != vib.energies.size:
-        raise ValueError(f"Expected {vib.energies.size} fine-structure constant sets, but got {len(per_v)}")
+        seq = tuple(table)
+        if len(seq) == vib.energies.size:
+            per_v = {v: seq[v] for v in retained_v}
+        elif len(seq) == len(retained_v):
+            per_v = {v: seq[i] for i, v in enumerate(retained_v)}
+        else:
+            raise ValueError(
+                f"Expected {len(retained_v)} (or {vib.energies.size}) fine-structure constant sets, "
+                f"but got {len(seq)}"
+            )
     blocks: list[FSLevelBlock] = []
-    for v, vibrational_energy in enumerate(vib.energies):
+    for v in retained_v:
+        vibrational_energy = vib.energies[v]
         for two_j in sorted(set(two_j_values)):
             states = build_primitive_states((v,), (two_j,), two_lambda_abs, two_S)
             if not states:
@@ -490,6 +502,7 @@ def prepare_diatom_fs(
     n_dvr: int,
     n_podvr: int,
     vmax: int,
+    vmin: int = 0,
     mass: float,
     two_jmax: int | None = None,
     two_j_values: Sequence[int] | None = None,
@@ -500,6 +513,8 @@ def prepare_diatom_fs(
     energy_zero: float | None = None,
 ) -> DiatomFSBasis:
     """Prepare vibration through DVR/PODVR and diagonalize diatomic fine structure."""
+    if not isinstance(vmin, int) or isinstance(vmin, bool) or vmin < 0 or vmin > vmax:
+        raise ValueError(f"vmin must satisfy 0 <= vmin <= vmax ({vmax}), got {vmin}")
     if (two_jmax is None) == (two_j_values is None):
         raise ValueError("Specify exactly one of two_jmax or two_j_values")
     if two_jmax is not None:
@@ -519,6 +534,7 @@ def prepare_diatom_fs(
         two_lambda_abs,
         two_S,
         constants,
+        vmin=vmin,
         reflection_parity=reflection_parity,
         energy_zero=energy_zero,
     )

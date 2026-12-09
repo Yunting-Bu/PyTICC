@@ -193,6 +193,28 @@ PESWrapper(
 | 原子–双原子 | `(r, theta)` |
 | 原子–三原子 | `(r_1, r_2, theta_1, theta_2, phi)` |
 | 双原子–双原子 | `(r_X, r_Y, theta_X, theta_Y, phi)` |
+| 三原子–双原子 | `(r_1, r_2, theta, beta_X, gamma_X, r_3, alpha_Y, beta_Y)` |
+
+若五原子 PES 接收批量笛卡尔坐标，使用适配器构造标准 `PESWrapper`：
+
+```python
+pes = ticc.as_triatom_diatom_cartesian_pes(
+    cartesian_pes,
+    masses,
+    atom_order=(3, 4, 1, 0, 2),
+    energy_scale=ticc.CM2AU,
+)
+```
+
+这里的示例排列把 PyTICC 的 `(H,O,H,H,H)` 转为 Yu H₂O–H₂ PES 的
+`(H,H,O,H,H)`；`energy_scale` 把该 PES 的 cm⁻¹ 输出转换为 Hartree。
+Cartesian 回调接收 `(5,3,n_grid)` 并返回 `(n_grid,)`。适配器逐个 $R$
+生成坐标，峰值坐标工作区保持为 `15*n_grid` 个浮点数，不同时保存全部径向面。
+
+底层 `bast_to_cartesian` 采用与 2+3 BAST 推导一致的主动 ZYZ 旋转，固定冗余角
+`alpha_X=0`、`gamma_Y=0`。ABC 质心位于原点，DE 质心位于 `(0, 0, R)`；
+输入距离使用 bohr、角度使用 radian，`masses` 的顺序为 `(m_A,m_B,m_C,m_D,m_E)`，
+返回数组形状为 `(5,3,n_grid)`，索引顺序是 `[atom,axis,grid]`。
 
 ### 3.2 `DiabaticPESWrapper`
 
@@ -329,12 +351,25 @@ load_fortran_diabatic_pes(
 )
 load_fortran_lambda_pes(sources, wrapper=None, *, workdir=None, lapack=False)
 load_fortran_total_pes(sources, wrapper=None, *, workdir=None, lapack=False)
+load_fortran_triatom_diatom_cartesian_pes(
+    sources,
+    wrapper=None,
+    *,
+    masses,
+    atom_order=(0, 1, 2, 3, 4),
+    energy_scale=1.0,
+    workdir=None,
+    lapack=False,
+    legacy=False,
+)
 ```
 
 - `sources` 可为一个或多个 Fortran 源文件，也可为描述源文件和 wrapper 的短 TOML 文件。
 - `workdir` 是 PES 运行时数据文件所在目录。
 - `processes` 不属于加载器；它在 `prepare_potential(..., processes=N)` 中控制这一次 PES 格点计算。
 - `lapack=True` 表示 PES 编译时需要链接 LAPACK。
+- `legacy=True` 仅用于需要宽松实参检查的旧 Fortran 源；gfortran 下会加入
+  `-std=legacy -fallow-argument-mismatch`，新写 wrapper 不应依赖该选项。
 - 加载结果持有编译模块资源时，应在使用结束后调用 `close()`；重复调用是安全的。
 
 Fortran wrapper 的必需子程序为：
@@ -345,6 +380,7 @@ Fortran wrapper 的必需子程序为：
 | 非绝热 PES | `pyticc_diabatic_interaction_grid`、`pyticc_diabatic_monomer_grid` | 无 |
 | Λ 分辨 PES | `pyticc_lambda_grid` | `pyticc_monomer_y_grid` |
 | 三原子总 PES | `pyticc_total_grid` | 无 |
+| 三原子–双原子 Cartesian PES | `pyticc_cartesian_interaction_grid` | 无 |
 
 标量相互作用 wrapper 的核心 ABI 为：
 
@@ -397,9 +433,24 @@ subroutine pyticc_total_grid(bonds, V, n_grid)
 end subroutine pyticc_total_grid
 ```
 
-`n_grid`、`n_coordinate` 在生成的 f2py 签名中由数组形状推导并隐藏；Fortran 源中仍应保留这些形参。所有数组均应按上述维度声明，wrapper 负责把 PyTICC 的 bohr/radian/Hartree 契约转换为原生 PES 的原子顺序、坐标与能量单位。
+五原子 Cartesian wrapper 的核心 ABI 为：
 
-具体实现可参考 `example/ArHF/pes/pyticc_wrapper.f90`、`example/HO2_diabatic/pes/pyticc_wrapper.f90`、`example/HeOH_2Pi/pes/pyticc_lambda_wrapper.f90` 和 `example/H3_Delves/pyticc_total_wrapper.f90`。
+```fortran
+subroutine pyticc_cartesian_interaction_grid(cartesian, V, n_atom, n_grid)
+    real*8, intent(in) :: cartesian(n_atom, 3, n_grid)
+    real*8, intent(out) :: V(n_grid)
+end subroutine pyticc_cartesian_interaction_grid
+```
+
+加载器在调用 wrapper 前完成 BAST→DF 笛卡尔转换与 `atom_order` 重排，在返回后乘
+`energy_scale`。wrapper 因而只负责原生 Cartesian PES 求值；不应重复旋转、平移或换序。
+
+`n_grid`、`n_coordinate` 和 `n_atom` 在生成的 f2py 签名中由数组形状推导并隐藏；Fortran 源中仍应保留这些形参。所有数组均应按上述维度声明，wrapper 负责把 PyTICC 的 bohr/radian/Hartree 契约转换为原生 PES 的坐标与能量单位。
+
+具体实现可参考 `example/ArHF/pes/pyticc_wrapper.f90`、`example/HO2_diabatic/pes/pyticc_wrapper.f90`、
+`example/HeOH_2Pi/pes/pyticc_lambda_wrapper.f90`、`example/H3_Delves/pyticc_total_wrapper.f90` 和
+`example/H2OH2_Yu/pes/pyticc_wrapper.f90`。最后一个示例使用外部 Yu H₂O–H₂ PES 源及数据；
+运行方法和所需文件见 `example/H2OH2_Yu/SOURCE.md`。
 
 ### 3.7 Fortran PES 短 TOML
 
@@ -563,7 +614,6 @@ prepare_Triatom(
     j1max: int,
     j2max: int,
     tmax: int,
-    parity_block_sign: int,
     exchange_parity: int = 0,
     energy_zero: float | None = None,
     matching_tolerance: float = 1e-8,
@@ -575,10 +625,12 @@ prepare_Triatom(
 - `r` 和 `n_dvr` 分别给出两个径向 sine-DVR 的区间和格点数。用户只传入一个物理三原子 PES；`prepare_Triatom` 在 `equilibrium` 固定另两个坐标，内部自动生成两条一维参考势，不需要定义 `reference_1`/`reference_2` 回调。
 - `masses` 的顺序是原子 `(A, B, C)`；`equilibrium` 的顺序是 `(r1, r2, theta1)`。
 - `j1max` 是弯曲角动量截断，`j2max` 是三原子总转动角动量截断，`tmax` 是保留的收缩态最大编号。
-- `parity_block_sign` 为 K=0 基中的 $\epsilon(-1)^J$，只能取 `-1` 或 `1`。
+- 单体构造同时保留 $p=\pm1$ 两个 K=0 宇称适配块。通道构造根据
+  $p=\epsilon(-1)^{j_X+j_Y+j_{XY}+J}$ 自动选择，不再要求单体基预先绑定某个总角动量或总宇称。
 - `exchange_parity` 对 ABC 体系取 `0`；A2B 对称体系取 `-1` 或 `1`，且两个径向基大小必须一致。
-- `Kmax=0` 只构造 K=0 收缩块，适合 `J=0`；省略时保留正 K 收缩块。
-- 返回的 `Eint[j2, t]`、`K0_available[j2, t]` 和 `positive_K_available[j2, t]` 形状均为 `(j2max+1, tmax+1)`。
+- `Kmax=0` 只在返回对象中保留 K=0 收缩块，适合 `J=0`；内部仍求解规范 K=1 块以统一两个 K=0 宇称分支的 `t` 标签。省略时保留正 K 收缩块。
+- 返回的 `Eint[j2,t]` 和 `positive_K_available[j2,t]` 形状为 `(j2max+1,tmax+1)`；
+  `K0_available[p_index,j2,t]` 形状为 `(2,j2max+1,tmax+1)`，其中 `p_index=0/1` 分别对应 $p=-1/+1$。
 
 `build_TriatomBasis` 是保留的低层接口，供已经自行构造两个 `SineDVR` 对象的代码使用。
 
@@ -944,6 +996,7 @@ build_ScattSystem(
 | `A+BC_diabatic` | `AtomSpec` | `DiabaticDiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
 | `AB+CD` | `DiatomBasis` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
 | `A+BCD` | `AtomSpec` | `TriatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
+| `ABC+DE` | `TriatomBasis` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass`；支持九维势投影 |
 | `A+BC_electric` | `AtomSpec` | `DiatomElectricBasis` | `M`、`lmax` | `potential`、`reduced_mass` |
 | `A+BC_fine_structure` | `AtomSpec` | `FSMonomerBasis` | `two_J`、`system_parity` | `LambdaPES`、`reduced_mass` |
 | `A+BC_both_fs` | `FSAtomBasis` | `FSMonomerBasis` | `two_J`、`system_parity` | `SpinResolvedAtomDiatomPES`、`reduced_mass` |
@@ -952,6 +1005,47 @@ build_ScattSystem(
 | `A+BC_Delves` | `DelvesMonomer` | 省略 | `Jtot`、`system_parity`、`jmax` | `total_potential` |
 
 近似方法为 `Approx.EXACT`、`Approx.CS` 或 `Approx.NNCC`。`K_delta` 仅控制 NNCC 中相邻 `K` 的耦合窗口。场自由精细结构体系 `A+BC_fine_structure` 和 `AB+CD_fine_structure` 也支持这三种方法；超精细、非绝热、电场和 Delves 反应散射目前只支持 exact CC。完整分子交换适配仍仅支持 exact CC。
+
+`ABC+DE` 可由 `build_ScattSystem(triatom, diatom, ...)` 自动识别并构造
+$(j_X,t,v_Y,j_Y,j_{XY},K)$ 通道。$K=0$ 的三原子收缩块按
+$p=\epsilon(-1)^{j_X+j_Y+j_{XY}+J}$ 自动选择，离心矩阵使用式 (29) 的
+$j_{XY}$ 梯子。九维相互作用势的内部格点顺序为
+$(R,r_1,r_2,\theta,\beta_X,\gamma_X,r_3,\alpha_Y,\beta_Y)$；`PESWrapper`
+回调收到的内部坐标列按去掉 $R$ 后的同一顺序排列。
+
+```python
+system = ticc.build_ScattSystem(
+    triatom,
+    diatom,
+    Jtot=0,
+    system_parity=1,
+    potential=pes,
+    reduced_mass=mu,
+)
+grid = ticc.prepare_potential(
+    system,
+    boundaries=(4.0, 6.0, 12.0, 19.0),
+    half_steps=(0.05, 0.1, 0.25),
+    n_beta_X=14,
+    n_gamma_X=22,
+    n_alpha_Y=22,
+    n_beta_Y=14,
+    storage="h2o_h2.ptg",
+    memory_mb=512.0,
+)
+result = ticc.solve(system, total_energies, grid, ticc.Propagation(memory_mb=1024.0))
+```
+
+投影实现对应正文式 (33)--(38)。三原子内部因子、Wigner 小 $d$、缔合系数和二面角函数只预计算一次；完整
+$WF_{\eta,l}^{(1/2)}$ 不常驻内存，而是在受 `contraction_memory_mb` 控制的求积 tile 中生成并立即与 PES
+收缩。CS/NNCC 的多个传播块共享同一次 tile 遍历。默认 `wavefunction_cutoff=1e-9`，逐通道丢弃绝对值小于该阈值的
+$WF$ 元素；设为 `0` 可关闭筛选。实际九维格点通常很大，建议始终设置 `.ptg` `storage`，使不同径向面分块写盘、
+按传播窗口读取。PES 坐标矩阵也按 `memory_mb` 分块生成，不构造八个完整的 `meshgrid` 数组。
+
+若三原子基的 `exchange_parity` 非零，$\gamma_X$ 自动缩减至 $[0,\pi/2]$；若
+`ChannelSpec(exchange_parity_Y=+1/-1)` 固定了双原子核交换宇称，$\alpha_Y$ 自动缩减至 $[0,\pi]$。
+权重已包含对称区域的倍数，PES 回调只需在实际传入的格点上返回相互作用能。默认的
+`triatom_diatom.build_hamiltonian` 在 CPU 上分块收缩势矩阵；JAX 仍负责后续 logD 传播。
 
 精细结构的调用保持原接口，在 `build_ScattSystem(...)` 中设置 `approx=Approx.CS`，或 `approx=Approx.NNCC, K_delta=1` 即可。单体能级、精细结构混合系数和 PES 不变；这些近似只改变不同 BF 投影之间的 Coriolis 耦合：
 
@@ -1569,7 +1663,7 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 | `load_potential_grid` | 打开 `.ptg`，不把完整 PES 读入主存 |
 | `solve` | `solve(system, Etot, potential_grid, propagation)` |
 | `Approx` | 枚举：`EXACT`、`CS`、`NNCC`；字符串值分别为 `exact/cs/nncc` |
-| `ScatteringType` | 枚举：`A+BC`、`A+BC_electric`、`A+BC_fine_structure`、`A+BC_both_fs`、`A+BC_diabatic`、`A+BC_Delves`、`AB+CD`、`AB+CD_fine_structure`、`A+BCD` |
+| `ScatteringType` | 枚举：`A+BC`、`A+BC_electric`、`A+BC_fine_structure`、`A+BC_both_fs`、`A+BC_diabatic`、`A+BC_Delves`、`AB+CD`、`AB+CD_fine_structure`、`A+BCD`、`ABC+DE` |
 | `ChannelSpec` | 通道筛选 dataclass，详见第 6.1 节 |
 | `Propagation` | 传播模式、内存和设备配置 dataclass，详见第 8.1 节 |
 | `PotentialGrid` | 径向/求积格点和原始 PES 值的不可变容器 |

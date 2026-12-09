@@ -31,6 +31,7 @@ def _models() -> dict[ScatteringType, _ScatteringModel]:
         diabatic_atom_diatom,
         diatom_diatom,
         spin_resolved,
+        triatom_diatom,
     )
 
     return {
@@ -45,6 +46,7 @@ def _models() -> dict[ScatteringType, _ScatteringModel]:
         ),
         ScatteringType.DIATOM_DIATOM: _ScatteringModel(diatom_diatom.prepare_potential, diatom_diatom.build_hamiltonian),
         ScatteringType.ATOM_TRIATOM: _ScatteringModel(atom_triatom.prepare_potential, atom_triatom.build_hamiltonian),
+        ScatteringType.TRIATOM_DIATOM: _ScatteringModel(triatom_diatom.prepare_potential, triatom_diatom.build_hamiltonian),
         ScatteringType.SPIN_RESOLVED: _ScatteringModel(spin_resolved.prepare_potential, spin_resolved.build_hamiltonian),
     }
 

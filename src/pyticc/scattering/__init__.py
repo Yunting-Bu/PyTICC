@@ -4,6 +4,7 @@ from pyticc.scattering.energy_transfer import (
     diabatic_atom_diatom,
     diatom_diatom,
     spin_resolved,
+    triatom_diatom,
 )
 from pyticc.scattering.energy_transfer.spin_resolved import build_hamiltonian as build_spin_hamiltonian
 from pyticc.scattering.hamiltonian import ScattHamiltonian
@@ -28,4 +29,5 @@ __all__ = [
     "load_potential_grid",
     "solve",
     "spin_resolved",
+    "triatom_diatom",
 ]

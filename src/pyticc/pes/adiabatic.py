@@ -257,3 +257,82 @@ def get_Vgrid_diatom_diatom(
 
 
 # ----------------------------------------------------------------------------------------
+def get_Vgrid_triatom_diatom(
+    pes: PESWrapper,
+    R: RadialInput,
+    r_1: NDArray[np.float64],
+    r_2: NDArray[np.float64],
+    theta: NDArray[np.float64],
+    beta_X: NDArray[np.float64],
+    gamma_X: NDArray[np.float64],
+    r_3: NDArray[np.float64],
+    alpha_Y: NDArray[np.float64],
+    beta_Y: NDArray[np.float64],
+    *,
+    processes: int = 1,
+    workspace_memory_mb: float = 256.0,
+) -> NDArray[np.float64]:
+    r"""Evaluate an ``ABC+DE`` interaction without materializing coordinate meshes.
+
+    Formula:
+        The PES receives BAST coordinates in the fixed order
+
+        ``q = (r1,r2,theta,beta_X,gamma_X,r3,alpha_Y,beta_Y)``
+
+        at every point of their tensor product. Coordinate columns are evaluated
+        with the four monomer-internal coordinates grouped together so a PES may
+        reuse orientation-independent work. Results are scattered back to the
+        documented C-ordered tensor shape. Angles are in radians, distances in
+        bohr, and the PES output is in Hartree.
+
+    Inputs:
+        pes: PESWrapper - scalar triatom-diatom interaction PES
+        R: RadialInput - scalar separation or one-dimensional radial batch in bohr
+        r_1, r_2: NDArray[np.float64] - ABC Radau radial nodes
+        theta: NDArray[np.float64] - ABC bend nodes in radians
+        beta_X, gamma_X: NDArray[np.float64] - ABC orientation nodes in radians
+        r_3: NDArray[np.float64] - DE bond-length nodes in bohr
+        alpha_Y, beta_Y: NDArray[np.float64] - DE orientation nodes in radians
+        processes: int - temporary PES worker processes for a radial batch
+        workspace_memory_mb: float - coordinate and PES-evaluation workspace target
+
+    Returns:
+        V: NDArray[np.float64] - interaction values with shape
+            ``(n_r1,n_r2,n_theta,n_beta_X,n_gamma_X,n_r3,n_alpha_Y,n_beta_Y)``
+            for scalar R, or the same shape preceded by ``n_R``
+    """
+    if not np.isfinite(workspace_memory_mb) or workspace_memory_mb <= 0.0:
+        raise ValueError("workspace_memory_mb must be positive and finite")
+    axes = tuple(np.asarray(values, dtype=np.float64) for values in (r_1, r_2, theta, beta_X, gamma_X, r_3, alpha_Y, beta_Y))
+    if any(values.ndim != 1 or values.size == 0 for values in axes):
+        raise ValueError("Triatom-diatom coordinate axes must be non-empty one-dimensional arrays")
+
+    radial_points = np.asarray(R, dtype=np.float64)
+    if radial_points.ndim > 1:
+        raise ValueError(f"R must be scalar or one-dimensional, but got shape {radial_points.shape}")
+    radial_size = 1 if radial_points.ndim == 0 else radial_points.size
+    grid_shape = tuple(values.size for values in axes)
+    n_grid = int(np.prod(grid_shape, dtype=np.int64))
+    output = np.empty((radial_size, n_grid), dtype=np.float64)
+    bytes_per_point = 8 * (len(axes) + 2 * max(1, radial_size))
+    tile_size = max(1, min(n_grid, int(workspace_memory_mb * 1024**2 // bytes_per_point)))
+    traversal_order = (0, 1, 2, 5, 3, 4, 6, 7)
+    traversal_shape = tuple(grid_shape[index] for index in traversal_order)
+    inverse_traversal_order = tuple(traversal_order.index(index) for index in range(len(axes)))
+
+    for start in range(0, n_grid, tile_size):
+        stop = min(n_grid, start + tile_size)
+        flat = np.arange(start, stop, dtype=np.int64)
+        traversal_positions = np.unravel_index(flat, traversal_shape)
+        positions = tuple(traversal_positions[index] for index in inverse_traversal_order)
+        coordinates = np.asfortranarray(np.stack([axis[index] for axis, index in zip(axes, positions, strict=True)]))
+        tile = _evaluate(pes, R, coordinates, (stop - start,), processes=processes)
+        output_positions = np.ravel_multi_index(positions, grid_shape)
+        output[:, output_positions] = tile.reshape(radial_size, stop - start)
+
+    if radial_points.ndim == 0:
+        return output[0].reshape(grid_shape)
+    return output.reshape(radial_size, *grid_shape)
+
+
+# ----------------------------------------------------------------------------------------

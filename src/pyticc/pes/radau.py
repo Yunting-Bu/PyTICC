@@ -1,8 +1,13 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from numbers import Integral
 
 import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
+
+from pyticc.pes.adiabatic import PESWrapper
+
+CartesianInteractionPES = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 
 
 # ----------------------------------------------------------------------------------------
@@ -25,13 +30,39 @@ def _coordinates(value: NDArray[np.float64], n_coordinate: int, name: str) -> ND
 
 
 # ----------------------------------------------------------------------------------------
-def _masses(value: Sequence[float]) -> tuple[float, float, float]:
+def _masses(value: Sequence[float], count: int = 3) -> tuple[float, ...]:
     masses = tuple(float(mass) for mass in value)
-    if len(masses) != 3 or not all(np.isfinite(mass) and mass > 0.0 for mass in masses):
-        message = f"masses must contain three finite positive values, but got {value!r}"
+    if len(masses) != count or not all(np.isfinite(mass) and mass > 0.0 for mass in masses):
+        message = f"masses must contain {count} finite positive values, but got {value!r}"
         logger.error(message)
         raise ValueError(message)
     return masses
+
+
+# ----------------------------------------------------------------------------------------
+def _rotate_zyz(
+    cartesian: NDArray[np.float64],
+    alpha: NDArray[np.float64],
+    beta: NDArray[np.float64],
+    gamma: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Apply active ZYZ Euler rotations to ``(atom,axis,grid)`` coordinates."""
+    cos_alpha, sin_alpha = np.cos(alpha), np.sin(alpha)
+    cos_beta, sin_beta = np.cos(beta), np.sin(beta)
+    cos_gamma, sin_gamma = np.cos(gamma), np.sin(gamma)
+    x, y, z = cartesian[:, 0], cartesian[:, 1], cartesian[:, 2]
+    x_rotated = (
+        (cos_alpha * cos_beta * cos_gamma - sin_alpha * sin_gamma)[None, :] * x
+        + (-cos_alpha * cos_beta * sin_gamma - sin_alpha * cos_gamma)[None, :] * y
+        + (cos_alpha * sin_beta)[None, :] * z
+    )
+    y_rotated = (
+        (sin_alpha * cos_beta * cos_gamma + cos_alpha * sin_gamma)[None, :] * x
+        + (-sin_alpha * cos_beta * sin_gamma + cos_alpha * cos_gamma)[None, :] * y
+        + (sin_alpha * sin_beta)[None, :] * z
+    )
+    z_rotated = (-sin_beta * cos_gamma)[None, :] * x + (sin_beta * sin_gamma)[None, :] * y + cos_beta[None, :] * z
+    return np.stack((x_rotated, y_rotated, z_rotated), axis=1)
 
 
 # ----------------------------------------------------------------------------------------
@@ -162,23 +193,173 @@ def atom_triatom_cartesian(
         raise ValueError(message)
 
     monomer = radau_triatom_cartesian(q[:3], masses)
-    phi = q[4]
-    cos_phi = np.cos(phi)
-    sin_phi = np.sin(phi)
-    x_phi = cos_phi[None, :] * monomer[:, 0] - sin_phi[None, :] * monomer[:, 1]
-    y_phi = sin_phi[None, :] * monomer[:, 0] + cos_phi[None, :] * monomer[:, 1]
-    z_phi = monomer[:, 2]
-
-    cos_theta_2 = np.cos(theta_2)
-    sin_theta_2 = np.sin(theta_2)
-    x_df = cos_theta_2[None, :] * x_phi + sin_theta_2[None, :] * z_phi
-    y_df = y_phi
-    z_df = -sin_theta_2[None, :] * x_phi + cos_theta_2[None, :] * z_phi
-    triatom = np.stack((x_df, y_df, z_df), axis=1)
+    triatom = _rotate_zyz(monomer, np.zeros_like(theta_2), theta_2, q[4])
 
     atom_D = np.zeros((1, 3, q.shape[1]), dtype=np.float64)
     atom_D[:, 2, :] = separation
     return np.asarray(np.concatenate((triatom, atom_D), axis=0), dtype=np.float64)
+
+
+# ----------------------------------------------------------------------------------------
+def bast_to_cartesian(
+    R: float,
+    coordinates: NDArray[np.float64],
+    masses: Sequence[float],
+) -> NDArray[np.float64]:
+    r"""Convert full-dimensional ``ABC+DE`` BAST coordinates to the DF frame.
+
+    The redundant Euler angles are fixed as ``alpha_X=0`` and ``gamma_Y=0``.
+    The ABC center of mass is the DF origin and the DE center of mass is
+    ``(0,0,R)``. Atom and Cartesian-axis orders are respectively
+    ``(A,B,C,D,E)`` and ``(x,y,z)``.
+
+    Formula:
+        For
+
+        ``Q=(r_1,r_2,theta,beta_X,gamma_X,r_3,alpha_Y,beta_Y)``,
+
+        first construct the corrected bisector-z ABC coordinates
+        ``X_MF`` using :func:`radau_triatom_cartesian`, then apply the active
+        Euler rotation
+
+        ``X_DF = R_z(0) R_y(beta_X) R_z(gamma_X) X_MF``.
+
+        In the DE monomer frame, with ``M_Y=m_D+m_E``,
+
+        ``D_MF=(0,0,-m_E*r_3/M_Y)``,
+        ``E_MF=(0,0, m_D*r_3/M_Y)``.
+
+        Apply ``R_z(alpha_Y) R_y(beta_Y) R_z(0)`` to both atoms and add
+        ``(0,0,R)``. The active ZYZ matrix has elements
+
+        ``[[ca*cb*cg-sa*sg, -ca*cb*sg-sa*cg, ca*sb],``
+        `` [sa*cb*cg+ca*sg, -sa*cb*sg+ca*cg, sa*sb],``
+        `` [-sb*cg,           sb*sg,          cb   ]]``.
+
+        All distances are in bohr, angles in radians, and masses in any common
+        unit. For ``n_grid`` geometries, the output is indexed as
+        ``cartesian[atom,axis,grid]`` with shape ``(5,3,n_grid)``.
+
+    Inputs:
+        R: float - ABC-to-DE center-of-mass separation in bohr
+        coordinates: NDArray[np.float64] - BAST internal coordinates ordered as
+            ``(r_1,r_2,theta,beta_X,gamma_X,r_3,alpha_Y,beta_Y)``,
+            shape ``(8,n_grid)``
+        masses: Sequence[float] - atomic masses ``(m_A,m_B,m_C,m_D,m_E)``
+
+    Returns:
+        cartesian: NDArray[np.float64] - DF positions of ``(A,B,C,D,E)``,
+            shape ``(5,3,n_grid)``
+    """
+    q = _coordinates(coordinates, 8, "Triatom-diatom BAST coordinates")
+    separation = float(R)
+    if not np.isfinite(separation) or separation <= 0.0:
+        message = f"R must be finite and positive, but got {R!r}"
+        logger.error(message)
+        raise ValueError(message)
+    beta_X, beta_Y = q[3], q[7]
+    if np.any(beta_X < 0.0) or np.any(beta_X > np.pi):
+        message = "Triatom polar angle beta_X must lie in [0,pi]"
+        logger.error(message)
+        raise ValueError(message)
+    if np.any(beta_Y < 0.0) or np.any(beta_Y > np.pi):
+        message = "Diatom polar angle beta_Y must lie in [0,pi]"
+        logger.error(message)
+        raise ValueError(message)
+    if np.any(q[5] <= 0.0):
+        message = "Diatom bond length r_3 must be positive"
+        logger.error(message)
+        raise ValueError(message)
+
+    mass_A, mass_B, mass_C, mass_D, mass_E = _masses(masses, 5)
+    triatom_mf = radau_triatom_cartesian(q[:3], (mass_A, mass_B, mass_C))
+    triatom_df = _rotate_zyz(triatom_mf, np.zeros_like(beta_X), beta_X, q[4])
+
+    mass_DE = mass_D + mass_E
+    diatom_mf = np.zeros((2, 3, q.shape[1]), dtype=np.float64)
+    diatom_mf[0, 2] = -mass_E * q[5] / mass_DE
+    diatom_mf[1, 2] = mass_D * q[5] / mass_DE
+    diatom_df = _rotate_zyz(diatom_mf, q[6], beta_Y, np.zeros_like(beta_Y))
+    diatom_df[:, 2] += separation
+    return np.asarray(np.concatenate((triatom_df, diatom_df), axis=0), dtype=np.float64)
+
+
+# ----------------------------------------------------------------------------------------
+def as_triatom_diatom_cartesian_pes(
+    cartesian_interaction: CartesianInteractionPES,
+    masses: Sequence[float],
+    *,
+    atom_order: Sequence[int] = (0, 1, 2, 3, 4),
+    energy_scale: float = 1.0,
+) -> PESWrapper:
+    r"""Adapt a batched Cartesian five-atom PES to the ``ABC+DE`` BAST API.
+
+    The Cartesian callback is evaluated one radial separation at a time. This
+    bounds its coordinate workspace by ``15*n_grid`` floating-point values and
+    avoids materializing coordinates for every radial point simultaneously.
+
+    Formula:
+        Let ``X_DF(R,q)`` be the Cartesian geometry returned by
+        :func:`bast_to_cartesian`, where
+
+        ``q=(r_1,r_2,theta,beta_X,gamma_X,r_3,alpha_Y,beta_Y)``.
+
+        For the atom permutation ``P`` and energy conversion factor ``s``, the
+        adapted interaction is
+
+        ``V(R,q_g) = s * V_cartesian(P X_DF(R,q_g))``,
+
+        for grid index ``g=0,...,n_grid-1``. The Cartesian callback receives
+        ``cartesian[atom,axis,grid]`` with shape ``(5,3,n_grid)`` and must return
+        interaction energies with shape ``(n_grid,)``. Its output energy unit,
+        multiplied by ``energy_scale``, must be Hartree.
+
+    Inputs:
+        cartesian_interaction: CartesianInteractionPES - batched Cartesian PES
+        masses: Sequence[float] - atomic masses ``(m_A,m_B,m_C,m_D,m_E)``
+        atom_order: Sequence[int] - permutation selecting the callback's atom
+            order from PyTICC order ``(A,B,C,D,E)``
+        energy_scale: float - callback-energy to Hartree conversion factor
+
+    Returns:
+        pes: PESWrapper - interaction PES accepting PyTICC ``ABC+DE`` coordinates
+    """
+    atomic_masses = _masses(masses, 5)
+    requested_order = tuple(atom_order)
+    if len(requested_order) != 5 or any(isinstance(index, bool) or not isinstance(index, Integral) for index in requested_order):
+        message = f"atom_order must be an integer permutation of (0,1,2,3,4), but got {atom_order!r}"
+        logger.error(message)
+        raise ValueError(message)
+    permutation = tuple(int(index) for index in requested_order)
+    if set(permutation) != set(range(5)):
+        message = f"atom_order must be a permutation of (0,1,2,3,4), but got {atom_order!r}"
+        logger.error(message)
+        raise ValueError(message)
+    scale = float(energy_scale)
+    if not np.isfinite(scale) or scale == 0.0:
+        message = f"energy_scale must be finite and nonzero, but got {energy_scale!r}"
+        logger.error(message)
+        raise ValueError(message)
+    permutation_indices = np.asarray(permutation)
+
+    def interaction(R: float, coordinates: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Evaluate one radial separation and return shape ``(n_grid,)``."""
+        cartesian = bast_to_cartesian(R, coordinates, atomic_masses)
+        callback_coordinates = np.asfortranarray(cartesian[permutation_indices])
+        return scale * np.asarray(cartesian_interaction(callback_coordinates), dtype=np.float64)
+
+    def interaction_many(R: NDArray[np.float64], coordinates: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Evaluate radial points sequentially with a bounded Cartesian workspace."""
+        radial_points = np.asarray(R, dtype=np.float64)
+        if radial_points.ndim != 1:
+            message = f"R must have shape (n_R,), but got {radial_points.shape}"
+            logger.error(message)
+            raise ValueError(message)
+        if radial_points.size == 0:
+            return np.empty((0, coordinates.shape[1]), dtype=np.float64)
+        return np.stack([interaction(float(separation), coordinates) for separation in radial_points])
+
+    return PESWrapper(interaction=interaction, interaction_many=interaction_many)
 
 
 # ----------------------------------------------------------------------------------------

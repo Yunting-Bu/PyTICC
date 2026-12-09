@@ -19,6 +19,7 @@ systems.
 | `AB+CD` | Full-dimensional rovibrational scattering of two diatoms; exact CC, CS, and NNCC; identical-molecule exchange with exact CC |
 | `AB+CD_fine_structure` | Two open-shell diatoms with scalar or total-spin-resolved complex Hermitian orbital surfaces and direct spin dipole coupling; exact CC, CS, and NNCC |
 | `A+BCD` | Full-dimensional atom--triatom scattering in Radau coordinates with contracted triatom rovibrational states |
+| `ABC+DE` | Full-dimensional triatom--diatom scattering with streamed 9D PES projection; exact CC, CS, and NNCC |
 
 Fixed-arrangement and Delves calculations support ordinary inelastic/reactive
 inner boundaries and incoming-wave capture boundaries:
@@ -61,7 +62,8 @@ The builder infers the scattering implementation from the monomer bases; no
 scattering-type string is needed. See [`example/`](example/) for runnable
 calculations, including [H2 + B(2P)](example/H2B_2P/),
 [H2 + OH(2Pi)](example/H2OH_2Pi/), [O2 + O2](example/O2O2_spin/), and
-[Ca + He(3P)](example/CaHe_3P/).
+[Ca + He(3P)](example/CaHe_3P/). The external-PES examples also include a
+reduced [H2O + H2 full-dimensional smoke calculation](example/H2OH2_Yu/).
 
 ## Installation
 

@@ -45,7 +45,6 @@ def main() -> None:
         j1max=25,
         j2max=12,
         tmax=29,
-        parity_block_sign=1,
         exchange_parity=-1,
         energy_zero=4609.232 * ticc.CM2AU,
     )

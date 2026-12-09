@@ -92,6 +92,7 @@ class ScatteringType(Enum):
     ATOM_DIATOM_DELVES = "A+BC_Delves"
     DIATOM_DIATOM = "AB+CD"
     ATOM_TRIATOM = "A+BCD"
+    TRIATOM_DIATOM = "ABC+DE"
     SPIN_RESOLVED = "spin_resolved"
 
 
@@ -238,6 +239,8 @@ def _infer_scattering_type(
         return ScatteringType.DIATOM_DIATOM
     if isinstance(monomer_X, AtomSpec) and getattr(monomer_Y, "type", None) is MonomerType.TRIATOM:
         return ScatteringType.ATOM_TRIATOM
+    if getattr(monomer_X, "type", None) is MonomerType.TRIATOM and getattr(monomer_Y, "type", None) is MonomerType.DIATOM:
+        return ScatteringType.TRIATOM_DIATOM
     raise TypeError(f"Unsupported scattering monomer combination: monomer_X={type(monomer_X).__name__}, monomer_Y={type(monomer_Y).__name__}")
 
 

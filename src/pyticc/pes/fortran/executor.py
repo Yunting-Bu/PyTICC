@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 from pyticc.pes.adiabatic import MonomerPES, PESWrapper
 from pyticc.pes.diabatic import DiabaticPESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
+from pyticc.pes.radau import CartesianInteractionPES, as_triatom_diatom_cartesian_pes
 from pyticc.pes.total import TotalPES
 
 
@@ -203,6 +204,33 @@ def create_total_pes(module_name: str, extension: Path, workdir: Path | None) ->
             return np.asarray(routine(np.asfortranarray(bonds)), dtype=np.float64)
 
     return TotalPES(potential=potential)
+
+
+# ----------------------------------------------------------------------------------------
+def create_triatom_diatom_cartesian_pes(
+    module_name: str,
+    extension: Path,
+    workdir: Path | None,
+    masses: tuple[float, ...],
+    atom_order: tuple[int, ...],
+    energy_scale: float,
+) -> PESWrapper:
+    """Load a Cartesian five-atom extension and adapt it to ``ABC+DE`` BAST coordinates."""
+    module = _load_module(module_name, extension)
+    routine: Callable[..., object] = module.pyticc_cartesian_interaction_grid
+
+    def cartesian_interaction(cartesian: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Evaluate Cartesian geometries with shape ``(5,3,n_grid)``."""
+        with _in_workdir(workdir):
+            return np.asarray(routine(np.asfortranarray(cartesian)), dtype=np.float64)
+
+    typed_interaction: CartesianInteractionPES = cartesian_interaction
+    return as_triatom_diatom_cartesian_pes(
+        typed_interaction,
+        masses,
+        atom_order=atom_order,
+        energy_scale=energy_scale,
+    )
 
 
 # ----------------------------------------------------------------------------------------

@@ -22,7 +22,40 @@ def get_Umat_BF(
     *,
     coriolis: bool = True,
 ) -> NDArray[np.float64]:
-    """Get the dimensionless centrifugal matrix in the closed-shell BF representation."""
+    r"""Return the dimensionless closed-shell BF centrifugal matrix.
+
+    This expression applies to atom--diatom, diatom--diatom, atom--triatom,
+    and triatom--diatom channels. The coupled monomer angular momentum is
+    ``j_couple``: it is the single molecular angular momentum for an atom
+    collision and ``j_XY`` for two molecular collision partners.
+
+    Formula:
+        U[c'K',cK] = delta[c',c] {
+            delta[K',K] [J(J+1) + j_c(j_c+1) - 2 K^2]
+            - delta[K',K+1] sqrt(1+delta[K,0])
+              lambda+(J,K) lambda+(j_c,K)
+            - delta[K',K-1] sqrt(1+delta[K,1])
+              lambda-(J,K) lambda-(j_c,K)
+        },
+
+        lambda+ (a,b) = sqrt[a(a+1)-b(b+1)],
+        lambda- (a,b) = sqrt[a(a+1)-b(b-1)].
+
+    Here ``c=(mis_X,mis_Y,j_couple)`` labels a K ladder, ``J=basis.Jtot``,
+    and all angular momenta and U are dimensionless. The returned array uses
+    the order of ``channel_indices`` on both axes. Setting ``coriolis=False``
+    retains only the diagonal K terms.
+
+    Inputs:
+        basis: ChannelBasis - parity-adapted field-free BF channels
+        channel_indices: Sequence[int] | None - selected global channel indices;
+            None selects the complete basis
+        coriolis: bool - whether to retain adjacent-K Coriolis couplings
+
+    Returns:
+        Umat: NDArray[np.float64] - dimensionless real symmetric centrifugal
+            matrix, shape (n_selected,n_selected)
+    """
     indices = tuple(range(basis.n_channel)) if channel_indices is None else tuple(channel_indices)
     channels = tuple(basis[index] for index in indices)
     Umat = np.zeros((len(channels), len(channels)), dtype=np.float64)

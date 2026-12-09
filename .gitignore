@@ -12,6 +12,7 @@ wheels/
 
 # Local files
 .help
+.skill
 .ruff_cache
 .pytest_cache/
 .DS_Store

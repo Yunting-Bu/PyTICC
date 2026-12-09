@@ -6,8 +6,20 @@ from loguru import logger
 
 from pyticc.pes.adiabatic import PESWrapper
 from pyticc.pes.diabatic import DiabaticPESWrapper
-from pyticc.pes.fortran.compiler import prepare_diabatic_extension, prepare_extension, prepare_lambda_extension, prepare_total_extension
-from pyticc.pes.fortran.executor import create_diabatic_pes_wrapper, create_lambda_pes, create_pes_wrapper, create_total_pes
+from pyticc.pes.fortran.compiler import (
+    prepare_diabatic_extension,
+    prepare_extension,
+    prepare_lambda_extension,
+    prepare_total_extension,
+    prepare_triatom_diatom_cartesian_extension,
+)
+from pyticc.pes.fortran.executor import (
+    create_diabatic_pes_wrapper,
+    create_lambda_pes,
+    create_pes_wrapper,
+    create_total_pes,
+    create_triatom_diatom_cartesian_pes,
+)
 from pyticc.pes.lambda_pes import LambdaPES
 from pyticc.pes.total import TotalPES
 
@@ -148,6 +160,55 @@ def load_fortran_total_pes(
 
 
 # ----------------------------------------------------------------------------------------
+def load_fortran_triatom_diatom_cartesian_pes(
+    sources: Sequence[str | Path] | str | Path,
+    wrapper: str | Path | None = None,
+    *,
+    masses: Sequence[float],
+    atom_order: Sequence[int] = (0, 1, 2, 3, 4),
+    energy_scale: float = 1.0,
+    workdir: str | Path | None = None,
+    lapack: bool = False,
+    legacy: bool = False,
+) -> PESWrapper:
+    """Compile a Cartesian five-atom PES and adapt it to ``ABC+DE`` coordinates.
+
+    The Fortran wrapper must define ``pyticc_cartesian_interaction_grid`` with
+    Cartesian input shape ``(5,3,n_grid)``. Relative source, wrapper, and
+    runtime-data paths follow the same rules as :func:`load_fortran_pes`.
+
+    Inputs:
+        sources: Sequence[str | Path] | str | Path - Fortran sources or TOML file
+        wrapper: str | Path | None - Cartesian PyTICC wrapper source
+        masses: Sequence[float] - atomic masses ``(m_A,m_B,m_C,m_D,m_E)``
+        atom_order: Sequence[int] - callback atom order selected from ``(A,B,C,D,E)``
+        energy_scale: float - native PES-energy to Hartree conversion factor
+        workdir: str | Path | None - directory containing PES runtime data files
+        lapack: bool - whether the PES requires LAPACK
+        legacy: bool - enable permissive compatibility for legacy Fortran sources
+
+    Returns:
+        pes: PESWrapper - compiled Cartesian interaction in the PyTICC BAST API
+    """
+    requested_lapack = _require_lapack(lapack)
+    source_paths, wrapper_path, runtime_dir, configured_lapack = _resolve_inputs(sources, wrapper, workdir)
+    module_name, extension = prepare_triatom_diatom_cartesian_extension(
+        source_paths,
+        wrapper_path,
+        lapack=requested_lapack or configured_lapack,
+        legacy=_require_legacy(legacy),
+    )
+    return create_triatom_diatom_cartesian_pes(
+        module_name,
+        extension,
+        runtime_dir,
+        tuple(masses),
+        tuple(atom_order),
+        energy_scale,
+    )
+
+
+# ----------------------------------------------------------------------------------------
 
 
 # ----------------------------------------------------------------------------------------
@@ -217,6 +278,16 @@ def _require_lapack(value: object) -> bool:
     """Return a validated LAPACK switch."""
     if not isinstance(value, bool):
         message = f"lapack must be a boolean, but got {value!r}"
+        logger.error(message)
+        raise ValueError(message)
+    return value
+
+
+# ----------------------------------------------------------------------------------------
+def _require_legacy(value: object) -> bool:
+    """Return a validated legacy-Fortran compatibility switch."""
+    if not isinstance(value, bool):
+        message = f"legacy must be a boolean, but got {value!r}"
         logger.error(message)
         raise ValueError(message)
     return value
