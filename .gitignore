@@ -12,6 +12,7 @@ wheels/
 
 # Local files
 .help
+.help-2+2-ele/
 .skill
 .ruff_cache
 .pytest_cache/

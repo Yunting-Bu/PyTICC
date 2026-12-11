@@ -196,6 +196,7 @@ def load_electric_response_csv(path: str | Path) -> ElectricResponseTable:
             message = f"Electric-response CSV header must be {','.join(ELECTRIC_RESPONSE_COLUMNS)}, but got {','.join(columns)}"
             logger.error(message)
             raise ValueError(message)
+        reader.fieldnames = list(columns)
 
         data: dict[str, list[float]] = {name: [] for name in ELECTRIC_RESPONSE_COLUMNS}
         for line_number, row in enumerate(reader, start=2):

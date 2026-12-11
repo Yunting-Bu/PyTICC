@@ -7,6 +7,7 @@ from numpy.typing import NDArray
 from pyticc.basis.angle import lambda_plus
 from pyticc.basis.channel import Channel, ChannelBasis, ChannelBasisElectricSF
 from pyticc.spin.channel import SpinChannelBasis
+from pyticc.spin.electric_channel import FSElectricChannelBasis
 from pyticc.system import MolInnerState
 
 CentrifugalKey = tuple[MolInnerState, MolInnerState, int]
@@ -84,10 +85,10 @@ def get_Umat_BF(
 
 
 def get_Umat_ElectricSF(
-    basis: ChannelBasisElectricSF,
+    basis: ChannelBasisElectricSF | FSElectricChannelBasis,
     channel_indices: Sequence[int] | None = None,
 ) -> NDArray[np.float64]:
-    """Get the dimensionless centrifugal matrix in the electric-field SF representation."""
+    """Get the dimensionless centrifugal matrix in an electric-field SF representation."""
     indices = tuple(range(basis.n_channel)) if channel_indices is None else tuple(channel_indices)
     diagonal = np.asarray([basis[index].l * (basis[index].l + 1) for index in indices], dtype=np.float64)
     return np.diag(diagonal)

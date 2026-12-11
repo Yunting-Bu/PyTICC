@@ -20,11 +20,11 @@ from pyticc.propagation.config import Propagation
 from pyticc.propagation.device import resolve_device
 from pyticc.propagation.grid import RadialSector, iter_radial_windows, radial_window_size
 from pyticc.propagation.logd import (
-    initialize_logD_capture,
-    initialize_logD_inelastic,
+    initialize_logD_energies,
     propagate_logD_points,
 )
 from pyticc.spin.channel import SpinChannelBasis
+from pyticc.spin.electric_channel import FSElectricChannelBasis
 
 if TYPE_CHECKING:
     from pyticc.scattering.hamiltonian import ScattHamiltonian
@@ -203,6 +203,11 @@ def propagate(
         radial_sectors,
         config,
         hamiltonian.potential_grid_size,
+        matrix_itemsize=hamiltonian.interaction_itemsize,
+        adiabatic_boundary=(
+            config.inelastic_boundary == "adiabatic"
+            or (config.inelastic_boundary == "auto" and isinstance(hamiltonian.basis, FSElectricChannelBasis))
+        ),
     )[0]
 
 
@@ -217,6 +222,9 @@ def _propagate_blocks(
     radial_sectors: Sequence[RadialSector],
     config: Propagation,
     potential_grid_size: int,
+    *,
+    matrix_itemsize: int = 8,
+    adiabatic_boundary: bool = False,
 ) -> tuple[jax.Array, ...]:
     """
     Propagate prepared channel blocks through shared radial windows.
@@ -256,7 +264,7 @@ def _propagate_blocks(
     block_sizes = tuple(len(indices) for indices in blocks)
     resident_elements = sum(size**2 for size in block_sizes)
     correction_workspace_bytes = _correction_workspace_bytes(config)
-    state_itemsize = np.dtype(np.complex128 if config.mode == "capture" else np.float64).itemsize
+    state_itemsize = max(np.dtype(np.complex128 if config.mode == "capture" else np.float64).itemsize, matrix_itemsize)
     planned_window_size = radial_window_size(
         len(radial_sectors),
         n_grid=potential_grid_size,
@@ -266,6 +274,7 @@ def _propagate_blocks(
         state_matrix_elements=resident_elements,
         matrix_elements_per_point=resident_elements,
         state_itemsize=state_itemsize,
+        matrix_itemsize=matrix_itemsize,
     )
     windows = iter_radial_windows(
         radial_sectors,
@@ -276,6 +285,7 @@ def _propagate_blocks(
         state_matrix_elements=resident_elements,
         matrix_elements_per_point=resident_elements,
         state_itemsize=state_itemsize,
+        matrix_itemsize=matrix_itemsize,
     )
     n_sector = len(radial_sectors)
     progress_interval = max(1, ceil(n_sector / 10))
@@ -333,18 +343,20 @@ def _propagate_blocks(
             if reuse_endpoint and previous_W is not None:
                 concatenate = jnp.concatenate if isinstance(new_W, jax.Array) else np.concatenate
                 W_points = concatenate((previous_W[None, :, :], new_W), axis=0)
+                del new_W
             else:
                 W_points = new_W
             sector_half_steps = np.asarray([sector.radial_half_step for sector in window], dtype=np.float64)
             cached_W[block_index] = W_points[-1].copy()
             Y_current = Y_states[block_index]
             if Y_current is None:
-                identity = np.eye(n_channel, dtype=np.float64)
-                W_initial = W_points[0][None, :, :] - 2.0 * reduced_mass * energies[:, None, None] * identity
-                if config.mode == "inelastic":
-                    Y_current = initialize_logD_inelastic(jax.device_put(W_initial, selected_device.device))
-                else:
-                    Y_current = initialize_logD_capture(jax.device_put(W_initial, selected_device.device))
+                Y_current = initialize_logD_energies(
+                    jax.device_put(W_points[0], selected_device.device),
+                    jax.device_put(energies, selected_device.device),
+                    reduced_mass,
+                    mode=config.mode,
+                    adiabatic=adiabatic_boundary,
+                )
 
             Y_states[block_index] = propagate_logD_points(
                 Y_current,
@@ -355,6 +367,8 @@ def _propagate_blocks(
                 device=selected_device.device,
                 workspace_bytes=correction_workspace_bytes,
             )
+            del W_points
+        del new_interactions
 
         cached_R = float(radial_points[-1])
         if memory_constrained:
@@ -435,6 +449,8 @@ def propagate_blocks(
         radial_sectors,
         config,
         hamiltonian.potential_grid_size,
+        matrix_itemsize=hamiltonian.interaction_itemsize,
+        adiabatic_boundary=config.inelastic_boundary == "adiabatic",
     )
 
 

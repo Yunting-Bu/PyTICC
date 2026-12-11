@@ -10,12 +10,12 @@ from pyticc.constants import AU2CM
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.result import CoupledStatesResult, KBlockResult, ReactiveScatteringResult, ScatteringResult
-from pyticc.spin import SpinChannelBasis, SpinMonomerBasis
+from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis, SpinMonomerBasis
 from pyticc.system import MolInnerState
 
 QuantumSelection: TypeAlias = int | range | Sequence[int] | None
 EnergySelection: TypeAlias = int | slice | Sequence[int] | None
-ReportBasis: TypeAlias = ChannelBasis | ChannelBasisElectricSF | SpinChannelBasis | DelvesAsymptoticBasis
+ReportBasis: TypeAlias = ChannelBasis | ChannelBasisElectricSF | SpinChannelBasis | FSElectricChannelBasis | DelvesAsymptoticBasis
 
 
 # ----------------------------------------------------------------------------------------
@@ -157,6 +157,28 @@ def channels(basis: ReportBasis) -> str:
             for index, channel in enumerate(basis, start=1)
         ]
         return _table(("n", "alpha", "m", "l", "m_l", "E_int/cm-1"), rows)
+
+    if isinstance(basis, FSElectricChannelBasis):
+        rows = [
+            [
+                str(index),
+                str(channel.alpha_X),
+                f"{channel.m_X:g}",
+                str(channel.alpha_Y),
+                f"{channel.m_Y:g}",
+                str(channel.l),
+                str(channel.m_l),
+                f"{channel.E_int * AU2CM:.6f}",
+            ]
+            for index, channel in enumerate(basis, start=1)
+        ]
+        notes: list[str] = []
+        if basis.molecule_exchange:
+            notes.append(f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs")
+        if basis.reflection_symmetry:
+            notes.append(f"reflection_symmetry={basis.reflection_symmetry:+d}; M=0 reflection eigenchannels")
+        prefix = ("\n".join(notes) + "\n") if notes else ""
+        return prefix + _table(("n", "alpha_X", "m_X", "alpha_Y", "m_Y", "l", "m_l", "E_int/cm-1"), rows)
 
     if isinstance(basis, SpinChannelBasis):
         has_nuc = basis.monomer_X.has_nuclear_spin or basis.monomer_Y.has_nuclear_spin
@@ -506,6 +528,64 @@ def _smatrix_electric(
 
 
 # ----------------------------------------------------------------------------------------
+def _smatrix_fs_electric(result: ScatteringResult, energy_indices: EnergySelection) -> str:
+    basis = cast(FSElectricChannelBasis, result.basis)
+    rows: list[list[str]] = []
+    for energy_index in _energy_indices(energy_indices, result.Etot.size):
+        indices = result.open_channel_indices[energy_index]
+        matrix = result.Smat[energy_index]
+        for incoming, incoming_global in enumerate(indices):
+            initial = basis[int(incoming_global)]
+            for outgoing, outgoing_global in enumerate(indices):
+                final = basis[int(outgoing_global)]
+                value = matrix[outgoing, incoming]
+                rows.append(
+                    [
+                        f"{result.Etot[energy_index] * AU2CM:.8f}",
+                        str(initial.alpha_X),
+                        f"{initial.m_X:g}",
+                        str(initial.alpha_Y),
+                        f"{initial.m_Y:g}",
+                        str(initial.l),
+                        str(initial.m_l),
+                        str(final.alpha_X),
+                        f"{final.m_X:g}",
+                        str(final.alpha_Y),
+                        f"{final.m_Y:g}",
+                        str(final.l),
+                        str(final.m_l),
+                        f"{value.real:.16E}",
+                        f"{value.imag:.16E}",
+                    ]
+                )
+    table = _table(
+        (
+            "Etot/cm-1",
+            "alpha_X",
+            "m_X",
+            "alpha_Y",
+            "m_Y",
+            "l",
+            "m_l",
+            "alpha_X'",
+            "m_X'",
+            "alpha_Y'",
+            "m_Y'",
+            "l'",
+            "m_l'",
+            "Re(S)",
+            "Im(S)",
+        ),
+        rows,
+    )
+    notes: list[str] = []
+    if basis.molecule_exchange:
+        notes.append(f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs")
+    if basis.reflection_symmetry:
+        notes.append(f"reflection_symmetry={basis.reflection_symmetry:+d}; M=0 reflection eigenchannels")
+    return ("\n".join(notes) + "\n" + table) if notes else table
+
+
 def _matches_delves(
     qns: tuple[int, int, int, int],
     arrangement: set[int] | None,
@@ -957,6 +1037,24 @@ def smatrix(
             ell_prime=l_prime,
             m_l_prime=m_l_prime,
         )
+
+    if isinstance(result, ScatteringResult) and isinstance(result.basis, FSElectricChannelBasis):
+        _reject_filters(
+            "AB+CD_electric",
+            (
+                ("state", state),
+                ("v", v),
+                ("j", j),
+                ("state_prime", state_prime),
+                ("v_prime", v_prime),
+                ("j_prime", j_prime),
+                *diatom_filters,
+                *electric_filters,
+                *delves_filters,
+                ("block_index", block_index),
+            ),
+        )
+        return _smatrix_fs_electric(result, energy_indices)
 
     _reject_filters("field-free", (*electric_filters, *delves_filters))
     basis = cast(ChannelBasis, result.basis)
