@@ -7,6 +7,7 @@ from loguru import logger
 import pyticc.input.atom_diatom as atom_diatom
 import pyticc.input.diabatic as diabatic
 import pyticc.input.diatom_diatom as diatom_diatom
+import pyticc.input.diatom_diatom_electric as diatom_diatom_electric
 import pyticc.input.spin_resolved as spin_resolved
 from pyticc.input.common import TomlTable, resolve_path, section
 from pyticc.pes.adiabatic import PESWrapper
@@ -35,9 +36,13 @@ def _load_pes(config: TomlTable, base: Path, scattering_type: ScatteringType) ->
 
 def _resolve_scattering_type(config: TomlTable) -> ScatteringType:
     type_value = str(config.get("type", "auto"))
+    if "electric" in config and "diatom_X" in config and "diatom_Y" in config:
+        if "spin" not in config and "fine_structure" not in config:
+            raise ValueError("AB+CD_electric requires [spin.diatom_X] and [spin.diatom_Y] fine-structure sections")
+        return ScatteringType.DIATOM_DIATOM_ELECTRIC
     if "spin" in config or "fine_structure" in config:
         if "electric" in config:
-            raise ValueError("Combined external-field and spin-resolved input is not implemented")
+            raise ValueError("Combined external-field and spin-resolved input is not implemented for this geometry")
         return ScatteringType.SPIN_RESOLVED
     if type_value in ("auto", ScatteringType.ATOM_DIATOM.value):
         if "electric" in config:
@@ -83,6 +88,8 @@ def run(
         result = atom_diatom.run_electric(config, input_path.parent, potential)
     elif scattering_type is ScatteringType.DIATOM_DIATOM and isinstance(potential, PESWrapper):
         result = diatom_diatom.run(config, input_path.parent, potential)
+    elif scattering_type is ScatteringType.DIATOM_DIATOM_ELECTRIC and isinstance(potential, PESWrapper | LambdaPES | SpinResolvedPES):
+        result = diatom_diatom_electric.run(config, input_path.parent, potential)
     elif scattering_type is ScatteringType.ATOM_DIATOM_DIABATIC and isinstance(potential, DiabaticPESWrapper):
         result = diabatic.run(config, input_path.parent, potential)
     elif scattering_type is ScatteringType.SPIN_RESOLVED and isinstance(potential, SpinResolvedPES | PESWrapper | LambdaPES):

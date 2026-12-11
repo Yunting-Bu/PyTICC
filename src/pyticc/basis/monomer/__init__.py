@@ -10,6 +10,13 @@ from pyticc.basis.monomer.diatom_electric import (
     prepare_DiatomElectric,
     required_m_values,
 )
+from pyticc.basis.monomer.diatom_electric_fs import (
+    DiatomFSElectricBasis,
+    DiatomFSElectricBlock,
+    FSElectricLevelRef,
+    available_two_m_values,
+    build_DiatomFSElectricBasis,
+)
 
 __all__ = [
     "AtomSpec",
@@ -18,11 +25,16 @@ __all__ = [
     "DiatomBasis",
     "DiatomElectricBasis",
     "DiatomElectricBlock",
+    "DiatomFSElectricBasis",
+    "DiatomFSElectricBlock",
     "DiatomSpec",
     "DelvesMonomer",
+    "FSElectricLevelRef",
+    "available_two_m_values",
     "build_DiabaticDiatomBasis",
     "build_DiatomBasis",
     "build_DiatomElectricBasis",
+    "build_DiatomFSElectricBasis",
     "prepare_Diatom",
     "prepare_Delves",
     "prepare_DiabaticDiatom",

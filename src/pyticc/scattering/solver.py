@@ -21,7 +21,8 @@ from pyticc.scattering.model import get_scattering_model
 from pyticc.scattering.potential import PotentialGrid
 from pyticc.scattering.reactive.delves import DelvesHamiltonian
 from pyticc.spin.channel import SpinChannelBasis
-from pyticc.system import Approx, ScattSystem
+from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.system import Approx, ScatteringType, ScattSystem
 
 
 # ----------------------------------------------------------------------------------------
@@ -114,17 +115,24 @@ def solve(
         return replace(reactive_result, timing=timing)
 
     basis = hamiltonian.basis
-    electric_sf = isinstance(basis, ChannelBasisElectricSF)
+    electric_sf = isinstance(basis, ChannelBasisElectricSF | FSElectricChannelBasis)
     approximation = Approx.EXACT if electric_sf else hamiltonian.approx
     block_label = f"M={basis.M}" if electric_sf else f"Jtot={basis.Jtot}, system_parity={basis.system_parity:+d}"
-    if isinstance(basis, ChannelBasis | SpinChannelBasis) and basis.molecule_exchange:
+    if isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis) and basis.molecule_exchange:
         block_label += f", molecule_exchange={basis.molecule_exchange:+d}"
+    if isinstance(basis, FSElectricChannelBasis) and basis.reflection_symmetry:
+        block_label += f", reflection_symmetry={basis.reflection_symmetry:+d}"
     wall_start = perf_counter()
     cpu_start = process_time()
     logger.info(f"Solving {block_label}, approx={approximation.value}, channels={basis.n_channel}, energies={energies.size}")
 
-    if isinstance(basis, ChannelBasis | SpinChannelBasis) and basis.molecule_exchange and basis.n_channel == 0:
-        logger.info("No allowed channels in this molecule-exchange block; skipping propagation")
+    empty_symmetry_block = (
+        isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis)
+        and (basis.molecule_exchange != 0 or (isinstance(basis, FSElectricChannelBasis) and basis.reflection_symmetry != 0))
+        and basis.n_channel == 0
+    )
+    if empty_symmetry_block:
+        logger.info("No allowed channels in this symmetry block; skipping propagation")
         empty_logD = (
             np.empty((energies.size, 0, 0), dtype=np.complex128)
             if propagation.mode == "capture"
@@ -187,13 +195,19 @@ def solve(
 
 
 # ----------------------------------------------------------------------------------------
+_SHARED_FIVE_D_GRID_TYPES = frozenset((ScatteringType.SPIN_RESOLVED, ScatteringType.DIATOM_DIATOM_ELECTRIC))
+
+
 def _build_hamiltonian(system: ScattSystem, potential_grid: PotentialGrid) -> ScattHamiltonian:
     """Build the geometry-specific Hamiltonian around cached raw PES values."""
     if system.scattering_type is None:
         message = "A ScattSystem solve requires a system built by build_ScattSystem"
         logger.error(message)
         raise TypeError(message)
-    if potential_grid.scattering_type is not system.scattering_type:
+    compatible = potential_grid.scattering_type is system.scattering_type or (
+        system.scattering_type in _SHARED_FIVE_D_GRID_TYPES and potential_grid.scattering_type in _SHARED_FIVE_D_GRID_TYPES
+    )
+    if not compatible:
         message = f"System type {system.scattering_type.value} cannot use a {potential_grid.scattering_type.value} potential grid"
         logger.error(message)
         raise TypeError(message)

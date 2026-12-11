@@ -17,10 +17,18 @@ from pyticc.matrix.interaction import spin_kernels as vmat
 from pyticc.matrix.interaction.spin_amplitudes import AngularQuadrature
 from pyticc.pes.adiabatic import PESWrapper, get_Vgrid_atom_diatom, get_Vgrid_diatom_diatom
 from pyticc.pes.lambda_pes import LambdaPES
-from pyticc.pes.molecule_exchange import validate_exchange_potential, validate_exchange_quadrature
+from pyticc.pes.molecule_exchange import validate_exchange_potential, validate_exchange_quadrature, validate_exchange_spin_potential
 from pyticc.pes.spin_resolved import SpinResolvedPES, as_spin_resolved_pes, get_spin_resolved_grid
 from pyticc.scattering.hamiltonian import HamiltonianArray, ScattHamiltonian
-from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, _potential_radial_grid, _require_type, build_potential_grid
+from pyticc.scattering.potential import (
+    ArchivedArray,
+    CompressionMode,
+    PotentialGrid,
+    StoragePath,
+    _potential_radial_grid,
+    _require_type,
+    build_potential_grid,
+)
 from pyticc.spin.channel import SpinChannelBasis
 from pyticc.spin.monomer import SpinMonomerBasis
 from pyticc.system import ScatteringType, ScattSystem
@@ -120,10 +128,88 @@ def _evaluate_raw(
         if molecule_exchange:
             validate_exchange_potential(values)
         return cast(HamiltonianArray, values)
-    return cast(
-        HamiltonianArray,
-        get_spin_resolved_grid(potential, radial, mon_X.vib.grids, mon_Y.vib.grids, quad.theta_X, quad.theta_Y, quad.phi, processes=processes),
+    values = get_spin_resolved_grid(potential, radial, mon_X.vib.grids, mon_Y.vib.grids, quad.theta_X, quad.theta_Y, quad.phi, processes=processes)
+    if molecule_exchange:
+        validate_exchange_spin_potential(values, potential.orbital_states)
+    return values
+
+
+def _grid_metadata(
+    mon_X: SpinMonomerBasis,
+    mon_Y: SpinMonomerBasis,
+    potential: PESWrapper | SpinResolvedPES,
+    raw_q: dict[str, NDArray[np.float64]],
+) -> tuple[tuple[tuple[str, NDArray[np.float64]], ...], tuple[tuple[str, NDArray[np.float64]], ...]]:
+    coords: list[tuple[str, NDArray[np.float64]]] = []
+    weights: list[tuple[str, NDArray[np.float64]]] = []
+    if mon_X.is_diatom:
+        coords.append(("r_X", mon_X.vib.grids))
+    if mon_Y.is_diatom:
+        coords.append(("r_Y", mon_Y.vib.grids))
+    if mon_X.is_diatom:
+        coords.append(("cos_theta_X", raw_q["cos_theta_X"]))
+        weights.append(("theta_X", raw_q["w_theta_X"]))
+    if mon_Y.is_diatom:
+        coords.append(("cos_theta_Y", raw_q["cos_theta_Y"]))
+        weights.append(("theta_Y", raw_q["w_theta_Y"]))
+    if mon_X.is_diatom and mon_Y.is_diatom:
+        coords.append(("phi", raw_q["phi"]))
+        weights.append(("phi", raw_q["w_phi"]))
+    if isinstance(potential, SpinResolvedPES):
+        coords.extend(_spin_coordinates(potential))
+    return tuple(coords), tuple(weights)
+
+
+def _quadrature_from_potential_grid(
+    potential_grid: PotentialGrid,
+    mon_X: SpinMonomerBasis,
+    mon_Y: SpinMonomerBasis,
+    potential: PESWrapper | SpinResolvedPES,
+    *,
+    molecule_exchange: int = 0,
+) -> tuple[AngularQuadrature, dict[str, NDArray[np.float64]]]:
+    raw_q: dict[str, NDArray[np.float64]] = {}
+    if mon_X.is_diatom:
+        actual = potential_grid.coordinate("r_X")
+        if actual.shape != mon_X.vib.grids.shape or not np.allclose(actual, mon_X.vib.grids, rtol=0.0, atol=1e-14):
+            raise ValueError("Cached r_X grid does not match monomer_X vibrational grid")
+        raw_q["cos_theta_X"] = potential_grid.coordinate("cos_theta_X")
+        raw_q["w_theta_X"] = potential_grid.weight("theta_X")
+    if mon_Y.is_diatom:
+        actual = potential_grid.coordinate("r_Y")
+        if actual.shape != mon_Y.vib.grids.shape or not np.allclose(actual, mon_Y.vib.grids, rtol=0.0, atol=1e-14):
+            raise ValueError("Cached r_Y grid does not match monomer_Y vibrational grid")
+        raw_q["cos_theta_Y"] = potential_grid.coordinate("cos_theta_Y")
+        raw_q["w_theta_Y"] = potential_grid.weight("theta_Y")
+    if mon_X.is_diatom and mon_Y.is_diatom:
+        raw_q["phi"] = potential_grid.coordinate("phi")
+        raw_q["w_phi"] = potential_grid.weight("phi")
+    if isinstance(potential, SpinResolvedPES):
+        for name, expected in _spin_coordinates(potential):
+            if not np.array_equal(potential_grid.coordinate(name), expected):
+                raise ValueError(f"Cached electronic-axis order for {name} does not match the PES")
+    if molecule_exchange and mon_X.is_diatom and mon_Y.is_diatom:
+        values = potential_grid.values
+        if isinstance(values, ArchivedArray):
+            chunks = (values[start : start + values.radial_chunk] for start in range(0, values.shape[0], values.radial_chunk))
+        elif isinstance(values, np.ndarray):
+            chunks = (values,)
+        else:
+            raise ValueError("Molecule exchange requires a scalar or spin-resolved PES grid")
+        for chunk in chunks:
+            if isinstance(potential, SpinResolvedPES):
+                validate_exchange_spin_potential(chunk, potential.orbital_states)
+            else:
+                validate_exchange_potential(chunk)
+    quad = AngularQuadrature(
+        theta_X=None if "cos_theta_X" not in raw_q else np.arccos(raw_q["cos_theta_X"]),
+        theta_weights_X=raw_q.get("w_theta_X"),
+        theta_Y=None if "cos_theta_Y" not in raw_q else np.arccos(raw_q["cos_theta_Y"]),
+        theta_weights_Y=raw_q.get("w_theta_Y"),
+        phi=raw_q.get("phi"),
+        phi_weights=raw_q.get("w_phi"),
     )
+    return quad, raw_q
 
 
 def prepare_potential(
@@ -153,23 +239,7 @@ def prepare_potential(
         )
 
     bounds, steps, sectors, radial = _potential_radial_grid(boundaries, half_steps)
-    coords: list[tuple[str, NDArray[np.float64]]] = []
-    weights: list[tuple[str, NDArray[np.float64]]] = []
-    if mon_X.is_diatom:
-        coords.append(("r_X", mon_X.vib.grids))
-    if mon_Y.is_diatom:
-        coords.append(("r_Y", mon_Y.vib.grids))
-    if mon_X.is_diatom:
-        coords.append(("cos_theta_X", raw_q["cos_theta_X"]))
-        weights.append(("theta_X", raw_q["w_theta_X"]))
-    if mon_Y.is_diatom:
-        coords.append(("cos_theta_Y", raw_q["cos_theta_Y"]))
-        weights.append(("theta_Y", raw_q["w_theta_Y"]))
-    if mon_X.is_diatom and mon_Y.is_diatom:
-        coords.append(("phi", raw_q["phi"]))
-        weights.append(("phi", raw_q["w_phi"]))
-    if isinstance(potential, SpinResolvedPES):
-        coords.extend(_spin_coordinates(potential))
+    coords, weights = _grid_metadata(mon_X, mon_Y, potential, raw_q)
 
     return build_potential_grid(
         bounds,
@@ -177,8 +247,8 @@ def prepare_potential(
         sectors,
         radial,
         _SCATTERING_TYPE,
-        tuple(coords),
-        tuple(weights),
+        coords,
+        weights,
         lambda batch: _evaluate_raw(mon_X, mon_Y, potential, batch, quad, molecule_exchange=basis.molecule_exchange, processes=processes),
         storage=storage,
         memory_mb=memory_mb,
@@ -207,47 +277,22 @@ def build_hamiltonian(
     if potential_grid is None:
         quad, raw_q = _build_quadrature(mon_X, mon_Y, n_theta=n_theta, n_theta_X=n_theta_X, n_theta_Y=n_theta_Y, n_phi=n_phi)
     else:
-        _require_type(potential_grid, _SCATTERING_TYPE)
-        raw_q = {}
-        if mon_X.is_diatom:
-            actual = potential_grid.coordinate("r_X")
-            if actual.shape != mon_X.vib.grids.shape or not np.allclose(actual, mon_X.vib.grids, rtol=0.0, atol=1e-14):
-                raise ValueError("Cached r_X grid does not match monomer_X vibrational grid")
-            raw_q["cos_theta_X"] = potential_grid.coordinate("cos_theta_X")
-            raw_q["w_theta_X"] = potential_grid.weight("theta_X")
-        if mon_Y.is_diatom:
-            actual = potential_grid.coordinate("r_Y")
-            if actual.shape != mon_Y.vib.grids.shape or not np.allclose(actual, mon_Y.vib.grids, rtol=0.0, atol=1e-14):
-                raise ValueError("Cached r_Y grid does not match monomer_Y vibrational grid")
-            raw_q["cos_theta_Y"] = potential_grid.coordinate("cos_theta_Y")
-            raw_q["w_theta_Y"] = potential_grid.weight("theta_Y")
-        if mon_X.is_diatom and mon_Y.is_diatom:
-            raw_q["phi"] = potential_grid.coordinate("phi")
-            raw_q["w_phi"] = potential_grid.weight("phi")
-        if isinstance(potential, SpinResolvedPES):
-            for name, expected in _spin_coordinates(potential):
-                if not np.array_equal(potential_grid.coordinate(name), expected):
-                    raise ValueError(f"Cached electronic-axis order for {name} does not match the PES")
-        elif basis.molecule_exchange and mon_X.is_diatom and mon_Y.is_diatom:
-            validate_exchange_potential(cast(NDArray[np.float64], potential_grid.values))
-        quad = AngularQuadrature(
-            theta_X=None if "cos_theta_X" not in raw_q else np.arccos(raw_q["cos_theta_X"]),
-            theta_weights_X=raw_q.get("w_theta_X"),
-            theta_Y=None if "cos_theta_Y" not in raw_q else np.arccos(raw_q["cos_theta_Y"]),
-            theta_weights_Y=raw_q.get("w_theta_Y"),
-            phi=raw_q.get("phi"),
-            phi_weights=raw_q.get("w_phi"),
-        )
+        if potential_grid.scattering_type not in (_SCATTERING_TYPE, ScatteringType.DIATOM_DIATOM_ELECTRIC):
+            _require_type(potential_grid, _SCATTERING_TYPE)
+        quad, raw_q = _quadrature_from_potential_grid(potential_grid, mon_X, mon_Y, potential, molecule_exchange=basis.molecule_exchange)
 
     if basis.molecule_exchange and mon_X.is_diatom and mon_Y.is_diatom:
         validate_exchange_quadrature(
             mon_X.vib.grids, mon_Y.vib.grids, raw_q["cos_theta_X"], raw_q["cos_theta_Y"], raw_q["w_theta_X"], raw_q["w_theta_Y"]
         )
 
-    options = (
-        dict(two_total_spins=potential.two_total_spins, orbital_states=potential.orbital_states) if isinstance(potential, SpinResolvedPES) else {}
+    spin_resolved = isinstance(potential, SpinResolvedPES)
+    prepared = vmat.prepare_spin_vbasis(
+        basis,
+        quad,
+        two_total_spins=potential.two_total_spins if spin_resolved else None,
+        orbital_states=potential.orbital_states if spin_resolved else None,
     )
-    prepared = vmat.prepare_spin_vbasis(basis, quad, **options)
 
     # Optional V_ele_ele (§5.2)
     ele_ele_coeff = float(system.dd_ele_ele_coeff or 0.0)
@@ -306,7 +351,7 @@ def build_hamiltonian(
             out.append(mat)
         return tuple(out)
 
-    grid_size = (prod(prepared.grid_shape) if prepared.grid_shape else 1) * (prod(prepared.electronic_shape) if options else 1)
+    grid_size = (prod(prepared.grid_shape) if prepared.grid_shape else 1) * (prod(prepared.electronic_shape) if spin_resolved else 1)
     return ScattHamiltonian(
         basis=basis,
         reduced_mass=system.reduced_mass,

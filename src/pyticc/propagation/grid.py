@@ -102,6 +102,7 @@ def iter_radial_windows(
     state_matrix_elements: int | None = None,
     matrix_elements_per_point: int | None = None,
     state_itemsize: int = 8,
+    matrix_itemsize: int = 8,
 ) -> Iterator[tuple[tuple[RadialSector, ...], NDArray[np.float64]]]:
     """
     Yield memory-bounded radial windows and their unique propagation points.
@@ -143,6 +144,7 @@ def iter_radial_windows(
         state_matrix_elements=state_matrix_elements,
         matrix_elements_per_point=matrix_elements_per_point,
         state_itemsize=state_itemsize,
+        matrix_itemsize=matrix_itemsize,
     )
     logger.trace(f"Using {ceil(n_sector / window_size)} radial windows of at most {window_size} sectors")
 
@@ -167,6 +169,7 @@ def radial_window_size(
     state_matrix_elements: int | None = None,
     matrix_elements_per_point: int | None = None,
     state_itemsize: int = 8,
+    matrix_itemsize: int = 8,
 ) -> int:
     """Return the conservative number of sectors in one radial window.
 
@@ -195,12 +198,12 @@ def radial_window_size(
     largest_matrix = n_channel**2
     resident_elements = largest_matrix if state_matrix_elements is None else state_matrix_elements
     point_elements = largest_matrix if matrix_elements_per_point is None else matrix_elements_per_point
-    if resident_elements < 1 or point_elements < 1 or state_itemsize < 1:
+    if resident_elements < 1 or point_elements < 1 or state_itemsize < 1 or matrix_itemsize < 1:
         raise ValueError("Matrix element counts must be positive")
     budget = int(memory_limit_mb * _MEBIBYTE)
     resident_bytes = 4 * state_itemsize * n_energy * resident_elements
-    initial_point_bytes = 8 * (n_grid + 3 * point_elements)
-    sector_bytes = 16 * n_grid + 128 * point_elements
+    initial_point_bytes = 8 * n_grid + 3 * matrix_itemsize * point_elements
+    sector_bytes = 16 * n_grid + 16 * matrix_itemsize * point_elements
     available = max(0, budget - resident_bytes - initial_point_bytes)
     estimated = max(1, available // max(1, sector_bytes))
     return min(n_sector, _MAX_SECTORS_PER_WINDOW, estimated)

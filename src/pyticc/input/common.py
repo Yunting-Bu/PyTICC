@@ -9,7 +9,7 @@ from pyticc.basis.monomer import DiatomBasis, prepare_Diatom
 from pyticc.constants import CM2AU
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.pes.adiabatic import MonomerPES
-from pyticc.propagation.config import Propagation, PropagationMode
+from pyticc.propagation.config import InelasticBoundary, Propagation, PropagationMode
 from pyticc.system import Approx, element_masses_au, reduced_mass
 
 TomlTable = dict[str, Any]
@@ -117,6 +117,7 @@ def propagation(config: TomlTable) -> Propagation:
         memory_mb=float(values.get("memory_limit_mb", 512.0)),
         device=values.get("device", "auto"),
         print_verbose=values.get("print_verbose", False),
+        inelastic_boundary=cast(InelasticBoundary, values.get("inelastic_boundary", "auto")),
     )
 
 
