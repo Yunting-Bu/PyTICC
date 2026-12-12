@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from math import sqrt
@@ -98,6 +98,45 @@ def _two_K_min(monomer_X: SpinMonomerBasis, monomer_Y: SpinMonomerBasis, a: ALab
 def _two_K_values(monomer_X: SpinMonomerBasis, monomer_Y: SpinMonomerBasis, a: ALabel, two_J: int, parity: int) -> range:
     two_K_min = _two_K_min(monomer_X, monomer_Y, a, two_J, parity)
     return range(two_K_min, min(two_J, a.two_fXY) + 1, 2)
+
+
+def _build_jp_k_terms(
+    monomer_X: SpinMonomerBasis,
+    monomer_Y: SpinMonomerBasis,
+    block_states: Sequence[SFCoupledChannel],
+    two_J: int,
+    parity: int,
+    a_map: Mapping[ALabel, int],
+    bf_set: set[BFChannel] | None = None,
+) -> tuple[KTerm, ...]:
+    """Build fixed-two_K T-tilde terms for one (two_J, parity) coupled block."""
+    by_k: dict[int, tuple[list[int], list[int], list[float]]] = {}
+    for local_row, state in enumerate(block_states):
+        two_L = 2 * state.l
+        a_idx = a_map[state.a]
+        for two_K in _two_K_values(monomer_X, monomer_Y, state.a, two_J, parity):
+            if bf_set is not None:
+                bf_set.add(BFChannel(state.a, two_K, two_J, parity))
+            delta_K0 = 1.0 if two_K == 0 else 0.0
+            norm = sqrt(2.0 * (two_L + 1) / ((1.0 + delta_K0) * (two_J + 1)))
+            t_val = norm * clebsch_gordan_half(state.a.two_fXY, two_K, two_L, 0, two_J)
+            if t_val != 0.0:
+                rows_list, a_list, t_list = by_k.setdefault(two_K, ([], [], []))
+                rows_list.append(local_row)
+                a_list.append(a_idx)
+                t_list.append(t_val)
+
+    n_block = len(block_states)
+    return tuple(
+        KTerm(
+            two_K=two_K,
+            local_rows=np.asarray(rows_list, dtype=np.intp),
+            a_indices=np.asarray(a_list, dtype=np.intp),
+            t_values=np.asarray(t_list, dtype=np.float64),
+            is_full_rows=len(rows_list) == n_block and rows_list == list(range(n_block)),
+        )
+        for two_K, (rows_list, a_list, t_list) in sorted(by_k.items())
+    )
 
 
 @dataclass(frozen=True)
@@ -314,32 +353,8 @@ def build_electric_transform(
         block_states = coupled[start:stop]
 
         # Build K-terms for T-tilde in this (two_J, parity) block.
-        by_k: dict[int, tuple[list[int], list[int], list[float]]] = {}
-        for local_row, state in enumerate(block_states):
-            two_L = 2 * state.l
-            a_idx = a_map[state.a]
-            for two_K in _two_K_values(monomer_X, monomer_Y, state.a, two_J, parity):
-                bf_set.add(BFChannel(state.a, two_K, two_J, parity))
-                delta_K0 = 1.0 if two_K == 0 else 0.0
-                norm = sqrt(2.0 * (two_L + 1) / ((1.0 + delta_K0) * (two_J + 1)))
-                t_val = norm * clebsch_gordan_half(state.a.two_fXY, two_K, two_L, 0, two_J)
-                if t_val != 0.0:
-                    rows_list, a_list, t_list = by_k.setdefault(two_K, ([], [], []))
-                    rows_list.append(local_row)
-                    a_list.append(a_idx)
-                    t_list.append(t_val)
-
         n_block = len(block_states)
-        k_terms = tuple(
-            KTerm(
-                two_K=two_K,
-                local_rows=np.asarray(rows_list, dtype=np.intp),
-                a_indices=np.asarray(a_list, dtype=np.intp),
-                t_values=np.asarray(t_list, dtype=np.float64),
-                is_full_rows=len(rows_list) == n_block and rows_list == list(range(n_block)),
-            )
-            for two_K, (rows_list, a_list, t_list) in sorted(by_k.items())
-        )
+        k_terms = _build_jp_k_terms(monomer_X, monomer_Y, block_states, two_J, parity, a_map, bf_set=bf_set)
 
         # Build contiguous L-blocks of U in this (two_J, parity) block.
         l_blocks: list[LBlock] = []
@@ -962,3 +977,452 @@ def reflection_eigenbasis(matrix: NDArray[np.float64], *, atol: float = 1e-10) -
     plus = np.column_stack(plus_list) if plus_list else np.empty((n, 0), dtype=np.float64)
     minus = np.column_stack(minus_list) if minus_list else np.empty((n, 0), dtype=np.float64)
     return plus, minus
+
+
+# ----------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class SharedJPBlock:
+    """Field-independent (two_J, parity) union block for V^K -> V_c contraction."""
+
+    two_J: int
+    parity: int
+    n_coupled: int
+    k_terms: tuple[KTerm, ...]
+
+
+@dataclass(frozen=True)
+class FieldJPEntry:
+    """One field's L-blocks mapped onto a SharedJPBlock's contiguous row layout."""
+
+    jp_index: int
+    l_blocks: tuple[LBlock, ...]
+
+
+@dataclass(frozen=True)
+class FieldDressedProjection:
+    """One field's U-contraction plan consuming shared V_c blocks."""
+
+    n_channel: int
+    jp_entries: tuple[FieldJPEntry, ...]
+    diag_slices: tuple[tuple[int, int], ...]
+    inv_perm: NDArray[np.intp]
+
+
+@dataclass(frozen=True)
+class SharedCoupledPlan:
+    """Cross-field shared V^K -> V_c plan and per-field V_c -> V_d projections."""
+
+    monomer_X: SpinMonomerBasis
+    monomer_Y: SpinMonomerBasis
+    a_labels: tuple[ALabel, ...]
+    jp_blocks: tuple[SharedJPBlock, ...]
+    fields: tuple[FieldDressedProjection, ...]
+
+    @property
+    def vc_elements_per_point(self) -> int:
+        return sum(block.n_coupled**2 for block in self.jp_blocks)
+
+
+def build_shared_coupled_plan(
+    transforms: Sequence[ElectricTransformBasis],
+    a_labels: tuple[ALabel, ...],
+) -> SharedCoupledPlan:
+    """Build one union (two_J, parity) V_c plan shared across multiple field strengths."""
+    if not transforms:
+        raise ValueError("At least one electric transform is required")
+    monomer_X = transforms[0].monomer_X
+    monomer_Y = transforms[0].monomer_Y
+    for item in transforms[1:]:
+        if item.monomer_X is not monomer_X or item.monomer_Y is not monomer_Y:
+            raise ValueError("All transforms in a shared coupled plan must use the same field-free monomers")
+
+    a_map = {label: i for i, label in enumerate(a_labels)}
+
+    # Collect union coupled states per (two_J, parity) across all fields.
+    union_states_by_jp: dict[tuple[int, int], set[SFCoupledChannel]] = {}
+    for transform in transforms:
+        for block in transform.jp_blocks:
+            block_states = transform.coupled[block.coupled_slice]
+            key = (block.two_J, block.parity)
+            bucket = union_states_by_jp.setdefault(key, set())
+            for lb in block.l_blocks:
+                bucket.update(block_states[lb.row_slice])
+
+    ordered_jps = sorted(union_states_by_jp)
+    jp_index_map = {key: idx for idx, key in enumerate(ordered_jps)}
+    shared_jp_blocks: list[SharedJPBlock] = []
+    union_l_slices: list[dict[int, slice]] = []
+    union_l_pos: list[dict[int, dict[SFCoupledChannel, int]]] = []
+    union_l_states: list[dict[int, tuple[SFCoupledChannel, ...]]] = []
+
+    for two_J, parity in ordered_jps:
+        states = tuple(sorted(union_states_by_jp[(two_J, parity)], key=lambda s: (s.l, s.a)))
+        k_terms = _build_jp_k_terms(monomer_X, monomer_Y, states, two_J, parity, a_map)
+        shared_jp_blocks.append(SharedJPBlock(two_J=two_J, parity=parity, n_coupled=len(states), k_terms=k_terms))
+
+        l_slices: dict[int, slice] = {}
+        l_pos: dict[int, dict[SFCoupledChannel, int]] = {}
+        l_states: dict[int, tuple[SFCoupledChannel, ...]] = {}
+        start = 0
+        n_states = len(states)
+        while start < n_states:
+            ell = states[start].l
+            stop = start + 1
+            while stop < n_states and states[stop].l == ell:
+                stop += 1
+            slice_states = states[start:stop]
+            l_slices[ell] = slice(start, stop)
+            l_pos[ell] = {state: idx for idx, state in enumerate(slice_states)}
+            l_states[ell] = slice_states
+            start = stop
+        union_l_slices.append(l_slices)
+        union_l_pos.append(l_pos)
+        union_l_states.append(l_states)
+
+    # Map each field's LBlocks onto the union (two_J, parity, l) contiguous slices.
+    field_projections: list[FieldDressedProjection] = []
+    for transform in transforms:
+        entries: list[FieldJPEntry] = []
+        diag_slices_set: set[tuple[int, int]] = set()
+        for block in transform.jp_blocks:
+            jp_idx = jp_index_map[(block.two_J, block.parity)]
+            block_states = transform.coupled[block.coupled_slice]
+            mapped_l_blocks: list[LBlock] = []
+            for lb in block.l_blocks:
+                ell = lb.l
+                u_slice = union_l_slices[jp_idx][ell]
+                u_states = union_l_states[jp_idx][ell]
+                src_states = block_states[lb.row_slice]
+                if src_states == u_states:
+                    u_mat = lb.u_matrix
+                else:
+                    pos_map = union_l_pos[jp_idx][ell]
+                    rows = np.fromiter((pos_map[state] for state in src_states), dtype=np.intp, count=len(src_states))
+                    u_mat = np.zeros((len(u_states), lb.u_matrix.shape[1]), dtype=np.float64)
+                    u_mat[rows, :] = lb.u_matrix
+                    u_mat.setflags(write=False)
+                mapped_l_blocks.append(
+                    LBlock(
+                        l=ell,
+                        row_slice=u_slice,
+                        col_slice=lb.col_slice,
+                        channel_cols=lb.channel_cols,
+                        u_matrix=u_mat,
+                    )
+                )
+                diag_slices_set.add((lb.col_slice.start, lb.col_slice.stop))
+            entries.append(FieldJPEntry(jp_index=jp_idx, l_blocks=tuple(mapped_l_blocks)))
+        field_projections.append(
+            FieldDressedProjection(
+                n_channel=transform.n_channel,
+                jp_entries=tuple(entries),
+                diag_slices=tuple(sorted(diag_slices_set)),
+                inv_perm=transform._channel_inv_perm,
+            )
+        )
+
+    return SharedCoupledPlan(
+        monomer_X=monomer_X,
+        monomer_Y=monomer_Y,
+        a_labels=a_labels,
+        jp_blocks=tuple(shared_jp_blocks),
+        fields=tuple(field_projections),
+    )
+
+
+def assemble_shared_coupled_blocks(
+    plan: SharedCoupledPlan,
+    vk: BFVKMatrices,
+) -> tuple[NDArray[np.float64] | NDArray[np.complex128], ...]:
+    """Contract BF V^K blocks into shared field-independent (two_J, parity) V_c blocks once."""
+    if vk.monomer_X is not plan.monomer_X or vk.monomer_Y is not plan.monomer_Y:
+        raise ValueError("BF V^K matrices and the shared plan must use the same field-free monomers")
+    if not plan.jp_blocks:
+        return ()
+
+    if vk.a_labels is plan.a_labels or vk.a_labels == plan.a_labels:
+        p_to_vk_a = np.arange(len(plan.a_labels), dtype=np.intp)
+    else:
+        a_map = {label: i for i, label in enumerate(vk.a_labels)}
+        p_to_vk_a = np.asarray([a_map[label] for label in plan.a_labels], dtype=np.intp)
+
+    required_K = {term.two_K for block in plan.jp_blocks for term in block.k_terms}
+    matrices = {two_K: np.asarray(vk.matrices[two_K]) for two_K in required_K}
+    sample = next(iter(matrices.values()))
+    batched = sample.ndim == 3
+    n_radial = sample.shape[0] if batched else 1
+    dtype = np.result_type(*[arr.dtype for arr in matrices.values()])
+    is_complex = np.issubdtype(dtype, np.complexfloating)
+
+    vk_batched: dict[int, NDArray[np.float64] | NDArray[np.complex128]] = {}
+    vk_index_map: dict[int, NDArray[np.intp]] = {}
+    for two_K, arr in matrices.items():
+        present = None if vk.a_indices_by_K is None else vk.a_indices_by_K.get(two_K)
+        if present is None:
+            vk_index_map[two_K] = p_to_vk_a
+        else:
+            lookup = np.full(len(vk.a_labels), -1, dtype=np.intp)
+            lookup[present] = np.arange(present.size, dtype=np.intp)
+            vk_index_map[two_K] = lookup[p_to_vk_a]
+        vk_batched[two_K] = arr if batched else arr[None, :, :]
+
+    vc_blocks: list[NDArray[np.float64] | NDArray[np.complex128]] = []
+    for block in plan.jp_blocks:
+        n_b = block.n_coupled
+        vc_b = np.zeros((n_radial, n_b, n_b), dtype=dtype)
+        for term in block.k_terms:
+            mat = vk_batched[term.two_K]
+            mat_idx = vk_index_map[term.two_K][term.a_indices]
+            sub = mat[:, mat_idx[:, None], mat_idx[None, :]]
+            scaled = term.t_values[None, :, None] * sub * term.t_values[None, None, :]
+            if term.is_full_rows:
+                vc_b += scaled
+            else:
+                vc_b[:, term.local_rows[:, None], term.local_rows[None, :]] += scaled
+        conj_t = vc_b.conj().swapaxes(-1, -2) if is_complex else vc_b.swapaxes(-1, -2)
+        vc_b = 0.5 * (vc_b + conj_t)
+        vc_blocks.append(vc_b)
+    return tuple(vc_blocks)
+
+
+def assemble_dressed_from_coupled(
+    field_proj: FieldDressedProjection,
+    vc_blocks: tuple[NDArray[np.float64] | NDArray[np.complex128], ...],
+) -> NDArray[np.float64] | NDArray[np.complex128]:
+    """Assemble one field's V_d = U^dagger V_c U from precomputed shared V_c blocks."""
+    n_radial = vc_blocks[0].shape[0] if vc_blocks else 0
+    dtype = vc_blocks[0].dtype if vc_blocks else np.dtype(np.float64)
+    is_complex = np.issubdtype(dtype, np.complexfloating)
+    n_ch = field_proj.n_channel
+    vd_perm = np.zeros((n_radial, n_ch, n_ch), dtype=dtype)
+
+    for entry in field_proj.jp_entries:
+        vc_b = vc_blocks[entry.jp_index]
+        x_blocks = [vc_b[:, :, lb.row_slice] @ lb.u_matrix for lb in entry.l_blocks]
+        for i_l, lb_left in enumerate(entry.l_blocks):
+            u_left_t = lb_left.u_matrix.T
+            sl_l = lb_left.col_slice
+            rows_l = lb_left.row_slice
+            for j_l in range(i_l + 1):
+                contrib = u_left_t @ x_blocks[j_l][:, rows_l, :]
+                if i_l == j_l:
+                    vd_perm[:, sl_l, sl_l] += contrib
+                else:
+                    sl_r = entry.l_blocks[j_l].col_slice
+                    vd_perm[:, sl_l, sl_r] += contrib
+                    partner = contrib.conj() if is_complex else contrib
+                    vd_perm[:, sl_r, sl_l] += partner.swapaxes(-1, -2)
+
+    for start_l, stop_l in field_proj.diag_slices:
+        sl = slice(start_l, stop_l)
+        diag_block = vd_perm[:, sl, sl]
+        conj_t = diag_block.conj().swapaxes(-1, -2) if is_complex else diag_block.swapaxes(-1, -2)
+        vd_perm[:, sl, sl] = 0.5 * (diag_block + conj_t)
+
+    inv_perm = field_proj.inv_perm
+    if np.array_equal(inv_perm, np.arange(n_ch)):
+        return vd_perm
+    vd = np.empty_like(vd_perm)
+    scratch = np.empty((n_ch, n_ch), dtype=dtype)
+    for radial_idx in range(n_radial):
+        np.take(vd_perm[radial_idx], inv_perm, axis=0, out=scratch)
+        np.take(scratch, inv_perm, axis=1, out=vd[radial_idx])
+    return vd
+
+
+@dataclass(frozen=True)
+class FieldDressedProjectionDevice:
+    """Device-resident per-field U contraction compiled against shared V_c blocks."""
+
+    n_channel: int
+    has_inv_perm: bool
+    assemble_vd_chunk: Callable[[tuple[jax.Array, ...]], jax.Array] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class SharedCoupledPlanDevice:
+    """Device-resident shared V^K -> V_c and per-field V_c -> V_d compiled kernels."""
+
+    k_order: tuple[int, ...]
+    vc_elements_per_point: int
+    assemble_vc_chunk: Callable[[tuple[jax.Array, ...]], tuple[jax.Array, ...]] = field(repr=False)
+    fields: tuple[FieldDressedProjectionDevice, ...]
+
+
+def device_shared_coupled_plan(
+    plan: SharedCoupledPlan,
+    a_indices_by_K: Mapping[int, NDArray[np.intp]],
+    device: JaxDevice,
+) -> SharedCoupledPlanDevice:
+    """Place shared V_c and per-field U arrays on device and build fused XLA chunk kernels."""
+    n_a_global = len(plan.a_labels)
+    k_order = tuple(sorted(a_indices_by_K.keys()))
+    k_pos = {two_K: i for i, two_K in enumerate(k_order)}
+    index_maps: dict[int, NDArray[np.intp]] = {}
+    for two_K, present in a_indices_by_K.items():
+        lookup = np.full(n_a_global, -1, dtype=np.intp)
+        lookup[present] = np.arange(present.size, dtype=np.intp)
+        index_maps[two_K] = lookup
+
+    dev_jp_specs: list[tuple[int, tuple[_DeviceKTerm, ...]]] = []
+    for block in plan.jp_blocks:
+        dev_k_terms = tuple(
+            _DeviceKTerm(
+                two_K=term.two_K,
+                mat_idx=jax.device_put(index_maps[term.two_K][term.a_indices].astype(np.int64), device),
+                t_values=jax.device_put(term.t_values, device),
+                local_rows=jax.device_put(term.local_rows.astype(np.int64), device),
+                is_full_rows=term.is_full_rows,
+            )
+            for term in block.k_terms
+        )
+        dev_jp_specs.append((block.n_coupled, dev_k_terms))
+    dev_jp_tuple = tuple(dev_jp_specs)
+
+    @jax.jit
+    def _assemble_vc_chunk(vk_tuple: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
+        n_radial = vk_tuple[0].shape[0]
+        dtype = jnp.result_type(*vk_tuple)
+        is_complex = jnp.issubdtype(dtype, jnp.complexfloating)
+        out: list[jax.Array] = []
+        for n_coupled, k_terms in dev_jp_tuple:
+            vc_b = jnp.zeros((n_radial, n_coupled, n_coupled), dtype=dtype)
+            for term in k_terms:
+                mat = vk_tuple[k_pos[term.two_K]]
+                sub = mat[:, term.mat_idx[:, None], term.mat_idx[None, :]]
+                scaled = term.t_values[None, :, None] * sub * term.t_values[None, None, :]
+                if term.is_full_rows:
+                    vc_b = vc_b + scaled
+                else:
+                    vc_b = vc_b.at[:, term.local_rows[:, None], term.local_rows[None, :]].add(scaled)
+            conj_t = (jnp.conj(vc_b) if is_complex else vc_b).swapaxes(-1, -2)
+            out.append(0.5 * (vc_b + conj_t))
+        return tuple(out)
+
+    def _build_field_device(fp: FieldDressedProjection) -> FieldDressedProjectionDevice:
+        dev_entries = tuple(
+            (
+                entry.jp_index,
+                tuple(
+                    _DeviceLBlock(
+                        row_slice=lb.row_slice,
+                        col_slice=lb.col_slice,
+                        u_matrix=jax.device_put(lb.u_matrix, device),
+                        u_transpose=jax.device_put(np.ascontiguousarray(lb.u_matrix.T), device),
+                    )
+                    for lb in entry.l_blocks
+                ),
+            )
+            for entry in fp.jp_entries
+        )
+        inv_perm = None if np.array_equal(fp.inv_perm, np.arange(fp.n_channel)) else jax.device_put(fp.inv_perm.astype(np.int64), device)
+        diag_slices = fp.diag_slices
+        n_channel = fp.n_channel
+
+        @jax.jit
+        def _assemble_vd_chunk(vc_tuple: tuple[jax.Array, ...]) -> jax.Array:
+            n_radial = vc_tuple[0].shape[0]
+            dtype = vc_tuple[0].dtype
+            is_complex = jnp.issubdtype(dtype, jnp.complexfloating)
+            vd_perm = jnp.zeros((n_radial, n_channel, n_channel), dtype=dtype)
+            for jp_index, l_blocks in dev_entries:
+                vc_b = vc_tuple[jp_index]
+                x_blocks = [vc_b[:, :, lb.row_slice] @ lb.u_matrix for lb in l_blocks]
+                for i_l, lb_left in enumerate(l_blocks):
+                    sl_l = lb_left.col_slice
+                    rows_l = lb_left.row_slice
+                    for j_l in range(i_l + 1):
+                        contrib = lb_left.u_transpose @ x_blocks[j_l][:, rows_l, :]
+                        if i_l == j_l:
+                            vd_perm = vd_perm.at[:, sl_l, sl_l].add(contrib)
+                        else:
+                            sl_r = l_blocks[j_l].col_slice
+                            vd_perm = vd_perm.at[:, sl_l, sl_r].add(contrib)
+                            partner = jnp.conj(contrib) if is_complex else contrib
+                            vd_perm = vd_perm.at[:, sl_r, sl_l].add(partner.swapaxes(-1, -2))
+            for start_l, stop_l in diag_slices:
+                sl = slice(start_l, stop_l)
+                diag_block = vd_perm[:, sl, sl]
+                conj_t = (jnp.conj(diag_block) if is_complex else diag_block).swapaxes(-1, -2)
+                vd_perm = vd_perm.at[:, sl, sl].set(0.5 * (diag_block + conj_t))
+            if inv_perm is None:
+                return vd_perm
+            return vd_perm[:, inv_perm[:, None], inv_perm[None, :]]
+
+        return FieldDressedProjectionDevice(
+            n_channel=n_channel,
+            has_inv_perm=inv_perm is not None,
+            assemble_vd_chunk=_assemble_vd_chunk,
+        )
+
+    dev_fields = tuple(_build_field_device(fp) for fp in plan.fields)
+    return SharedCoupledPlanDevice(
+        k_order=k_order,
+        vc_elements_per_point=plan.vc_elements_per_point,
+        assemble_vc_chunk=_assemble_vc_chunk,
+        fields=dev_fields,
+    )
+
+
+def assemble_shared_coupled_blocks_device(
+    handle: SharedCoupledPlanDevice,
+    vk_device: Mapping[int, jax.Array],
+) -> tuple[jax.Array, ...]:
+    """Assemble shared V_c blocks on a JAX device in VRAM-bounded fused XLA chunks."""
+    if not handle.k_order:
+        return ()
+    vk_tuple = tuple(vk_device[two_K] for two_K in handle.k_order)
+    n_radial = vk_tuple[0].shape[0]
+    if n_radial == 0:
+        return handle.assemble_vc_chunk(vk_tuple)
+    dtype = jnp.result_type(*vk_tuple)
+    itemsize = np.dtype(dtype).itemsize
+
+    from pyticc.matrix.interaction.projection import kernel_budget_bytes
+
+    budget = kernel_budget_bytes()
+    bytes_per_r = max(1, 2 * handle.vc_elements_per_point * itemsize)
+    radial_chunk = max(1, min(n_radial, budget // bytes_per_r))
+    if radial_chunk >= n_radial:
+        return handle.assemble_vc_chunk(vk_tuple)
+
+    parts: list[tuple[jax.Array, ...]] = []
+    for start in range(0, n_radial, radial_chunk):
+        stop = min(start + radial_chunk, n_radial)
+        chunk = handle.assemble_vc_chunk(tuple(arr[start:stop] for arr in vk_tuple))
+        for arr in chunk:
+            arr.block_until_ready()
+        parts.append(chunk)
+    return tuple(jnp.concatenate([p[idx] for p in parts], axis=0) for idx in range(len(parts[0])))
+
+
+def assemble_dressed_from_coupled_device(
+    field_handle: FieldDressedProjectionDevice,
+    vc_device: tuple[jax.Array, ...],
+    device: JaxDevice,
+) -> jax.Array:
+    """Assemble one field's V_d on a JAX device from shared V_c blocks within budget."""
+    if not vc_device:
+        return jnp.zeros((0, field_handle.n_channel, field_handle.n_channel), dtype=jnp.float64, device=device)
+    n_radial = vc_device[0].shape[0]
+    dtype = vc_device[0].dtype
+    if n_radial == 0:
+        return jnp.zeros((0, field_handle.n_channel, field_handle.n_channel), dtype=dtype, device=device)
+    itemsize = np.dtype(dtype).itemsize
+
+    from pyticc.matrix.interaction.projection import kernel_budget_bytes
+
+    budget = kernel_budget_bytes()
+    perm_factor = 2 if field_handle.has_inv_perm else 1
+    bytes_per_r = max(1, perm_factor * field_handle.n_channel**2 * itemsize)
+    radial_chunk = max(1, min(n_radial, budget // bytes_per_r))
+    if radial_chunk >= n_radial:
+        return field_handle.assemble_vd_chunk(vc_device)
+
+    vd = jnp.empty((n_radial, field_handle.n_channel, field_handle.n_channel), dtype=dtype, device=device)
+    for start in range(0, n_radial, radial_chunk):
+        stop = min(start + radial_chunk, n_radial)
+        chunk = field_handle.assemble_vd_chunk(tuple(arr[start:stop] for arr in vc_device))
+        vd = _set_vd_slice_device(vd, start, chunk)
+        vd.block_until_ready()
+    return vd

@@ -1,3 +1,4 @@
+from math import isfinite
 from typing import Final, Literal, TypeAlias
 
 # Energy
@@ -44,6 +45,39 @@ def energy_to_au(value: float, unit: EnergyUnit) -> float:
         converted: float - value in Hartree
     """
     return float(value) * ENERGY_TO_AU[unit]
+
+
+# ----------------------------------------------------------------------------------------
+# Electric field (2022 CODATA: E_h / (e a_0) = 5.14220675112e11 V/m).
+AU2KVCM = 5.14220675112e6
+KVCM2AU = 1.0 / AU2KVCM
+
+ElectricFieldUnit: TypeAlias = Literal["au", "kV/cm", "KV/cm"]
+
+
+def electric_field_to_au(value: float, unit: ElectricFieldUnit = "au") -> float:
+    r"""Convert a signed electric field to atomic units.
+
+    Formula:
+        E_au = E_kV/cm * 10^5 / (5.14220675112 * 10^11).
+
+    Inputs:
+        value: float - finite field component along SF-Z in the selected unit
+        unit: ElectricFieldUnit - au or kV/cm (also written KV/cm)
+
+    Returns:
+        converted: float - signed field component in atomic units
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"electric_strength must be a finite real number, but got {value!r}")
+    strength = float(value)
+    if not isfinite(strength):
+        raise ValueError(f"electric_strength must be finite, but got {value!r}")
+    if unit == "au":
+        return strength
+    if unit in ("kV/cm", "KV/cm"):
+        return strength * KVCM2AU
+    raise ValueError(f"Unsupported electric field unit {unit!r}; expected 'au' or 'kV/cm'")
 
 
 # ----------------------------------------------------------------------------------------

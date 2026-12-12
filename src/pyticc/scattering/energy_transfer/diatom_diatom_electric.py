@@ -53,7 +53,7 @@ from pyticc.system import Approx, ScatteringType, ScattSystem
 
 @dataclass(frozen=True)
 class ElectricBFVBasis:
-    """Prepared J/M/P-independent BF V^K contraction basis for one transform."""
+    """Prepared J/M/P-independent BF V^K contraction basis for one or more transforms."""
 
     a_labels: tuple[ALabel, ...]
     two_K: tuple[int, ...]
@@ -64,7 +64,7 @@ class ElectricBFVBasis:
 
 
 def prepare_electric_bf_vbasis(
-    transform: ElectricTransformBasis,
+    transform: ElectricTransformBasis | Sequence[ElectricTransformBasis],
     potential: PESWrapper | LambdaPES | SpinResolvedPES,
     *,
     quadrature: AngularQuadrature | None = None,
@@ -83,9 +83,15 @@ def prepare_electric_bf_vbasis(
         covers the unique ``(two_K, a)`` pairs from ``transform.bf``. Each helicity
         can be contracted separately against the same raw PES batch.
     """
-    monomer_X, monomer_Y = transform.monomer_X, transform.monomer_Y
+    transforms = (transform,) if isinstance(transform, ElectricTransformBasis) else tuple(transform)
+    if not transforms:
+        raise ValueError("At least one electric transform is required")
+    monomer_X, monomer_Y = transforms[0].monomer_X, transforms[0].monomer_Y
     if not isinstance(monomer_X, SpinMonomerBasis) or not isinstance(monomer_Y, SpinMonomerBasis):
         raise TypeError("BF V^K preparation requires two SpinMonomerBasis monomers")
+    for item in transforms[1:]:
+        if item.monomer_X is not monomer_X or item.monomer_Y is not monomer_Y:
+            raise ValueError("All electric transforms must use the same field-free monomer objects")
     resolved = as_spin_resolved_pes(potential, monomer_X, monomer_Y) if isinstance(potential, LambdaPES) else potential
 
     if quadrature is not None:
@@ -105,10 +111,12 @@ def prepare_electric_bf_vbasis(
     else:
         quad, _ = _build_quadrature(monomer_X, monomer_Y, n_theta_X=n_theta_X, n_theta_Y=n_theta_Y, n_phi=n_phi)
 
-    a_map = {label: i for i, label in enumerate(transform.a_labels)}
+    a_labels = tuple(sorted({label for item in transforms for label in item.a_labels}))
+    a_map = {label: i for i, label in enumerate(a_labels)}
     by_k: dict[int, set[int]] = {}
-    for state in transform.bf:
-        by_k.setdefault(state.two_K, set()).add(a_map[state.a])
+    for item in transforms:
+        for state in item.bf:
+            by_k.setdefault(state.two_K, set()).add(a_map[state.a])
 
     helicities = tuple(sorted(by_k))
     channels: list[SpinChannel] = []
@@ -121,7 +129,7 @@ def prepare_electric_bf_vbasis(
         k_slices[two_K] = slice(offset, offset + indices.size)
         offset += indices.size
         for a_idx in indices:
-            a = transform.a_labels[int(a_idx)]
+            a = a_labels[int(a_idx)]
             channels.append(
                 SpinChannel(
                     block_X=a.beta_X.block,
@@ -144,13 +152,47 @@ def prepare_electric_bf_vbasis(
         reflect_orbitals=not phi_full,
     )
     return ElectricBFVBasis(
-        a_labels=transform.a_labels,
+        a_labels=a_labels,
         two_K=helicities,
         k_slices=k_slices,
         a_indices_by_K=a_indices_by_K,
         quadrature=quad,
         vbasis=vbasis,
     )
+
+
+def resolve_electric_quadrature(
+    potential_grid: PotentialGrid | None,
+    monomer_X: SpinMonomerBasis,
+    monomer_Y: SpinMonomerBasis,
+    potential: PESWrapper | SpinResolvedPES,
+    *,
+    n_theta_X: int = 15,
+    n_theta_Y: int = 15,
+    n_phi: int = 12,
+    molecule_exchange: int = 0,
+) -> AngularQuadrature:
+    """Validate an optional shared PotentialGrid (AB+CD_electric or SPIN_RESOLVED) and return quadrature."""
+    if potential_grid is None:
+        quad, raw_q = _build_quadrature(monomer_X, monomer_Y, n_theta_X=n_theta_X, n_theta_Y=n_theta_Y, n_phi=n_phi)
+    else:
+        if potential_grid.scattering_type not in (_SCATTERING_TYPE, ScatteringType.SPIN_RESOLVED):
+            _require_type(potential_grid, _SCATTERING_TYPE)
+        quad, raw_q = _quadrature_from_potential_grid(potential_grid, monomer_X, monomer_Y, potential, molecule_exchange=molecule_exchange)
+    if molecule_exchange:
+        validate_exchange_quadrature(
+            monomer_X.vib.grids, monomer_Y.vib.grids, raw_q["cos_theta_X"], raw_q["cos_theta_Y"], raw_q["w_theta_X"], raw_q["w_theta_Y"]
+        )
+    return quad
+
+
+def electric_vbasis_grid_metrics(bf_vbasis: ElectricBFVBasis) -> tuple[int, int]:
+    """Return (potential_grid_size, interaction_itemsize) for window memory planning."""
+    grid_size = prod(bf_vbasis.vbasis.grid_shape) if bf_vbasis.vbasis.grid_shape else 1
+    if not bf_vbasis.vbasis.scalar:
+        grid_size *= prod(bf_vbasis.vbasis.electronic_shape)
+    interaction_itemsize = 8 if bf_vbasis.vbasis.scalar else 16
+    return grid_size, interaction_itemsize
 
 
 def contract_electric_bf_vk(
@@ -302,16 +344,16 @@ def build_hamiltonian(
     mon_Y = cast(DiatomFSElectricBasis, system.monomer_Y).monomer
     potential = _resolve_potential(system)
 
-    if potential_grid is None:
-        quad, raw_q = _build_quadrature(mon_X, mon_Y, n_theta_X=n_theta_X, n_theta_Y=n_theta_Y, n_phi=n_phi)
-    else:
-        if potential_grid.scattering_type not in (_SCATTERING_TYPE, ScatteringType.SPIN_RESOLVED):
-            _require_type(potential_grid, _SCATTERING_TYPE)
-        quad, raw_q = _quadrature_from_potential_grid(potential_grid, mon_X, mon_Y, potential, molecule_exchange=channels.molecule_exchange)
-    if channels.molecule_exchange:
-        validate_exchange_quadrature(
-            mon_X.vib.grids, mon_Y.vib.grids, raw_q["cos_theta_X"], raw_q["cos_theta_Y"], raw_q["w_theta_X"], raw_q["w_theta_Y"]
-        )
+    quad = resolve_electric_quadrature(
+        potential_grid,
+        mon_X,
+        mon_Y,
+        potential,
+        n_theta_X=n_theta_X,
+        n_theta_Y=n_theta_Y,
+        n_phi=n_phi,
+        molecule_exchange=channels.molecule_exchange,
+    )
 
     if channels.n_channel == 0:
 
@@ -323,10 +365,7 @@ def build_hamiltonian(
 
     transform = build_electric_transform(mon_X, mon_Y, channels)
     bf_vbasis = prepare_electric_bf_vbasis(transform, potential, quadrature=quad)
-    grid_size = prod(bf_vbasis.vbasis.grid_shape) if bf_vbasis.vbasis.grid_shape else 1
-    if not bf_vbasis.vbasis.scalar:
-        grid_size *= prod(bf_vbasis.vbasis.electronic_shape)
-    interaction_itemsize = 8 if bf_vbasis.vbasis.scalar else 16
+    grid_size, interaction_itemsize = electric_vbasis_grid_metrics(bf_vbasis)
     vbasis_handles: dict[tuple[str, int], SpinVBasisByKDevice] = {}
     transform_handles: dict[tuple[str, int], ElectricTransformDevice] = {}
 

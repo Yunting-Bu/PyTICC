@@ -11,6 +11,7 @@ from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 
 from pyticc.basis.dvr import phase_fix
+from pyticc.constants import ElectricFieldUnit, electric_field_to_au
 from pyticc.electric import ElectricResponseTable, ElectronicElectricResponseTable, load_response_csv
 from pyticc.spin.monomer import SpinMonomerBasis
 from pyticc.spin.nuclear import w3
@@ -291,13 +292,119 @@ def _dipole_matrix_for_two_m(
 
 
 # ----------------------------------------------------------------------------------------
+def _resolve_response_table(
+    response: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None,
+) -> ElectricResponseTable | ElectronicElectricResponseTable | None:
+    if response is None:
+        return None
+    if isinstance(response, str | Path):
+        return load_response_csv(response)
+    if isinstance(response, ElectricResponseTable | ElectronicElectricResponseTable):
+        return response
+    message = "response must be an ElectricResponseTable, ElectronicElectricResponseTable, a CSV path, or None"
+    logger.error(message)
+    raise TypeError(message)
+
+
+def prepare_dipole_integrals(
+    monomer: SpinMonomerBasis,
+    response: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None,
+) -> NDArray[np.float64]:
+    """Return field-independent vibrational permanent-dipole matrix <v'|mu_z(r)|v>."""
+    if not isinstance(monomer, SpinMonomerBasis) or not monomer.is_diatom:
+        raise TypeError("prepare_dipole_integrals requires a diatomic SpinMonomerBasis")
+    response_table = _resolve_response_table(response)
+    if response_table is None:
+        return np.zeros((monomer.vib.wavefunctions.shape[1], monomer.vib.wavefunctions.shape[1]), dtype=np.float64)
+    grids = monomer.vib.grids
+    if isinstance(response_table, ElectricResponseTable):
+        mu_z = response_table.evaluate(grids).mu_z
+    else:
+        mu_z = response_table.table(response_table.two_lambda_values[0]).evaluate(grids).mu_z
+        for two_lambda in response_table.two_lambda_values[1:]:
+            candidate = response_table.table(two_lambda).evaluate(grids).mu_z
+            if not np.allclose(candidate, mu_z, rtol=1e-12, atol=1e-15):
+                message = "All electronic response components must share the same mu_z in the permanent-dipole model"
+                logger.error(message)
+                raise ValueError(message)
+    wavefunctions = monomer.vib.wavefunctions
+    integral = np.einsum("gv,g,gw->vw", wavefunctions, mu_z, wavefunctions, optimize=True)
+    return 0.5 * (integral + integral.T)
+
+
+@dataclass(frozen=True)
+class PreparedDipoleOperator:
+    """Field-independent permanent-dipole operator for fast multi-field Stark solves."""
+
+    monomer: SpinMonomerBasis = field(repr=False)
+    response_table: ElectricResponseTable | ElectronicElectricResponseTable | None
+    unit_dipoles: NDArray[np.float64]
+    common_reference: float
+    levels_by_two_m: dict[int, tuple[FSElectricLevelRef, ...]]
+    energies_by_two_m: dict[int, NDArray[np.float64]]
+    unit_stark_by_two_m: dict[int, NDArray[np.float64]]
+    has_dipole: bool
+
+
+def prepare_dipole_operator(
+    monomer: SpinMonomerBasis,
+    response: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None,
+) -> PreparedDipoleOperator:
+    """Precompute unit-field fixed-two_m permanent-dipole Stark matrices once across field scans."""
+    if not isinstance(monomer, SpinMonomerBasis) or not monomer.is_diatom:
+        raise TypeError("prepare_dipole_operator requires a diatomic SpinMonomerBasis")
+    if monomer.nuclear is not None:
+        raise ValueError("Fine-structure electric monomer construction currently requires nuclear spin to be omitted")
+    response_table = _resolve_response_table(response)
+    unit_dipoles = prepare_dipole_integrals(monomer, response_table)
+    unit_dipoles.setflags(write=False)
+    level_index, unit_reduced = _reduced_dipole_matrix(monomer, unit_dipoles)
+    has_dipole = bool(np.any(unit_reduced != 0.0))
+    common_reference = min(block.reference_energy for block in monomer.blocks)
+    available_nonneg = tuple(sorted({abs(two_m) for two_m in available_two_m_values(monomer)}))
+
+    levels_by_two_m: dict[int, tuple[FSElectricLevelRef, ...]] = {}
+    energies_by_two_m: dict[int, NDArray[np.float64]] = {}
+    unit_stark_by_two_m: dict[int, NDArray[np.float64]] = {}
+    for abs_two_m in available_nonneg:
+        selected = [
+            (float(block.reference_energy - common_reference) + float(relative), FSElectricLevelRef(block_idx, tau))
+            for block_idx, block in enumerate(monomer.blocks)
+            if abs_two_m <= block.two_f and (block.two_f - abs_two_m) % 2 == 0
+            for tau, relative in enumerate(block.relative_energies)
+        ]
+        selected.sort(key=lambda entry: (entry[0], entry[1].block, entry[1].tau))
+        levels = tuple(entry[1] for entry in selected)
+        energies = np.asarray([entry[0] for entry in selected], dtype=np.float64)
+        energies.setflags(write=False)
+        stark = _dipole_matrix_for_two_m(monomer, levels, level_index, unit_reduced, abs_two_m)
+        stark.setflags(write=False)
+        levels_by_two_m[abs_two_m] = levels
+        energies_by_two_m[abs_two_m] = energies
+        unit_stark_by_two_m[abs_two_m] = stark
+
+    return PreparedDipoleOperator(
+        monomer=monomer,
+        response_table=response_table,
+        unit_dipoles=unit_dipoles,
+        common_reference=common_reference,
+        levels_by_two_m=levels_by_two_m,
+        energies_by_two_m=energies_by_two_m,
+        unit_stark_by_two_m=unit_stark_by_two_m,
+        has_dipole=has_dipole,
+    )
+
+
 def build_DiatomFSElectricBasis(
     monomer: SpinMonomerBasis,
     response: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None = None,
     *,
     electric_strength: float,
+    electric_strength_unit: ElectricFieldUnit = "au",
     two_m_values: Sequence[int] | None = None,
     energy_zero: float | None = None,
+    unit_dipoles: NDArray[np.float64] | None = None,
+    dipole_operator: PreparedDipoleOperator | None = None,
 ) -> DiatomFSElectricBasis:
     r"""
     Build permanent-dipole electric-field-dressed fine-structure blocks for one diatom.
@@ -334,11 +441,16 @@ def build_DiatomFSElectricBasis(
         response: ElectricResponseTable | ElectronicElectricResponseTable |
             str | Path | None - response table, state-resolved table,
             scalar/resolved CSV path, or None for a zero response
-        electric_strength: float - electric-field strength in atomic units
+        electric_strength: float - signed electric field in the selected unit
+        electric_strength_unit: ElectricFieldUnit - input unit, au or kV/cm
         two_m_values: Sequence[int] | None - doubled SF projections to build;
             None builds every projection admitted by the field-free levels
         energy_zero: float | None - common absolute energy zero; None uses the
             lowest field-dressed monomer eigenenergy
+        unit_dipoles: NDArray | None - field-independent matrix
+            <v'|mu_z(r)|v>, shape (n_v, n_v), as an alternative to response
+        dipole_operator: PreparedDipoleOperator | None - precomputed fixed-m
+            matrices for the same monomer, as an alternative to the other dipole inputs
 
     Returns:
         basis: DiatomFSElectricBasis - dressed blocks grouped by two_m
@@ -351,22 +463,16 @@ def build_DiatomFSElectricBasis(
         message = "Fine-structure electric monomer construction currently requires nuclear spin to be omitted"
         logger.error(message)
         raise ValueError(message)
-    strength = float(electric_strength)
-    if not isfinite(strength):
-        message = f"electric_strength must be finite, but got {electric_strength}"
-        logger.error(message)
-        raise ValueError(message)
+    strength = electric_field_to_au(electric_strength, electric_strength_unit)
 
-    if response is None:
-        response_table: ElectricResponseTable | ElectronicElectricResponseTable | None = None
-    elif isinstance(response, str | Path):
-        response_table = load_response_csv(response)
-    elif isinstance(response, ElectricResponseTable | ElectronicElectricResponseTable):
-        response_table = response
+    if sum(value is not None for value in (response, unit_dipoles, dipole_operator)) > 1:
+        raise ValueError("Specify at most one of response, unit_dipoles, and dipole_operator")
+    if dipole_operator is not None:
+        if dipole_operator.monomer is not monomer:
+            raise ValueError("dipole_operator must belong to the same SpinMonomerBasis object")
+        response_table = dipole_operator.response_table
     else:
-        message = "response must be an ElectricResponseTable, ElectronicElectricResponseTable, a CSV path, or None"
-        logger.error(message)
-        raise TypeError(message)
+        response_table = _resolve_response_table(response)
 
     available = available_two_m_values(monomer)
     if two_m_values is None:
@@ -385,29 +491,34 @@ def build_DiatomFSElectricBasis(
         logger.error(message)
         raise ValueError(message)
 
-    wavefunctions = monomer.vib.wavefunctions  # shape (n_podvr, n_v)
-    if response_table is None or strength == 0.0:
-        mu_z = np.zeros(wavefunctions.shape[0], dtype=np.float64)
+    n_v = monomer.vib.wavefunctions.shape[1]
+    if dipole_operator is not None:
+        dipole_integrals = np.zeros((n_v, n_v), dtype=np.float64) if strength == 0.0 else -strength * dipole_operator.unit_dipoles
+        has_stark = strength != 0.0 and dipole_operator.has_dipole
+        common_reference = dipole_operator.common_reference
+        level_index: dict[FSElectricLevelRef, int] = {}
+        unit_reduced = np.empty((0, 0), dtype=np.float64)
     else:
-        grids = monomer.vib.grids
-        if isinstance(response_table, ElectricResponseTable):
-            mu_z = response_table.evaluate(grids).mu_z
+        if unit_dipoles is not None:
+            unit_arr = np.asarray(unit_dipoles, dtype=np.float64)
+            if unit_arr.shape != (n_v, n_v) or not np.all(np.isfinite(unit_arr)):
+                message = f"unit_dipoles must be a finite array with shape {(n_v, n_v)}, but got {unit_arr.shape}"
+                logger.error(message)
+                raise ValueError(message)
+            unit_mat = 0.5 * (unit_arr + unit_arr.T)
+        elif response_table is None or strength == 0.0:
+            unit_mat = np.zeros((n_v, n_v), dtype=np.float64)
         else:
-            mu_z = response_table.table(response_table.two_lambda_values[0]).evaluate(grids).mu_z
-            for two_lambda in response_table.two_lambda_values[1:]:
-                candidate = response_table.table(two_lambda).evaluate(grids).mu_z
-                if not np.allclose(candidate, mu_z, rtol=1e-12, atol=1e-15):
-                    message = "All electronic response components must share the same mu_z in the permanent-dipole model"
-                    logger.error(message)
-                    raise ValueError(message)
-
-    dipole_integrals = np.einsum("gv,g,gw->vw", wavefunctions, -strength * mu_z, wavefunctions, optimize=True)
-    dipole_integrals = 0.5 * (dipole_integrals + dipole_integrals.T)
-
-    level_index, reduced_dipole = _reduced_dipole_matrix(monomer, dipole_integrals)
-    has_stark = bool(np.any(reduced_dipole != 0.0))
-
-    common_reference = min(block.reference_energy for block in monomer.blocks)
+            unit_mat = prepare_dipole_integrals(monomer, response_table)
+        dipole_integrals = np.zeros((n_v, n_v), dtype=np.float64) if strength == 0.0 else -strength * unit_mat
+        if strength == 0.0 or not np.any(unit_mat != 0.0):
+            level_index = {}
+            unit_reduced = np.empty((0, 0), dtype=np.float64)
+            has_stark = False
+        else:
+            level_index, unit_reduced = _reduced_dipole_matrix(monomer, unit_mat)
+            has_stark = bool(np.any(unit_reduced != 0.0))
+        common_reference = min(block.reference_energy for block in monomer.blocks)
 
     # Cache solved non-negative |two_m| blocks: (levels, eigenvalues_relative, eigenvectors_pos)
     solved_pos: dict[int, tuple[tuple[FSElectricLevelRef, ...], NDArray[np.float64], NDArray[np.float64]]] = {}
@@ -415,22 +526,28 @@ def build_DiatomFSElectricBasis(
     def solve_nonneg(abs_two_m: int) -> tuple[tuple[FSElectricLevelRef, ...], NDArray[np.float64], NDArray[np.float64]]:
         if abs_two_m in solved_pos:
             return solved_pos[abs_two_m]
-        selected = [
-            (float(block.reference_energy - common_reference) + float(relative), FSElectricLevelRef(block_idx, tau))
-            for block_idx, block in enumerate(monomer.blocks)
-            if abs_two_m <= block.two_f and (block.two_f - abs_two_m) % 2 == 0
-            for tau, relative in enumerate(block.relative_energies)
-        ]
-        selected.sort(key=lambda entry: (entry[0], entry[1].block, entry[1].tau))
-        levels = tuple(entry[1] for entry in selected)
-        level_energies = np.asarray([entry[0] for entry in selected], dtype=np.float64)
+        if dipole_operator is not None:
+            levels = dipole_operator.levels_by_two_m[abs_two_m]
+            level_energies = dipole_operator.energies_by_two_m[abs_two_m]
+            unit_stark = dipole_operator.unit_stark_by_two_m[abs_two_m] if has_stark else None
+        else:
+            selected = [
+                (float(block.reference_energy - common_reference) + float(relative), FSElectricLevelRef(block_idx, tau))
+                for block_idx, block in enumerate(monomer.blocks)
+                if abs_two_m <= block.two_f and (block.two_f - abs_two_m) % 2 == 0
+                for tau, relative in enumerate(block.relative_energies)
+            ]
+            selected.sort(key=lambda entry: (entry[0], entry[1].block, entry[1].tau))
+            levels = tuple(entry[1] for entry in selected)
+            level_energies = np.asarray([entry[0] for entry in selected], dtype=np.float64)
+            unit_stark = _dipole_matrix_for_two_m(monomer, levels, level_index, unit_reduced, abs_two_m) if has_stark else None
 
-        if not has_stark:
-            eigenvalues = level_energies
+        if unit_stark is None:
+            eigenvalues = level_energies.copy()
             eigenvectors = np.eye(len(levels), dtype=np.float64)
         else:
-            stark = _dipole_matrix_for_two_m(monomer, levels, level_index, reduced_dipole, abs_two_m)
-            hamiltonian = np.diag(level_energies) + stark
+            hamiltonian = -strength * unit_stark
+            hamiltonian[np.diag_indices(len(levels))] += level_energies
             hamiltonian = 0.5 * (hamiltonian + hamiltonian.T)
             eigenvalues, eigenvectors = np.linalg.eigh(hamiltonian)
             eigenvectors = phase_fix(eigenvectors)

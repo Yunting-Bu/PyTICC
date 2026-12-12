@@ -9,6 +9,7 @@ from numpy.typing import ArrayLike, NDArray
 from pyticc.basis.angle import norm_YjK
 from pyticc.basis.dvr import SineDVR, build_SineDVR
 from pyticc.basis.podvr import podvr_grids
+from pyticc.constants import ElectricFieldUnit, electric_field_to_au
 from pyticc.electric import ElectricResponseTable, electric_coefficients, load_electric_response_csv, required_m_values
 from pyticc.electric.hamiltonian import solve_diatom_electric_block
 
@@ -151,6 +152,7 @@ def build_DiatomElectricBasis(
     response: ElectricResponseTable | str | Path,
     *,
     electric_strength: float,
+    electric_strength_unit: ElectricFieldUnit = "au",
     n_podvr: int,
     jmax: int,
     M: int,
@@ -204,7 +206,8 @@ def build_DiatomElectricBasis(
         dvr: SineDVR - zero-field vibrational SineDVR basis
         response: ElectricResponseTable | str | Path - electric-response table
             or fixed-schema CSV path
-        electric_strength: float - electric-field strength in atomic units
+        electric_strength: float - signed electric field in the selected unit
+        electric_strength_unit: ElectricFieldUnit - input unit, au or kV/cm
         n_podvr: int - number of retained PODVR radial points
         jmax: int - largest primitive diatomic angular momentum
         M: int - conserved total SF projection used to select m
@@ -217,11 +220,12 @@ def build_DiatomElectricBasis(
         basis: DiatomElectricBasis - dressed energies and coefficients
             C_{pj}^{alpha m} on the PODVR grid
     """
+    strength = electric_field_to_au(electric_strength, electric_strength_unit)
     m_values = required_m_values(M, lmax, jmax)
     response_table = load_electric_response_csv(response) if isinstance(response, str | Path) else response
     grids, _, po_to_cfbr = podvr_grids(dvr.grids, dvr.eigen_vec, n_podvr)
     h_reference = np.einsum("ia,i,ib->ab", po_to_cfbr, dvr.eigen_val[:n_podvr], po_to_cfbr, optimize=True)
-    radial_coefficients = electric_coefficients(response_table.evaluate(grids), electric_strength)
+    radial_coefficients = electric_coefficients(response_table.evaluate(grids), strength)
     solved_blocks: dict[int, tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]] = {}
 
     def build_block(m: int) -> DiatomElectricBlock:
@@ -251,7 +255,7 @@ def build_DiatomElectricBasis(
         grids=grids,
         blocks=blocks,
         energy_zero=zero,
-        electric_strength=electric_strength,
+        electric_strength=strength,
         jmax=jmax,
         mass=mass,
     )
@@ -269,6 +273,7 @@ def prepare_DiatomElectric(
     n_dvr: int,
     n_podvr: int,
     electric_strength: float,
+    electric_strength_unit: ElectricFieldUnit = "au",
     jmax: int,
     M: int,
     lmax: int,
@@ -287,7 +292,8 @@ def prepare_DiatomElectric(
         r: tuple[float,float] - left and right sine-DVR boundaries in bohr
         n_dvr: int - number of primitive sine-DVR points
         n_podvr: int - number of contracted PODVR points
-        electric_strength: float - electric-field strength in atomic units
+        electric_strength: float - signed electric field in the selected unit
+        electric_strength_unit: ElectricFieldUnit - input unit, au or kV/cm
         jmax: int - largest primitive diatomic angular momentum
         M: int - conserved total SF projection used to select m
         lmax: int - largest end-over-end angular momentum used to select m
@@ -309,6 +315,7 @@ def prepare_DiatomElectric(
         dvr,
         response,
         electric_strength=electric_strength,
+        electric_strength_unit=electric_strength_unit,
         n_podvr=n_podvr,
         jmax=jmax,
         M=M,
