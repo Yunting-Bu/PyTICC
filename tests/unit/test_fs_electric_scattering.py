@@ -780,6 +780,19 @@ device = "cpu"
     assert "molecule_exchange=+1" in s_text and "reflection_symmetry=+1" in s_text
 
     valid_input = input_toml.read_text()
+    kv_input = valid_input.replace("strength_au = 1.0e-3", "strength_kv_cm = 5142.20675112")
+    input_toml.write_text(kv_input)
+    kv_result = ticc.run(input_toml, pes=pes)
+    assert isinstance(kv_result, ticc.ScatteringResult) and isinstance(kv_result.basis, ticc.FSElectricChannelBasis)
+    assert kv_result.basis.monomer_X.electric_strength == pytest.approx(1.0e-3)
+    assert kv_result.basis.monomer_Y.electric_strength == pytest.approx(1.0e-3)
+    np.testing.assert_allclose(kv_result.Smat[0], result.Smat[0], atol=1e-14, rtol=0.0)
+
+    for invalid in ("", "strength_au = 1.0e-3\nstrength_kv_cm = 5142.20675112"):
+        input_toml.write_text(valid_input.replace("strength_au = 1.0e-3", invalid))
+        with pytest.raises(ValueError, match="Specify exactly one.*strength_au.*strength_kv_cm"):
+            ticc.run(input_toml, pes=pes)
+
     for key, original, invalid in (
         ("two_M", 0, "0.9"),
         ("lmax", 1, "1.9"),

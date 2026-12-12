@@ -76,6 +76,20 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
     )
     grid = float(closed_shell.grids[0])
     monomer = _single_grid_sigma_monomer(grid, mass, jmax=jmax)
+    field_kv_cm = 10284.41350224  # 2.0e-3 a.u. from the 2022 CODATA field conversion.
+    closed_shell_kv = ticc.prepare_DiatomElectric(
+        potential,
+        dipole_only,
+        r=(1.0, 3.0),
+        n_dvr=30,
+        n_podvr=1,
+        electric_strength=field_kv_cm,
+        electric_strength_unit="kV/cm",
+        jmax=jmax,
+        M=0,
+        lmax=jmax,
+        mass=mass,
+    )
 
     # Zero field and non-polar (response=None) yield field-free spectra with ground zero.
     for zero_basis in (
@@ -90,10 +104,16 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
 
     # Exact match against 1+2 DiatomElectricBasis (including energy_zero), and higher-order entries ignored.
     dressed = ticc.build_DiatomFSElectricBasis(monomer, dipole_only, electric_strength=2.0e-3)
+    dressed_kv = ticc.build_DiatomFSElectricBasis(monomer, dipole_only, electric_strength=field_kv_cm, electric_strength_unit="KV/cm")
     dressed_extra = ticc.build_DiatomFSElectricBasis(monomer, with_higher_orders, electric_strength=2.0e-3)
+    assert closed_shell_kv.electric_strength == pytest.approx(2.0e-3)
+    assert dressed_kv.electric_strength == pytest.approx(2.0e-3)
+    assert ticc.electric_field_to_au(-100, "kV/cm") == pytest.approx(-1.94469037983e-5, rel=1e-11, abs=0.0)
     assert np.isclose(dressed.relative_energies(0)[0], 0.0, atol=1e-15)
     for m in range(jmax + 1):
         np.testing.assert_allclose(dressed.relative_energies(2 * m), closed_shell.relative_energies(m), atol=1e-12, rtol=0.0)
+        np.testing.assert_allclose(closed_shell_kv.relative_energies(m), closed_shell.relative_energies(m), atol=1e-15, rtol=0.0)
+        np.testing.assert_allclose(dressed_kv.relative_energies(2 * m), dressed.relative_energies(2 * m), atol=1e-15, rtol=0.0)
         np.testing.assert_allclose(dressed_extra.relative_energies(2 * m), dressed.relative_energies(2 * m), atol=1e-15, rtol=0.0)
 
     # Rigid-rotor weak-field second-order Stark shift analytical check.

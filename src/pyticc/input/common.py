@@ -6,7 +6,7 @@ from loguru import logger
 from numpy.typing import NDArray
 
 from pyticc.basis.monomer import DiatomBasis, prepare_Diatom
-from pyticc.constants import CM2AU
+from pyticc.constants import CM2AU, electric_field_to_au
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.pes.adiabatic import MonomerPES
 from pyticc.propagation.config import InelasticBoundary, Propagation, PropagationMode
@@ -58,6 +58,16 @@ def energies(value: Any, base: Path) -> NDArray[np.float64]:
     """Read total energies in cm-1 and convert them to atomic units."""
     source = resolve_path(base, value) if isinstance(value, str | Path) else value
     return get_Etot(cast(EnergyInput, source)) * CM2AU
+
+
+def electric_strength_au(values: TomlTable) -> float:
+    """Read one signed field from the [electric] table and convert it to atomic units."""
+    has_au = "strength_au" in values
+    if has_au == ("strength_kv_cm" in values):
+        raise ValueError("Specify exactly one of [electric].strength_au and [electric].strength_kv_cm")
+    if has_au:
+        return electric_field_to_au(values["strength_au"], "au")
+    return electric_field_to_au(values["strength_kv_cm"], "kV/cm")
 
 
 # ----------------------------------------------------------------------------------------

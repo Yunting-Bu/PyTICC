@@ -16,6 +16,7 @@ from pyticc.pes.fortran import load_fortran_diabatic_pes, load_fortran_pes
 from pyticc.pes.lambda_pes import LambdaPES
 from pyticc.pes.spin_resolved import SpinResolvedPES
 from pyticc.result import CoupledStatesResult, ScatteringResult, Timing
+from pyticc.scattering.scan import FieldScanResult
 from pyticc.system import ScatteringType
 
 
@@ -66,7 +67,7 @@ def run(
     source: str | Path,
     *,
     pes: PESWrapper | DiabaticPESWrapper | LambdaPES | SpinResolvedPES | None = None,
-) -> ScatteringResult | CoupledStatesResult:
+) -> ScatteringResult | CoupledStatesResult | FieldScanResult:
     """Run a scattering calculation from a TOML input file."""
     wall_start = perf_counter()
     cpu_start = process_time()

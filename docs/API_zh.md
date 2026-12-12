@@ -61,6 +61,8 @@ frequency_au = ticc.energy_to_au(1667.0, "MHz")
 
 `energy_to_au` 接受 `"au"`、`"cm-1"`、`"Hz"`、`"kHz"`、`"MHz"` 和 `"GHz"`。对应的双向常数包括 `CM2AU/AU2CM`、`HZ2AU/AU2HZ`、`KHZ2AU/AU2KHZ`、`MHZ2AU/AU2MHZ` 和 `GHZ2AU/AU2GHZ`。
 
+Python 的 `build_DiatomFSElectricBasis`、`build_DiatomElectricBasis` 和 `prepare_DiatomElectric` 接受 `electric_strength_unit="kV/cm"`（也可写 `"KV/cm"`）。省略单位时使用 `"au"`。返回基组的 `electric_strength` 统一保存为原子单位，也可直接用 `ticc.electric_field_to_au(100.0, "kV/cm")` 换算。
+
 数组索引和形状遵循以下约定：
 
 - 电子态编号从 `0` 开始。
@@ -1465,10 +1467,17 @@ print_verbose = false
 | `A+BC_diabatic` | 同上 | `[basis]`，截断可按电子态给数组 | `n_theta` | `E_Y_cut_cm` |
 | `AB+CD` | `diatom_X`、`diatom_Y`、`Jtot`、`system_parity` | `[basis_X]`、`[basis_Y]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
 | `A+BC_electric` | `atom`、`diatom`、`M` | `[basis]` 和 `[electric]` | `n_theta_r`、`n_theta_R`、`n_delta` | `E_Y_cut_cm` |
+| `AB+CD_electric` | `diatom_X`、`diatom_Y`、`two_M`、`lmax` | `[basis_X]`、`[basis_Y]`、`[spin]` 或 `[fine_structure]`，以及 `[electric]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
 | `A+BC_both_fs` | `atom`、`diatom`、`two_J`、`system_parity` | `[basis]` 和 `[fine_structure]` | `n_theta` | `E_X_cut_cm`、`E_Y_cut_cm` |
 | `AB+CD_fine_structure` | `diatom_X`、`diatom_Y`、`two_J`、`system_parity` | `[basis_X]`、`[basis_Y]` 和 `[fine_structure]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
 
-普通双原子 `[basis]` 段包含 `r`、`n_dvr`、`n_podvr`、`vmax` 和 `jmax`。场修饰双原子不使用 `vmax`，另包含 `lmax`，并用 `[electric]` 的 `strength_au` 和 `response_csv` 指定电场与响应数据。电场 `[channels]` 中的 `E_Y_cut_cm` 可省略，省略时保留完整单体基对应的通道。
+普通双原子 `[basis]` 段包含 `r`、`n_dvr`、`n_podvr`、`vmax` 和 `jmax`。`A+BC_electric` 的 `[basis]` 段使用 `lmax`，响应数据由 `[electric].response_csv` 指定。电场 `[channels]` 中的 `E_Y_cut_cm` 可省略，省略时保留完整单体基对应的通道。
+
+`A+BC_electric` 和 `AB+CD_electric` 的 `[electric]` 段均可用 `strength_kv_cm = 100.0` 输入 kV/cm，或用 `strength_au` 输入原子单位。两者必须选填一项。
+
+对于 `AB+CD_electric`，`[electric]` 段还可使用 `strengths_au = [...]` 或 `strengths_kv_cm = [...]` 进行多场强批量扫描（与单场字段四选一），此时 `ticc.run(...)` 返回 `FieldScanResult`。扫描同样支持 `molecule_exchange`、`reflection_symmetry` 与 `[potential_grid]` 的 `.ptg` 缓存设置；若按指定入射通道的碰撞能量扫描，可用 `collision_energies_cm` 搭配 `incident_channel`（与 `energies_cm` 互斥）。Python 端对应接口为 `ticc.scan_fields(...)`，支持 `electric_strength_unit="au" | "kV/cm"`、`reflection_symmetry`、`incident_channel`（整数或 `Callable[[FSElectricChannelBasis], int]`），跨场共享无场单体、固定 $m$ 偶极算符、五维 PES 格点、BF $V^K$ 与 SF $(J,P)$ 耦合块 $V_{\rm c}$，并支持 `ticc.report.field_scan(scan)` 与 `ticc.report.smatrix(scan)` 输出摘要。
+
+复用扫描格点时，径向边界、半步长及显式指定的角求积必须和格点一致。碰撞能量须为正，且指定入射通道须在每个场点存在。传播内存较紧时会将场点拆批，原始五维 PES 格点跨批共享，BF $V^K$ 与 SF $V_{\rm c}$ 每批重新收缩。`peak_memory_mb` 估算径向数组和当前批的传播状态，最终返回的结果另占内存。
 
 非电场 `[channels]` 段需要 `K_cut`，其值为非负整数或字符串 `"none"`；`vmin_X/Y` 和 `exchange_parity_X/Y` 的默认值为 `0`。
 
@@ -1584,7 +1593,7 @@ result = ticc.run("input.toml", pes=pes)
 
 2+2 精细结构使用同样的 `[fine_structure.pes]`，但每个轨道标签写成 `{ two_lambda_X = ..., two_lambda_Y = ... }`；两个单体分别由 `[fine_structure.diatom_X]` 和 `[fine_structure.diatom_Y]` 定义。`SpinResolvedDiatomDiatomPES` 只需额外提供 `monomer_X`、`monomer_Y`。完整可运行写法见 `example/H2OH_2Pi/`。
 
-`[electric]` 与 `[fine_structure]` 同时出现会明确报错，因为精细结构 + 外场的联合通道基尚未实现。
+`AB+CD_electric` 使用 `[electric]` 与 `[spin]` 或 `[fine_structure]` 定义外场和两个精细结构单体。精细结构与静电场的联合通道基目前适用于双原子–双原子体系。
 
 ### 11.4 捕获边界
 

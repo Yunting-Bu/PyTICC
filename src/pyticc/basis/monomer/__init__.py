@@ -14,8 +14,11 @@ from pyticc.basis.monomer.diatom_electric_fs import (
     DiatomFSElectricBasis,
     DiatomFSElectricBlock,
     FSElectricLevelRef,
+    PreparedDipoleOperator,
     available_two_m_values,
     build_DiatomFSElectricBasis,
+    prepare_dipole_integrals,
+    prepare_dipole_operator,
 )
 
 __all__ = [
@@ -30,11 +33,14 @@ __all__ = [
     "DiatomSpec",
     "DelvesMonomer",
     "FSElectricLevelRef",
+    "PreparedDipoleOperator",
     "available_two_m_values",
     "build_DiabaticDiatomBasis",
     "build_DiatomBasis",
     "build_DiatomElectricBasis",
     "build_DiatomFSElectricBasis",
+    "prepare_dipole_integrals",
+    "prepare_dipole_operator",
     "prepare_Diatom",
     "prepare_Delves",
     "prepare_DiabaticDiatom",

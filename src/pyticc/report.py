@@ -1,17 +1,22 @@
+from __future__ import annotations
+
 from collections.abc import Sequence
-from typing import TypeAlias, cast
+from typing import TYPE_CHECKING, TypeAlias, cast
 
 import numpy as np
 
 from pyticc.basis.channel import Channel, ChannelBasis, ChannelBasisElectricSF, ChannelElectricSF
 from pyticc.basis.kblock import KBlock
 from pyticc.basis.monomer import DiabaticDiatomBasis, DiatomBasis
-from pyticc.constants import AU2CM
+from pyticc.constants import AU2CM, AU2KVCM
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.result import CoupledStatesResult, KBlockResult, ReactiveScatteringResult, ScatteringResult
 from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis, SpinMonomerBasis
 from pyticc.system import MolInnerState
+
+if TYPE_CHECKING:
+    from pyticc.scattering.scan import FieldScanResult
 
 QuantumSelection: TypeAlias = int | range | Sequence[int] | None
 EnergySelection: TypeAlias = int | slice | Sequence[int] | None
@@ -874,8 +879,33 @@ def _smatrix_diatom_diatom(
 
 
 # ----------------------------------------------------------------------------------------
+def field_scan(scan: FieldScanResult) -> str:
+    """Format a compact summary table for a FieldScanResult."""
+    headers = ["index", "E_field/a.u.", "E_field/(kV/cm)", "n_ch", "E_zero/a.u.", "inc_ch", "open_counts"]
+    rows: list[list[str]] = []
+    for idx, point in enumerate(scan.points):
+        open_counts = ",".join(str(mat.shape[0]) for mat in point.result.Smat)
+        inc_label = "-" if point.incident_channel is None else str(point.incident_channel)
+        rows.append(
+            [
+                str(idx),
+                f"{point.strength_au:.6e}",
+                f"{point.strength_au * AU2KVCM:.6f}",
+                str(point.result.basis.n_channel),
+                f"{point.energy_zero:.10f}",
+                inc_label,
+                open_counts,
+            ]
+        )
+    header_line = (
+        f"FieldScanResult: strengths={len(scan)}, mode={scan.energy_mode}, "
+        f"bf_contractions={scan.bf_contractions}, peak_workspace={scan.peak_memory_mb:.2f} MiB"
+    )
+    return header_line + "\n" + _table(headers, rows)
+
+
 def smatrix(
-    result: ScatteringResult | CoupledStatesResult | ReactiveScatteringResult,
+    result: ScatteringResult | CoupledStatesResult | ReactiveScatteringResult | FieldScanResult,
     *,
     energy_indices: EnergySelection = None,
     state: QuantumSelection = None,
@@ -975,6 +1005,32 @@ def smatrix(
     )
     delves_filters = (("arrangement", arrangement), ("K", K), ("arrangement_prime", arrangement_prime), ("K_prime", K_prime))
 
+    from pyticc.scattering.scan import FieldScanResult
+
+    if isinstance(result, FieldScanResult) or (isinstance(result, ScatteringResult) and isinstance(result.basis, FSElectricChannelBasis)):
+        _reject_filters(
+            "AB+CD_electric",
+            (
+                ("state", state),
+                ("v", v),
+                ("j", j),
+                ("state_prime", state_prime),
+                ("v_prime", v_prime),
+                ("j_prime", j_prime),
+                *diatom_filters,
+                *electric_filters,
+                *delves_filters,
+                ("block_index", block_index),
+            ),
+        )
+        if isinstance(result, FieldScanResult):
+            blocks_out: list[str] = [field_scan(result)]
+            for idx, point in enumerate(result.points):
+                header = f"\n--- Field [{idx}] E={point.strength_au:.6e} a.u. ({point.strength_au * AU2KVCM:.6f} kV/cm) ---"
+                blocks_out.append(header + "\n" + _smatrix_fs_electric(point.result, energy_indices))
+            return "\n".join(blocks_out)
+        return _smatrix_fs_electric(result, energy_indices)
+
     if isinstance(result, ReactiveScatteringResult):
         _reject_filters(
             "Delves",
@@ -1037,24 +1093,6 @@ def smatrix(
             ell_prime=l_prime,
             m_l_prime=m_l_prime,
         )
-
-    if isinstance(result, ScatteringResult) and isinstance(result.basis, FSElectricChannelBasis):
-        _reject_filters(
-            "AB+CD_electric",
-            (
-                ("state", state),
-                ("v", v),
-                ("j", j),
-                ("state_prime", state_prime),
-                ("v_prime", v_prime),
-                ("j_prime", j_prime),
-                *diatom_filters,
-                *electric_filters,
-                *delves_filters,
-                ("block_index", block_index),
-            ),
-        )
-        return _smatrix_fs_electric(result, energy_indices)
 
     _reject_filters("field-free", (*electric_filters, *delves_filters))
     basis = cast(ChannelBasis, result.basis)
