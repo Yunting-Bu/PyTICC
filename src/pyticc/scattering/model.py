@@ -30,26 +30,21 @@ def _models() -> dict[ScatteringType, _ScatteringModel]:
         atom_triatom,
         diabatic_atom_diatom,
         diatom_diatom,
-        diatom_diatom_electric,
+        electric_bf,
         spin_resolved,
         triatom_diatom,
     )
 
+    electric = _ScatteringModel(electric_bf.prepare_potential, electric_bf.build_hamiltonian)
     return {
         ScatteringType.ATOM_DIATOM: _ScatteringModel(atom_diatom.prepare_potential, atom_diatom.build_hamiltonian),
-        ScatteringType.ATOM_DIATOM_ELECTRIC: _ScatteringModel(
-            atom_diatom.prepare_potential_electric_sf,
-            atom_diatom.build_hamiltonian_electric_sf,
-        ),
+        ScatteringType.ATOM_DIATOM_ELECTRIC: electric,
         ScatteringType.ATOM_DIATOM_DIABATIC: _ScatteringModel(
             diabatic_atom_diatom.prepare_potential,
             diabatic_atom_diatom.build_hamiltonian,
         ),
         ScatteringType.DIATOM_DIATOM: _ScatteringModel(diatom_diatom.prepare_potential, diatom_diatom.build_hamiltonian),
-        ScatteringType.DIATOM_DIATOM_ELECTRIC: _ScatteringModel(
-            diatom_diatom_electric.prepare_potential,
-            diatom_diatom_electric.build_hamiltonian,
-        ),
+        ScatteringType.DIATOM_DIATOM_ELECTRIC: electric,
         ScatteringType.ATOM_TRIATOM: _ScatteringModel(atom_triatom.prepare_potential, atom_triatom.build_hamiltonian),
         ScatteringType.TRIATOM_DIATOM: _ScatteringModel(triatom_diatom.prepare_potential, triatom_diatom.build_hamiltonian),
         ScatteringType.SPIN_RESOLVED: _ScatteringModel(spin_resolved.prepare_potential, spin_resolved.build_hamiltonian),

@@ -17,7 +17,7 @@ from pyticc.pes.adiabatic import PESWrapper
 from pyticc.pes.spin_resolved import SpinResolvedPES, allowed_total_spins, orbital_product_states
 from pyticc.propagation.grid import build_radial_sectors, radial_window_size
 from pyticc.propagation.logd import initialize_logD_capture, initialize_logD_energies, initialize_logD_inelastic
-from pyticc.scattering.energy_transfer.diatom_diatom_electric import build_hamiltonian
+from pyticc.scattering.energy_transfer.electric_bf import build_hamiltonian
 from pyticc.scattering.potential import ArchivedArray
 from pyticc.spin import FSConstants, build_diatom_fs_basis, build_spin_monomer
 from tests.unit.test_fs_electric_transform import _anisotropic_scalar_pes, _direct_sf_7d_scalar_matrix, _response

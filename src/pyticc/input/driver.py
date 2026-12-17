@@ -7,7 +7,7 @@ from loguru import logger
 import pyticc.input.atom_diatom as atom_diatom
 import pyticc.input.diabatic as diabatic
 import pyticc.input.diatom_diatom as diatom_diatom
-import pyticc.input.diatom_diatom_electric as diatom_diatom_electric
+import pyticc.input.electric as electric
 import pyticc.input.spin_resolved as spin_resolved
 from pyticc.input.common import TomlTable, resolve_path, section
 from pyticc.pes.adiabatic import PESWrapper
@@ -37,6 +37,10 @@ def _load_pes(config: TomlTable, base: Path, scattering_type: ScatteringType) ->
 
 def _resolve_scattering_type(config: TomlTable) -> ScatteringType:
     type_value = str(config.get("type", "auto"))
+    if "electric" in config and "atom" in config and "diatom" in config:
+        if type_value not in ("auto", "A+BC", "A+BC_electric"):
+            raise ValueError("Incompatible type for atom-diatom electric scattering")
+        return ScatteringType.ATOM_DIATOM_ELECTRIC
     if "electric" in config and "diatom_X" in config and "diatom_Y" in config:
         if "spin" not in config and "fine_structure" not in config:
             raise ValueError("AB+CD_electric requires [spin.diatom_X] and [spin.diatom_Y] fine-structure sections")
@@ -85,12 +89,12 @@ def run(
 
     if scattering_type is ScatteringType.ATOM_DIATOM and isinstance(potential, PESWrapper):
         result = atom_diatom.run(config, input_path.parent, potential)
-    elif scattering_type is ScatteringType.ATOM_DIATOM_ELECTRIC and isinstance(potential, PESWrapper):
-        result = atom_diatom.run_electric(config, input_path.parent, potential)
+    elif scattering_type is ScatteringType.ATOM_DIATOM_ELECTRIC:
+        result = electric.run(config, input_path.parent, potential, atomic=True)
     elif scattering_type is ScatteringType.DIATOM_DIATOM and isinstance(potential, PESWrapper):
         result = diatom_diatom.run(config, input_path.parent, potential)
     elif scattering_type is ScatteringType.DIATOM_DIATOM_ELECTRIC and isinstance(potential, PESWrapper | LambdaPES | SpinResolvedPES):
-        result = diatom_diatom_electric.run(config, input_path.parent, potential)
+        result = electric.run(config, input_path.parent, potential)
     elif scattering_type is ScatteringType.ATOM_DIATOM_DIABATIC and isinstance(potential, DiabaticPESWrapper):
         result = diabatic.run(config, input_path.parent, potential)
     elif scattering_type is ScatteringType.SPIN_RESOLVED and isinstance(potential, SpinResolvedPES | PESWrapper | LambdaPES):

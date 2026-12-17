@@ -321,6 +321,7 @@ def _propagate_blocks(
             logger.error(message)
             raise ValueError(message)
 
+        sector_half_steps = np.asarray([sector.radial_half_step for sector in window], dtype=np.float64)
         for block_index, (E_int, Umat, new_interaction) in enumerate(zip(E_int_blocks, Umat_blocks, new_interactions, strict=True)):
             n_channel = block_sizes[block_index]
             expected_shape = (new_points.size, n_channel, n_channel)
@@ -339,33 +340,19 @@ def _propagate_blocks(
                 )
             else:
                 new_W = _interaction_to_W_host(new_interaction, new_points, E_int, Umat, reduced_mass)
-            previous_W = cached_W[block_index]
-            if reuse_endpoint and previous_W is not None:
-                concatenate = jnp.concatenate if isinstance(new_W, jax.Array) else np.concatenate
-                W_points = concatenate((previous_W[None, :, :], new_W), axis=0)
-                del new_W
-            else:
-                W_points = new_W
-            sector_half_steps = np.asarray([sector.radial_half_step for sector in window], dtype=np.float64)
+            W_points = _window_points(new_W, cached_W[block_index] if reuse_endpoint else None, selected_device.device)
+            del new_W
             cached_W[block_index] = W_points[-1].copy()
-            Y_current = Y_states[block_index]
-            if Y_current is None:
-                Y_current = initialize_logD_energies(
-                    jax.device_put(W_points[0], selected_device.device),
-                    jax.device_put(energies, selected_device.device),
-                    reduced_mass,
-                    mode=config.mode,
-                    adiabatic=adiabatic_boundary,
-                )
-
-            Y_states[block_index] = propagate_logD_points(
-                Y_current,
+            Y_states[block_index] = _advance_window(
+                Y_states[block_index],
+                W_points,
                 energies,
                 reduced_mass,
                 sector_half_steps,
-                W_points,
-                device=selected_device.device,
-                workspace_bytes=correction_workspace_bytes,
+                selected_device.device,
+                config,
+                adiabatic_boundary,
+                correction_workspace_bytes,
             )
             del W_points
         del new_interactions
@@ -455,3 +442,33 @@ def propagate_blocks(
 
 
 # ----------------------------------------------------------------------------------------
+
+
+def _window_points(new: InteractionMatrix, previous: InteractionMatrix | None, device: JaxDevice) -> InteractionMatrix:
+    """Prepend the last W matrix only when adjacent windows share a radial endpoint."""
+    if previous is None:
+        return new
+    if isinstance(new, jax.Array):
+        return jnp.concatenate((jax.device_put(previous, device)[None], new), axis=0)
+    return np.concatenate((np.asarray(previous)[None], new), axis=0)
+
+
+def _advance_window(
+    state: InteractionMatrix | None,
+    points: InteractionMatrix,
+    energies: NDArray[np.float64],
+    reduced_mass: float,
+    steps: NDArray[np.float64],
+    device: JaxDevice,
+    config: Propagation,
+    adiabatic: bool,
+    workspace_bytes: int,
+) -> jax.Array:
+    """Initialize or resume the energy batch and advance it through one radial window."""
+    if state is None:
+        state = initialize_logD_energies(
+            jax.device_put(points[0], device), jax.device_put(energies, device), reduced_mass, mode=config.mode, adiabatic=adiabatic
+        )
+    elif not isinstance(state, jax.Array):
+        state = jax.device_put(state, device)
+    return propagate_logD_points(state, energies, reduced_mass, steps, points, device=device, workspace_bytes=workspace_bytes)

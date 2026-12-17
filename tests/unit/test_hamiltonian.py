@@ -1,11 +1,12 @@
 import numpy as np
 
 import pyticc as ticc
-from pyticc.basis.channel import ChannelBasis, ChannelBasisElectricSF, build_ChannelBasis
-from pyticc.basis.monomer.diatom_electric import DiatomElectricBlock
+from pyticc.basis.channel import ChannelBasis, build_ChannelBasis
+from pyticc.basis.podvr import VibPODVR
 from pyticc.basis.rovib import RovibBasis
 from pyticc.matrix.interaction.projection import kernel_budget_bytes
-from pyticc.scattering.energy_transfer.atom_diatom import build_hamiltonian_electric_sf
+from pyticc.scattering.energy_transfer.electric_bf import build_hamiltonian as build_electric_hamiltonian
+from pyticc.spin import FSConstants, build_diatom_fs_basis, build_spin_monomer
 
 
 def _hamiltonian() -> ticc.ScattHamiltonian:
@@ -28,28 +29,18 @@ def _hamiltonian() -> ticc.ScattHamiltonian:
     )
 
 
-def _electric_monomer() -> ticc.DiatomElectricBasis:
-    block = DiatomElectricBlock(
-        m=0,
-        j_values=np.array([0], dtype=np.int64),
-        energies=np.array([0.02]),
-        coefficients=np.ones((1, 1, 1)),
-    )
-    return ticc.DiatomElectricBasis(
-        grids=np.array([1.5]),
-        blocks=(block,),
-        energy_zero=0.01,
-        electric_strength=1.0e-3,
-        jmax=0,
-        mass=1000.0,
-    )
+def _electric_monomer() -> ticc.DiatomFSElectricBasis:
+    vib = VibPODVR(grids=np.array([1.5]), energies=np.array([0.02]), wavefunctions=np.ones((1, 1)))
+    fs = build_diatom_fs_basis(vib, (0,), 0, 0, FSConstants(B=0.0))
+    free = build_spin_monomer(fs, energy_zero=0.01)
+    return ticc.build_DiatomFSElectricBasis(free, None, electric_strength=1.0e-3, energy_zero=0.01)
 
 
 def _electric_system(pes: ticc.PESWrapper) -> ticc.ScattSystem:
     return ticc.build_ScattSystem(
-        ticc.AtomSpec(),
+        ticc.prepare_structureless_atom(),
         _electric_monomer(),
-        M=0,
+        two_M=0,
         lmax=1,
         potential=pes,
         reduced_mass=2.0,
@@ -122,20 +113,15 @@ def test_system_build_hamiltonian_solve_flow() -> None:
     np.testing.assert_allclose(np.abs(result.Smat[0]), 1.0, atol=1.0e-13)
 
 
-def test_build_hamiltonian_electric_sf_assembles_threshold_centrifugal_and_interaction_terms() -> None:
+def test_build_hamiltonian_electric_assembles_threshold_centrifugal_and_interaction_terms() -> None:
     pes = ticc.PESWrapper(interaction=lambda R, coordinates: np.full(coordinates.shape[1], 0.05))
 
-    hamiltonian = build_hamiltonian_electric_sf(
-        _electric_system(pes),
-        n_theta_r=3,
-        n_theta_R=3,
-        n_delta=4,
-    )
+    hamiltonian = build_electric_hamiltonian(_electric_system(pes), n_theta=4)
 
     assert isinstance(hamiltonian, ticc.ScattHamiltonian)
-    assert isinstance(hamiltonian.basis, ChannelBasisElectricSF)
-    assert hamiltonian.basis.M == 0
-    assert [(channel.l, channel.m_l, channel.m) for channel in hamiltonian.basis] == [(0, 0, 0), (1, 0, 0)]
+    assert isinstance(hamiltonian.basis, ticc.FSElectricChannelBasis)
+    assert hamiltonian.basis.two_M == 0
+    assert [(channel.l, channel.m_l, channel.two_m_Y) for channel in hamiltonian.basis] == [(0, 0, 0), (1, 0, 0)]
     np.testing.assert_allclose(hamiltonian.E_int, [0.01, 0.01])
     np.testing.assert_allclose(hamiltonian.U, np.diag([0.0, 2.0]))
     np.testing.assert_allclose(hamiltonian.V(2.0), 0.05 * np.eye(2), atol=1.0e-13)
@@ -143,15 +129,9 @@ def test_build_hamiltonian_electric_sf_assembles_threshold_centrifugal_and_inter
     np.testing.assert_allclose(hamiltonian.W(2.0, 0.04), np.diag([0.08, 0.58]), atol=1.0e-13)
 
 
-def test_hamiltonian_electric_sf_accepts_radial_batches_and_selected_channel_order() -> None:
+def test_hamiltonian_electric_accepts_radial_batches_and_selected_channel_order() -> None:
     pes = ticc.PESWrapper(interaction=lambda R, coordinates: np.full(coordinates.shape[1], R))
-    hamiltonian = build_hamiltonian_electric_sf(
-        _electric_system(pes),
-        n_theta_r=3,
-        n_theta_R=3,
-        n_delta=4,
-        delta_symmetry=False,
-    )
+    hamiltonian = build_electric_hamiltonian(_electric_system(pes), n_theta=4)
 
     matrices = hamiltonian.V(np.array([0.25, 0.5]))
     selected = hamiltonian.H(2.0, (1, 0))
@@ -162,16 +142,14 @@ def test_hamiltonian_electric_sf_accepts_radial_batches_and_selected_channel_ord
     np.testing.assert_allclose(selected, np.diag([2.135, 2.01]), atol=1.0e-13)
 
 
-def test_solve_electric_sf_propagates_and_matches_in_the_same_basis() -> None:
+def test_solve_electric_propagates_and_matches_in_the_same_basis() -> None:
     pes = ticc.PESWrapper(interaction=lambda R, coordinates: np.zeros(coordinates.shape[1]))
     system = _electric_system(pes)
     potential_grid = ticc.prepare_potential(
         system,
         (3.0, 3.2),
         (0.1,),
-        n_theta_r=3,
-        n_theta_R=3,
-        n_delta=4,
+        n_theta=4,
     )
 
     result = ticc.solve(
@@ -182,7 +160,7 @@ def test_solve_electric_sf_propagates_and_matches_in_the_same_basis() -> None:
     )
 
     assert isinstance(result, ticc.ScatteringResult)
-    assert isinstance(result.basis, ChannelBasisElectricSF)
+    assert isinstance(result.basis, ticc.FSElectricChannelBasis)
     np.testing.assert_allclose(result.asymptotic_transform, np.eye(2))
     np.testing.assert_allclose(result.L, [0.0, 1.0])
     np.testing.assert_allclose(result.Y_asymptotic, result.Y_propagated)

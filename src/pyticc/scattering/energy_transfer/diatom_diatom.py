@@ -1,22 +1,19 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import prod
 from typing import cast
 
-import jax
 import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
 import pyticc.matrix.interaction.diatom_diatom as vmat
-from pyticc._typing import JaxDevice
 from pyticc.basis.angle import gauss_legendre_dvr
 from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.monomer import DiatomBasis
-from pyticc.matrix.interaction import VBasisDevice, contract, contract_device, device_basis
 from pyticc.pes.adiabatic import PESWrapper, get_Vgrid_diatom_diatom
 from pyticc.pes.molecule_exchange import validate_exchange_potential, validate_exchange_quadrature
+from pyticc.scattering.energy_transfer.scalar import scalar_hamiltonian
 from pyticc.scattering.hamiltonian import ScattHamiltonian
 from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, _potential_radial_grid, _require_type, build_potential_grid
 from pyticc.system import ScatteringType, ScattSystem
@@ -187,51 +184,12 @@ def build_hamiltonian(
         phi,
         phi_weights,
     )
-    device_bases: dict[tuple[str, int], VBasisDevice] = {}
 
     def Vgrid(radial_points: float | Sequence[float] | NDArray[np.float64]) -> NDArray[np.float64]:
         """Evaluate the diatom-diatom PES grid."""
-        if potential_grid is not None:
-            return cast(NDArray[np.float64], potential_grid.take(radial_points))
         values = get_Vgrid_diatom_diatom(pes, radial_points, rovib_X.grids, rovib_Y.grids, theta_X, theta_Y, phi)
         if system.molecule_exchange:
             validate_exchange_potential(values)
         return values
 
-    def Vmat(radial_points: float | Sequence[float] | NDArray[np.float64]) -> NDArray[np.float64]:
-        """Contract the PES grid into the channel basis."""
-        return contract(V_basis, Vgrid(radial_points))
-
-    def V_blocks(
-        radial_points: NDArray[np.float64],
-        channel_blocks: tuple[tuple[int, ...], ...],
-    ) -> tuple[NDArray[np.float64], ...]:
-        """Contract one shared PES grid into several channel blocks."""
-        potential_grid = Vgrid(radial_points)
-        return tuple(contract(V_basis, potential_grid, indices) for indices in channel_blocks)
-
-    def V_blocks_device(radial_points: NDArray[np.float64], channel_blocks: tuple[tuple[int, ...], ...], device: JaxDevice) -> tuple[jax.Array, ...]:
-        """Contract channel blocks from host or device-resident PES values."""
-        key = (device.platform, device.id)
-        if key not in device_bases:
-            device_bases[key] = device_basis(V_basis, device)
-        values = (
-            Vgrid(radial_points)
-            if potential_grid is None
-            else cast(NDArray[np.float64] | jax.Array, potential_grid.take_device(radial_points, device))
-        )
-        return tuple(contract_device(V_basis, device_bases[key], values, device, indices) for indices in channel_blocks)
-
-    return ScattHamiltonian(
-        basis=basis,
-        reduced_mass=system.reduced_mass,
-        interaction=Vmat,
-        approx=system.approx,
-        K_delta=system.K_delta,
-        block_interaction=V_blocks,
-        device_block_interaction=V_blocks_device,
-        potential_grid_size=prod(V_basis.grid_shape),
-    )
-
-
-# ----------------------------------------------------------------------------------------
+    return scalar_hamiltonian(system, basis, V_basis, Vgrid, potential_grid)

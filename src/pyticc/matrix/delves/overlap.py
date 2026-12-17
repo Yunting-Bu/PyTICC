@@ -2,9 +2,11 @@ import numpy as np
 from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 
-from pyticc.basis.angle import norm_YjK
 from pyticc.basis.delves import DelvesBasis, _coefficient_blocks, delves_theta_basis, sine_basis, theta_max
-from pyticc.matrix.delves.coupling import _arrangement_qns, _channel_groups, _cross_grid, _exchange_factor, _integrate_channel_cross, parity_rotation
+from pyticc.matrix.delves.coupling import (
+    _arrangement_qns,
+    _cross_integrals,
+)
 from pyticc.matrix.delves.surface import _arrangement_slices
 
 
@@ -256,63 +258,9 @@ def _cross_arrangement_overlap(
     coefficients_b: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
     """Return one directed cross-arrangement sector-overlap block."""
-    qns_a = _arrangement_qns(basis, arrangement_a)
-    qns_b = _arrangement_qns(basis, arrangement_b)
-    blocks_a = _coefficient_blocks(basis, coefficients_a, arrangement_a) if coefficients_a is not None else None
-    blocks_b = _coefficient_blocks(basis, coefficients_b, arrangement_b) if coefficients_b is not None else None
-    if blocks_a is not None and blocks_b is not None:
-        groups_a, groups_b = _channel_groups(blocks_a), _channel_groups(blocks_b)
-        if groups_a is not None and groups_b is not None:
-            assert coefficients_a is not None and coefficients_b is not None
-            overlap, _, _ = _integrate_channel_cross(
-                basis,
-                rho_a,
-                rho_b,
-                arrangement_a,
-                arrangement_b,
-                groups_a,
-                groups_b,
-                (coefficients_a.shape[1], coefficients_b.shape[1]),
-            )
-            return overlap
-        qns_a, qns_b = tuple(blocks_a), tuple(blocks_b)
-    theta_a, sine_a, cos_gamma_a, theta_b, cos_gamma_b, beta_ab, jacobian = _cross_grid(basis, rho_a, rho_b, arrangement_a, arrangement_b)
-    limit_b = float(theta_max(rho_b, basis.scaled_r_max))
-    sine_b = sine_basis(0.0, limit_b, basis.n_sine, theta_b.ravel()).reshape(*theta_b.shape, basis.n_sine)
-    angular_a = {(j, K): np.asarray(norm_YjK(j, K, cos_gamma_a)) for j, K in qns_a}
-    angular_b = {(j, K): np.asarray(norm_YjK(j, K, cos_gamma_b)) for j, K in qns_b}
-    rotations = {
-        (K_a, K_b): np.asarray(parity_rotation(basis.Jtot, basis.system_parity, K_a, K_b, beta_ab))
-        for K_a in {K for _, K in qns_a}
-        for K_b in {K for _, K in qns_b}
-    }
-
-    n_sine = basis.n_sine
-    shape = (len(qns_a) * n_sine, len(qns_b) * n_sine)
-    if coefficients_a is not None and coefficients_b is not None:
-        shape = (coefficients_a.shape[1], coefficients_b.shape[1])
-    overlap = np.zeros(shape, dtype=np.float64)
-    radial_a = {qn: sine_a @ block[1] for qn, block in blocks_a.items()} if blocks_a is not None else {}
-    radial_b = {qn: sine_b @ block[1] for qn, block in blocks_b.items()} if blocks_b is not None else {}
-    for index_a, (j_a, K_a) in enumerate(qns_a):
-        row = slice(index_a * n_sine, (index_a + 1) * n_sine)
-        values_a = radial_a[(j_a, K_a)] if blocks_a is not None else sine_a
-        for index_b, (j_b, K_b) in enumerate(qns_b):
-            column = slice(index_b * n_sine, (index_b + 1) * n_sine)
-            index = (row, column)
-            if blocks_a is not None and blocks_b is not None:
-                index = np.ix_(blocks_a[(j_a, K_a)][0], blocks_b[(j_b, K_b)][0])
-            values_b = radial_b[(j_b, K_b)] if blocks_b is not None else sine_b
-            kernel = jacobian * angular_a[(j_a, K_a)][None, :] * angular_b[(j_b, K_b)] * rotations[(K_a, K_b)]
-            kernel *= _exchange_factor(basis, arrangement_a, arrangement_b, j_b)
-            overlap[index] += np.einsum("qn,qpm,qp->nm", values_a, values_b, kernel, optimize=True)
-    return overlap
+    return _cross_integrals(basis, rho_a, arrangement_a, arrangement_b, coefficients=coefficients_a, rho_b=rho_b, coefficients_b=coefficients_b)[0]
 
 
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
 def _validate_rho(rho: float, name: str) -> None:
     """Validate one positive finite sector hyperradius."""
     if not np.isfinite(rho) or rho <= 0.0:

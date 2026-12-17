@@ -102,6 +102,8 @@ def test_toml_scan_au_and_kv_cm_are_equivalent(tmp_path: Path) -> None:
     response = tmp_path / "response.csv"
     response.write_text("r,mu_z,alpha_xx,alpha_zz,beta_zzz,beta_xxz\n0.4,0.3,0,0,0,0\n3.5,0.3,0,0,0,0\n")
 
+    _check_atom_scan(tmp_path)
+
     def template(strength_key: str, values: str) -> str:
         return f"""
 type = "AB+CD_electric"
@@ -570,3 +572,64 @@ def test_scan_symmetry_multiwindow_collision_and_device_matrix_pes() -> None:
     assert weak_cpu[0].result.Y_propagated.dtype == np.complex128
     assert weak_dev[0].result.Y_propagated.dtype == np.complex128
     np.testing.assert_allclose(weak_dev[0].result.Smat[0], weak_cpu[0].result.Smat[0], atol=1e-13, rtol=0.0)
+
+
+def _check_atom_scan(tmp_path: Path) -> None:
+    """Compare atom-diatom TOML scans with independently constructed single-field runs."""
+    pes = PESWrapper(monomer_Y=_monomer_potential, interaction=lambda r, q: 1e-4 * np.exp(-((r - 5) ** 2)) * (1 + np.cos(q[1])))
+    path = tmp_path / "atom.toml"
+    template = """
+atom = "Ar"
+diatom = ["H", "F"]
+two_M = 0
+lmax = 1
+energies_cm = [10.0, 100.0]
+[basis]
+r = [0.4,3.5]
+n_dvr = 20
+n_podvr = 2
+vmax = 0
+[spin.diatom]
+two_lambda_abs = 0
+two_S = 0
+two_jmax = 2
+constants = { B = 20.559 }
+[electric]
+strengths_kv_cm = [0.0, 50.0]
+response_csv = "response.csv"
+[quadrature]
+n_theta = 6
+[channels]
+E_Y_cut_cm = 200.0
+[potential_grid]
+radial_boundaries = [4.0,8.0]
+radial_half_steps = [0.1]
+[propagation]
+device = "cpu"
+mode = "inelastic"
+"""
+    path.write_text(template)
+    scan = ticc.run(path, pes=pes)
+    assert len(scan) == 2
+    for point, strength in zip(scan, (0.0, 50.0), strict=True):
+        path.write_text(template.replace("strengths_kv_cm = [0.0, 50.0]", f"strength_au = {strength * ticc.KVCM2AU}"))
+        ref = ticc.run(path, pes=pes)
+        np.testing.assert_array_equal(ref.basis.E_int, point.result.basis.E_int)
+        for i in range(2):
+            np.testing.assert_array_equal(ref.open_channel_indices[i], point.result.open_channel_indices[i])
+            np.testing.assert_allclose(ref.Smat[i], point.result.Smat[i], atol=1e-11, rtol=0)
+    path.write_text(template.replace("energies_cm =", "incident_channel = 0\ncollision_energies_cm ="))
+    collision = ticc.run(path, pes=pes)
+    for point in collision:
+        np.testing.assert_allclose(point.result.Etot, point.result.basis.E_int[0] + np.array([10.0, 100.0]) * ticc.CM2AU)
+
+    # A cutoff at the first rotational threshold retains the full zero-field
+    # multiplet, while the finite-field Stark shifts move levels across it.
+    path.write_text(template.replace("200.0", "41.12"))
+    truncated = ticc.run(path, pes=pes)
+    assert truncated[0].result.basis.n_channel != truncated[1].result.basis.n_channel
+    for point, strength in zip(truncated, (0.0, 50.0), strict=True):
+        path.write_text(template.replace("200.0", "41.12").replace("strengths_kv_cm = [0.0, 50.0]", f"strength_kv_cm = {strength}"))
+        ref = ticc.run(path, pes=pes)
+        for actual, expected in zip(point.result.Smat, ref.Smat, strict=True):
+            np.testing.assert_allclose(actual, expected, atol=1e-11, rtol=0)

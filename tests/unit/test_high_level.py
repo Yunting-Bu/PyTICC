@@ -75,7 +75,8 @@ def test_common_setup_tools_are_available_from_top_level() -> None:
     assert callable(ticc.build_SineDVR)
     assert callable(ticc.prepare_Diatom)
     assert callable(ticc.prepare_DiabaticDiatom)
-    assert callable(ticc.prepare_DiatomElectric)
+    assert callable(ticc.build_AtomFSElectricBasis)
+    assert callable(ticc.build_DiatomFSElectricBasis)
     assert callable(ticc.prepare_Triatom)
     assert "solve" in ticc.__all__
     assert "ScatteringType" in ticc.__all__

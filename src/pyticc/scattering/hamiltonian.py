@@ -10,7 +10,7 @@ from loguru import logger
 from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
-from pyticc.basis.channel import ChannelBasis, ChannelBasisElectricSF
+from pyticc.basis.channel import ChannelBasis
 from pyticc.matrix.centrifugal import get_Umat_BF, get_Umat_ElectricSF, get_Umat_spin_BF
 from pyticc.matrix.interaction.projection import interaction_workspace
 from pyticc.spin.channel import SpinChannelBasis
@@ -21,7 +21,7 @@ HamiltonianArray = NDArray[np.float64] | NDArray[np.complex128]
 Interaction = Callable[[float | NDArray[np.float64]], HamiltonianArray]
 BlockInteraction = Callable[[NDArray[np.float64], tuple[tuple[int, ...], ...]], tuple[HamiltonianArray, ...]]
 DeviceBlockInteraction = Callable[[NDArray[np.float64], tuple[tuple[int, ...], ...], JaxDevice], tuple[jax.Array, ...]]
-ScatteringBasis = ChannelBasis | ChannelBasisElectricSF | SpinChannelBasis | FSElectricChannelBasis
+ScatteringBasis = ChannelBasis | SpinChannelBasis | FSElectricChannelBasis
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class ScattHamiltonian:
         return self.basis.E_int
 
     def centrifugal(self, channel_indices: Sequence[int] | None = None) -> NDArray[np.float64]:
-        if isinstance(self.basis, ChannelBasisElectricSF | FSElectricChannelBasis):
+        if isinstance(self.basis, FSElectricChannelBasis):
             return get_Umat_ElectricSF(self.basis, channel_indices)
         if isinstance(self.basis, SpinChannelBasis):
             return get_Umat_spin_BF(self.basis, channel_indices, coriolis=self.approx is not Approx.CS)

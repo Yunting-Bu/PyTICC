@@ -8,16 +8,16 @@ from math import ceil
 from numbers import Integral
 from pathlib import Path
 from time import perf_counter, process_time
-from typing import Literal, cast, overload
+from typing import Literal, overload
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
 from pyticc.basis.angle import gauss_legendre_dvr
+from pyticc.basis.monomer.atom_electric_fs import build_AtomFSElectricBasis
 from pyticc.basis.monomer.diatom_electric_fs import build_DiatomFSElectricBasis, prepare_dipole_operator
 from pyticc.constants import ElectricFieldUnit, electric_field_to_au
 from pyticc.electric import ElectricResponseTable, ElectronicElectricResponseTable, load_response_csv
@@ -32,16 +32,17 @@ from pyticc.pes.spin_resolved import SpinResolvedPES, as_spin_resolved_pes
 from pyticc.propagation.config import Propagation
 from pyticc.propagation.device import resolve_device
 from pyticc.propagation.grid import iter_radial_windows, radial_window_size
-from pyticc.propagation.logd import initialize_logD_energies, propagate_logD_points
 from pyticc.propagation.runner import (
     _MEBIBYTE,
+    _advance_window,
     _correction_workspace_bytes,
     _interaction_to_W_device,
     _interaction_to_W_host,
     _interaction_workspace_bytes,
+    _window_points,
 )
 from pyticc.result import ScatteringResult, Timing
-from pyticc.scattering.energy_transfer.diatom_diatom_electric import (
+from pyticc.scattering.energy_transfer.electric_bf import (
     ElectricBFVBasis,
     contract_electric_bf_vk,
     electric_vbasis_grid_metrics,
@@ -49,17 +50,18 @@ from pyticc.scattering.energy_transfer.diatom_diatom_electric import (
     resolve_electric_quadrature,
 )
 from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, prepare_potential
+from pyticc.scattering.solver import _empty_scattering_result
 from pyticc.spin.electric_channel import FSElectricChannelBasis
-from pyticc.spin.electric_transform import (
+from pyticc.spin.electric_shared import (
     SharedCoupledPlan,
     assemble_dressed_from_coupled,
     assemble_dressed_from_coupled_device,
     assemble_shared_coupled_blocks,
     assemble_shared_coupled_blocks_device,
-    build_electric_transform,
     build_shared_coupled_plan,
     device_shared_coupled_plan,
 )
+from pyticc.spin.electric_transform import build_electric_transform
 from pyticc.spin.monomer import SpinMonomerBasis
 from pyticc.system import ChannelSpec, ScattSystem, build_ScattSystem
 
@@ -125,25 +127,6 @@ def _load_response(
     return load_response_csv(response) if isinstance(response, str | Path) else response
 
 
-def _empty_scattering_result(
-    basis: FSElectricChannelBasis,
-    energies: NDArray[np.float64],
-    propagation: Propagation,
-) -> ScatteringResult:
-    empty_logD = (
-        np.empty((energies.size, 0, 0), dtype=np.complex128) if propagation.mode == "capture" else np.empty((energies.size, 0, 0), dtype=np.float64)
-    )
-    return ScatteringResult(
-        basis=basis,
-        Etot=energies,
-        Y_propagated=empty_logD,
-        asymptotic_transform=np.empty((0, 0)),
-        L=np.empty(0),
-        Smat=tuple(np.empty((0, 0), dtype=np.complex128) for _ in energies),
-        timing=Timing(wall_seconds=0.0, cpu_seconds=0.0),
-    )
-
-
 def _array_nbytes(obj: object) -> int:
     if obj is None:
         return 0
@@ -181,9 +164,8 @@ def _validate_scan_grid(
         if order is None:
             continue
         nodes, weights = gauss_legendre_dvr(lower, upper, order)
-        for cached, expected in ((grid.coordinate(coordinate), nodes), (grid.weight(axis), weights)):
-            if cached.shape != expected.shape or not np.allclose(cached, expected, rtol=0.0, atol=1e-14):
-                raise ValueError(f"Scan potential grid does not match the requested {axis} quadrature")
+        grid.require_axis(coordinate, nodes)
+        grid.require_axis(axis, weights, weight=True)
 
 
 def _propagate_field_batch(
@@ -250,7 +232,6 @@ def _propagate_field_batch(
     Umat_list = [get_Umat_ElectricSF(channels[idx]) for idx in active_field_indices]
     dev_E_int = tuple(jax.device_put(arr, dev) for arr in E_int_list) if device_kernels else ()
     dev_Umat = tuple(jax.device_put(arr, dev) for arr in Umat_list) if device_kernels else ()
-    dev_energies = tuple(jax.device_put(per_field_energies[idx], dev) for idx in active_field_indices)
 
     vbasis_handle = device_spin_vbasis_by_K(bf_vbasis.vbasis, bf_vbasis.k_slices, dev) if device_kernels else None
     plan_device = device_shared_coupled_plan(shared_plan, bf_vbasis.a_indices_by_K, dev) if device_kernels else None
@@ -287,121 +268,49 @@ def _propagate_field_batch(
 
             if device_kernels:
                 assert vbasis_handle is not None and plan_device is not None
-                raw_dev = cast(
-                    NDArray[np.float64] | NDArray[np.complex128] | jax.Array,
-                    potential_grid.take_device(new_points, dev),
-                )
-                raw_bytes = _array_nbytes(raw_dev)
-                vk_dev = contract_spin_vbasis_by_K_device(bf_vbasis.vbasis, vbasis_handle, raw_dev, dev)
-                del raw_dev
-                vk_bytes = _array_nbytes(vk_dev)
-                vc_dev = assemble_shared_coupled_blocks_device(plan_device, vk_dev)
-                del vk_dev
-                vc_bytes = _array_nbytes(vc_dev)
-                contractions += 1
+                raw = potential_grid.take_device(new_points, dev)
+                vk = contract_spin_vbasis_by_K_device(bf_vbasis.vbasis, vbasis_handle, raw, dev)
                 new_points_dev = jax.device_put(new_points, dev)
-                peak_bytes = max(peak_bytes, total_state_bytes + vk_bytes + max(raw_bytes, vc_bytes))
-
-                for a_idx in range(n_active):
-                    orig_idx = active_field_indices[a_idx]
-                    field_energies = per_field_energies[orig_idx]
-                    vd_new = assemble_dressed_from_coupled_device(plan_device.fields[a_idx], vc_dev, dev)
-                    new_W = _interaction_to_W_device(vd_new, new_points_dev, dev_E_int[a_idx], dev_Umat[a_idx], reduced_mass)
-                    previous_W = cached_W[a_idx]
-                    if reuse_endpoint and previous_W is not None:
-                        prev_w_dev = previous_W if isinstance(previous_W, jax.Array) else jax.device_put(previous_W, dev)
-                        W_points = jnp.concatenate((prev_w_dev[None, :, :], new_W), axis=0)
-                        del new_W
-                    else:
-                        W_points = new_W
-                    last_W = W_points[-1].copy()
-                    cached_W[a_idx] = np.asarray(last_W) if offload_states else last_W
-
-                    Y_cur_raw = Y_states[a_idx]
-                    if Y_cur_raw is None:
-                        Y_cur = initialize_logD_energies(
-                            W_points[0],
-                            dev_energies[a_idx],
-                            reduced_mass,
-                            mode=propagation_config.mode,
-                            adiabatic=adiabatic_boundary,
-                        )
-                    elif isinstance(Y_cur_raw, jax.Array):
-                        Y_cur = Y_cur_raw
-                    else:
-                        Y_cur = jax.device_put(Y_cur_raw, dev)
-
-                    peak_bytes = max(peak_bytes, total_state_bytes + vc_bytes + _array_nbytes(W_points))
-                    Y_next = propagate_logD_points(
-                        Y_cur,
-                        field_energies,
-                        reduced_mass,
-                        sector_half_steps,
-                        W_points,
-                        device=dev,
-                        workspace_bytes=correction_workspace_bytes,
-                    )
-                    del W_points
-                    if offload_states:
-                        Y_states[a_idx] = np.asarray(Y_next)
-                        del Y_next
-                    else:
-                        if memory_constrained:
-                            Y_next.block_until_ready()
-                        Y_states[a_idx] = Y_next
-                del vc_dev, new_points_dev
             else:
-                raw_host = np.asarray(potential_grid.take(new_points))
-                raw_bytes = _array_nbytes(raw_host)
-                vk_host = contract_electric_bf_vk(bf_vbasis, raw_host)
-                del raw_host
-                vk_bytes = _array_nbytes(vk_host.matrices)
-                vc_host = assemble_shared_coupled_blocks(shared_plan, vk_host)
-                del vk_host
-                vc_bytes = _array_nbytes(vc_host)
-                contractions += 1
-                peak_bytes = max(peak_bytes, total_state_bytes + vk_bytes + max(raw_bytes, vc_bytes))
-
-                for a_idx in range(n_active):
-                    orig_idx = active_field_indices[a_idx]
-                    field_energies = per_field_energies[orig_idx]
-                    vd_new = assemble_dressed_from_coupled(shared_plan.fields[a_idx], vc_host)
-                    new_W = _interaction_to_W_host(vd_new, new_points, E_int_list[a_idx], Umat_list[a_idx], reduced_mass)
-                    previous_W = cached_W[a_idx]
-                    if reuse_endpoint and previous_W is not None:
-                        W_points = np.concatenate((np.asarray(previous_W)[None, :, :], new_W), axis=0)
-                        del new_W
-                    else:
-                        W_points = new_W
-                    cached_W[a_idx] = W_points[-1].copy()
-
-                    Y_cur_raw = Y_states[a_idx]
-                    if Y_cur_raw is None:
-                        Y_cur = initialize_logD_energies(
-                            jax.device_put(W_points[0], dev),
-                            dev_energies[a_idx],
-                            reduced_mass,
-                            mode=propagation_config.mode,
-                            adiabatic=adiabatic_boundary,
-                        )
-                    else:
-                        Y_cur = cast(jax.Array, Y_cur_raw)
-
-                    peak_bytes = max(peak_bytes, total_state_bytes + vc_bytes + _array_nbytes(W_points))
-                    Y_next = propagate_logD_points(
-                        Y_cur,
-                        field_energies,
-                        reduced_mass,
-                        sector_half_steps,
-                        W_points,
-                        device=dev,
-                        workspace_bytes=correction_workspace_bytes,
-                    )
-                    del W_points
-                    if memory_constrained:
-                        Y_next.block_until_ready()
-                    Y_states[a_idx] = Y_next
-                del vc_host
+                raw = np.asarray(potential_grid.take(new_points))
+                vk = contract_electric_bf_vk(bf_vbasis, raw)
+            raw_bytes = _array_nbytes(raw)
+            del raw
+            vk_bytes = _array_nbytes(vk if device_kernels else vk.matrices)
+            vc = assemble_shared_coupled_blocks_device(plan_device, vk) if device_kernels else assemble_shared_coupled_blocks(shared_plan, vk)
+            del vk
+            vc_bytes = _array_nbytes(vc)
+            contractions += 1
+            peak_bytes = max(peak_bytes, total_state_bytes + vk_bytes + max(raw_bytes, vc_bytes))
+            for i, original in enumerate(active_field_indices):
+                if device_kernels:
+                    vd = assemble_dressed_from_coupled_device(plan_device.fields[i], vc, dev)
+                    new_W = _interaction_to_W_device(vd, new_points_dev, dev_E_int[i], dev_Umat[i], reduced_mass)
+                else:
+                    vd = assemble_dressed_from_coupled(shared_plan.fields[i], vc)
+                    new_W = _interaction_to_W_host(vd, new_points, E_int_list[i], Umat_list[i], reduced_mass)
+                del vd
+                points = _window_points(new_W, cached_W[i] if reuse_endpoint else None, dev)
+                del new_W
+                cached_W[i] = np.asarray(points[-1]) if offload_states else points[-1].copy()
+                peak_bytes = max(peak_bytes, total_state_bytes + vc_bytes + _array_nbytes(points))
+                state = _advance_window(
+                    Y_states[i],
+                    points,
+                    per_field_energies[original],
+                    reduced_mass,
+                    sector_half_steps,
+                    dev,
+                    propagation_config,
+                    adiabatic_boundary,
+                    correction_workspace_bytes,
+                )
+                del points
+                if memory_constrained and not offload_states:
+                    state.block_until_ready()
+                Y_states[i] = np.asarray(state) if offload_states else state
+                del state
+            del vc
 
             previous_R = float(radial_points[-1])
             completed_sectors += len(window)
@@ -450,6 +359,7 @@ def scan_fields(
     channel: ChannelSpec | None = None,
     boundaries: Sequence[float],
     half_steps: Sequence[float],
+    n_theta: int | None = None,
     n_theta_X: int | None = None,
     n_theta_Y: int | None = None,
     n_phi: int | None = None,
@@ -471,7 +381,7 @@ def scan_fields(
     Scan electric-field strengths with window-major shared BF V^K and SF V_c contraction.
 
     Field-free monomers, response interpolation, fixed-m permanent-dipole Stark
-    matrices, raw five-dimensional PES grids, union BF V^K projections, and
+    matrices, raw two- or five-dimensional PES grids, union BF V^K projections, and
     field-independent (two_J, parity) V_c blocks are shared within each field
     batch and radial window. If the propagation budget cannot keep all fields
     active together, the radial windows are repeated for smaller field batches.
@@ -480,8 +390,8 @@ def scan_fields(
     estimate. At least one field and one radial sector are processed at a time.
 
     Inputs:
-        monomer_X, monomer_Y: SpinMonomerBasis - field-free fine-structure diatoms
-        response_X, response_Y: response table or CSV path for each monomer
+        monomer_X, monomer_Y: SpinMonomerBasis - field-free atom or diatom X and diatom Y
+        response_X, response_Y: response table or CSV path for each monomer (None for atoms)
         strengths: sequence - signed field strengths in the selected unit
         energies: EnergyInput - total energies in atomic units (relative to each
             field's ground zero), or collision energies above ``incident_channel``
@@ -493,12 +403,13 @@ def scan_fields(
         channel: ChannelSpec | None - threshold selections
         boundaries: Sequence[float] - radial interval boundaries in bohr
         half_steps: Sequence[float] - radial propagation half-steps in bohr
+        n_theta: int | None - atom-diatom angular order (default 24)
         n_theta_X, n_theta_Y, n_phi: int | None - requested PES quadrature orders.
             Omitted orders use the supplied grid's values or default to 15, 15,
             and 12 for a prepared or automatically reopened grid.
         processes: int - PES evaluation worker count
         potential_grid: PotentialGrid | None - optional shared raw PES grid
-            (AB+CD_electric or field-free SPIN_RESOLVED)
+            (A+BC_electric, AB+CD_electric or field-free SPIN_RESOLVED)
         propagation: Propagation | None - propagation settings
         molecule_exchange: int - identical-monomer exchange eigenvalue, or zero
         reflection_symmetry: int - M=0 reflection eigenvalue (+1/-1), or zero
@@ -517,10 +428,19 @@ def scan_fields(
     cpu_start = process_time()
     if not isinstance(monomer_X, SpinMonomerBasis) or not isinstance(monomer_Y, SpinMonomerBasis):
         raise TypeError("scan_fields requires two SpinMonomerBasis monomers")
-    if not monomer_X.is_diatom or not monomer_Y.is_diatom:
-        raise TypeError("scan_fields currently supports diatom-diatom systems")
+    if not monomer_Y.is_diatom:
+        raise TypeError("scan_fields requires a diatom Y")
+    atom = monomer_X.is_atom
+    if atom and (response_X is not None or molecule_exchange):
+        raise ValueError("Atomic X requires response_X=None and molecule_exchange=0")
+    if atom and any(order is not None for order in (n_theta_X, n_theta_Y, n_phi)):
+        raise ValueError("Atom-diatom scans use n_theta only")
+    if not atom and n_theta is not None:
+        raise ValueError("Diatom-diatom scans use n_theta_X, n_theta_Y and n_phi")
+    if n_theta is not None and (isinstance(n_theta, bool) or not isinstance(n_theta, (int, np.integer)) or n_theta < 1):
+        raise ValueError("n_theta must be a positive integer")
     if monomer_X.nuclear is not None or monomer_Y.nuclear is not None:
-        raise ValueError("AB+CD_electric currently requires nuclear spin to be omitted")
+        raise ValueError("scan_fields currently requires nuclear spin to be omitted")
     if not np.isfinite(reduced_mass) or reduced_mass <= 0.0:
         raise ValueError("scan_fields requires a positive finite collision reduced mass")
 
@@ -533,13 +453,14 @@ def scan_fields(
     energy_mode: ScanEnergyMode = "collision" if incident_channel is not None else "total"
     if incident_channel is not None and np.any(requested_energies <= 0.0):
         raise ValueError("Collision energies must be strictly positive for the incident channel to be open")
-    requested_orders = (n_theta_X, n_theta_Y, n_phi)
+    requested_orders = (None, n_theta, None) if atom else (n_theta_X, n_theta_Y, n_phi)
     if potential_grid is not None:
         _validate_scan_grid(potential_grid, boundaries, half_steps, requested_orders)
 
     response_X_table = _load_response(response_X)
     response_Y_table = _load_response(response_Y)
-    op_X = prepare_dipole_operator(monomer_X, response_X_table)
+    atom_basis = build_AtomFSElectricBasis(monomer_X) if atom else None
+    op_X = None if atom else prepare_dipole_operator(monomer_X, response_X_table)
     if molecule_exchange:
         if monomer_X is not monomer_Y:
             raise ValueError("molecule_exchange requires the same field-free monomer object for X and Y")
@@ -561,9 +482,9 @@ def scan_fields(
     per_field_incident: list[int | None] = []
     per_field_threshold: list[float | None] = []
     for strength in strengths_au:
-        if molecule_exchange:
-            dressed = build_DiatomFSElectricBasis(monomer_X, electric_strength=strength, dipole_operator=op_X)
-            dressed_X = dressed_Y = dressed
+        if atom_basis is not None:
+            dressed_X = atom_basis
+            dressed_Y = build_DiatomFSElectricBasis(monomer_Y, electric_strength=strength, dipole_operator=op_Y)
         elif op_X is op_Y:
             dressed = build_DiatomFSElectricBasis(monomer_X, electric_strength=strength, dipole_operator=op_X)
             dressed_X = dressed_Y = dressed
@@ -586,7 +507,7 @@ def scan_fields(
             raise TypeError("scan_fields expected FSElectricChannelBasis from build_ScattSystem")
         basis = system.basis
         if basis.n_channel == 0 and not (basis.molecule_exchange or basis.reflection_symmetry):
-            raise ValueError(f"AB+CD_electric requires at least one retained channel at field {strength:g} a.u.")
+            raise ValueError(f"scan_fields requires at least one retained channel at field {strength:g} a.u.")
         systems.append(system)
         channels.append(basis)
 
@@ -637,13 +558,13 @@ def scan_fields(
         theta_X = 15 if n_theta_X is None else n_theta_X
         theta_Y = 15 if n_theta_Y is None else n_theta_Y
         phi = 12 if n_phi is None else n_phi
+        theta = 24 if n_theta is None else n_theta
+        orders = dict(n_theta=theta) if atom else dict(n_theta_X=theta_X, n_theta_Y=theta_Y, n_phi=phi)
         potential_grid = prepare_potential(
             systems[active_field_indices[0]],
             boundaries,
             half_steps,
-            n_theta_X=theta_X,
-            n_theta_Y=theta_Y,
-            n_phi=phi,
+            **orders,
             processes=processes,
             storage=storage,
             memory_mb=storage_memory_mb,
@@ -651,7 +572,7 @@ def scan_fields(
             overwrite=overwrite,
             reuse=reuse,
         )
-        _validate_scan_grid(potential_grid, boundaries, half_steps, (theta_X, theta_Y, phi))
+        _validate_scan_grid(potential_grid, boundaries, half_steps, (None, theta, None) if atom else (theta_X, theta_Y, phi))
 
     quad = resolve_electric_quadrature(
         potential_grid,

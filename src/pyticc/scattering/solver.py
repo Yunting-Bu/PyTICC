@@ -6,8 +6,9 @@ from typing import cast, overload
 
 import numpy as np
 from loguru import logger
+from numpy.typing import NDArray
 
-from pyticc.basis.channel import ChannelBasis, ChannelBasisElectricSF
+from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.kblock import KBlock, build_cs_blocks, build_nncc_blocks
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.match.finalize import finalize_K_block, finalize_reactive_scattering, finalize_scattering
@@ -115,7 +116,7 @@ def solve(
         return replace(reactive_result, timing=timing)
 
     basis = hamiltonian.basis
-    electric_sf = isinstance(basis, ChannelBasisElectricSF | FSElectricChannelBasis)
+    electric_sf = isinstance(basis, FSElectricChannelBasis)
     approximation = Approx.EXACT if electric_sf else hamiltonian.approx
     block_label = f"M={basis.M}" if electric_sf else f"Jtot={basis.Jtot}, system_parity={basis.system_parity:+d}"
     if isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis) and basis.molecule_exchange:
@@ -133,18 +134,10 @@ def solve(
     )
     if empty_symmetry_block:
         logger.info("No allowed channels in this symmetry block; skipping propagation")
-        empty_logD = (
-            np.empty((energies.size, 0, 0), dtype=np.complex128)
-            if propagation.mode == "capture"
-            else np.empty((energies.size, 0, 0), dtype=np.float64)
-        )
-        return ScatteringResult(
-            basis=basis,
-            Etot=energies,
-            Y_propagated=empty_logD,
-            asymptotic_transform=np.empty((0, 0)),
-            L=np.empty(0),
-            Smat=tuple(np.empty((0, 0), dtype=np.complex128) for _ in energies),
+        return _empty_scattering_result(
+            basis,
+            energies,
+            propagation,
             timing=Timing(wall_seconds=perf_counter() - wall_start, cpu_seconds=process_time() - cpu_start),
         )
 
@@ -196,6 +189,7 @@ def solve(
 
 # ----------------------------------------------------------------------------------------
 _SHARED_FIVE_D_GRID_TYPES = frozenset((ScatteringType.SPIN_RESOLVED, ScatteringType.DIATOM_DIATOM_ELECTRIC))
+_SHARED_TWO_D_GRID_TYPES = frozenset((ScatteringType.SPIN_RESOLVED, ScatteringType.ATOM_DIATOM_ELECTRIC))
 
 
 def _build_hamiltonian(system: ScattSystem, potential_grid: PotentialGrid) -> ScattHamiltonian:
@@ -204,8 +198,10 @@ def _build_hamiltonian(system: ScattSystem, potential_grid: PotentialGrid) -> Sc
         message = "A ScattSystem solve requires a system built by build_ScattSystem"
         logger.error(message)
         raise TypeError(message)
-    compatible = potential_grid.scattering_type is system.scattering_type or (
-        system.scattering_type in _SHARED_FIVE_D_GRID_TYPES and potential_grid.scattering_type in _SHARED_FIVE_D_GRID_TYPES
+    compatible = (
+        potential_grid.scattering_type is system.scattering_type
+        or (system.scattering_type in _SHARED_FIVE_D_GRID_TYPES and potential_grid.scattering_type in _SHARED_FIVE_D_GRID_TYPES)
+        or (system.scattering_type in _SHARED_TWO_D_GRID_TYPES and potential_grid.scattering_type in _SHARED_TWO_D_GRID_TYPES)
     )
     if not compatible:
         message = f"System type {system.scattering_type.value} cannot use a {potential_grid.scattering_type.value} potential grid"
@@ -234,3 +230,23 @@ def build_k_blocks(hamiltonian: ScattHamiltonian) -> tuple[KBlock, ...]:
 
 
 # ----------------------------------------------------------------------------------------
+
+
+def _empty_scattering_result(
+    basis: ChannelBasis | SpinChannelBasis | FSElectricChannelBasis,
+    energies: NDArray[np.float64],
+    propagation: Propagation,
+    timing: Timing | None = None,
+) -> ScatteringResult:
+    empty_logD = (
+        np.empty((energies.size, 0, 0), dtype=np.complex128) if propagation.mode == "capture" else np.empty((energies.size, 0, 0), dtype=np.float64)
+    )
+    return ScatteringResult(
+        basis=basis,
+        Etot=energies,
+        Y_propagated=empty_logD,
+        asymptotic_transform=np.empty((0, 0)),
+        L=np.empty(0),
+        Smat=tuple(np.empty((0, 0), dtype=np.complex128) for _ in energies),
+        timing=timing or Timing(wall_seconds=0.0, cpu_seconds=0.0),
+    )

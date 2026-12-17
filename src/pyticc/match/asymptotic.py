@@ -5,8 +5,8 @@ from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 
 from pyticc.basis.channel import ChannelBasis
-from pyticc.matrix.centrifugal import _spin_channel_indices, get_Umat_BF, get_Umat_spin_BF
-from pyticc.spin.channel import SpinChannelBasis
+from pyticc.matrix.centrifugal import get_Umat_BF, get_Umat_spin_BF
+from pyticc.spin.channel import SpinChannelBasis, validate_channel_indices
 
 
 def get_Bmat_BF_to_SF(
@@ -69,7 +69,7 @@ def get_Bmat_spin_BF_to_SF(
     require_complete_ladders: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Diagonalize unified spin BF centrifugal ladders into asymptotic orbital L."""
-    indices = _spin_channel_indices(basis, channel_indices)
+    indices = validate_channel_indices(basis, channel_indices)
     if not indices:
         raise ValueError("At least one spin channel is required for the BF-to-SF transformation")
 

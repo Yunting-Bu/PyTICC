@@ -160,6 +160,54 @@ def _grid_metadata(
     return tuple(coords), tuple(weights)
 
 
+def _named_arrays(entries: Sequence[tuple[str, NDArray[np.float64]]], kind: str) -> dict[str, NDArray[np.float64]]:
+    result: dict[str, NDArray[np.float64]] = {}
+    for name, values in entries:
+        key = str(name)
+        if key in result:
+            raise ValueError(f"Potential grid contains duplicate {kind} name {key!r}")
+        result[key] = np.asarray(values, dtype=np.float64)
+    return result
+
+
+def validate_radial_grid_metadata(potential_grid: PotentialGrid) -> None:
+    """Validate that stored radial points and sectors match boundaries and half-steps."""
+    boundaries = tuple(float(value) for value in potential_grid.boundaries)
+    half_steps = tuple(float(value) for value in potential_grid.half_steps)
+    if not boundaries or len(half_steps) != len(boundaries) - 1:
+        raise ValueError("Potential grid boundaries and half_steps have inconsistent lengths")
+    if not all(np.isfinite(value) for value in boundaries + half_steps):
+        raise ValueError("Potential grid boundaries and half_steps must be finite")
+    if any(value <= 0.0 for value in half_steps):
+        raise ValueError("Potential grid half_steps must be positive")
+    _, _, expected_sectors, expected_radial = _potential_radial_grid(boundaries, half_steps)
+    actual_radial = np.asarray(potential_grid.radial_points, dtype=np.float64)
+    if actual_radial.shape != expected_radial.shape or not np.allclose(actual_radial, expected_radial, rtol=0.0, atol=1e-14):
+        raise ValueError("Potential grid radial points do not match its boundaries and half_steps")
+    if len(potential_grid.sectors) != len(expected_sectors) or any(
+        sector.radial_start != expected.radial_start or sector.radial_end != expected.radial_end
+        for sector, expected in zip(potential_grid.sectors, expected_sectors, strict=True)
+    ):
+        raise ValueError("Potential grid radial sectors do not match its boundaries and half_steps")
+
+
+def _validate_cos_theta(cos_theta: NDArray[np.float64], weights: NDArray[np.float64], name: str) -> None:
+    if cos_theta.ndim != 1 or cos_theta.size == 0 or weights.shape != cos_theta.shape:
+        raise ValueError(f"Potential grid {name} nodes and weights must be nonempty 1D arrays of equal length")
+    if not np.all(np.isfinite(cos_theta)) or not np.all(np.isfinite(weights)):
+        raise ValueError(f"Potential grid {name} nodes and weights must be finite")
+    if np.any(cos_theta < -1.0) or np.any(cos_theta > 1.0):
+        raise ValueError(f"Potential grid cos_{name} nodes must lie on [-1, 1]")
+    if cos_theta.size > 1:
+        diffs = np.diff(cos_theta)
+        if not (np.all(diffs > 0.0) or np.all(diffs < 0.0)):
+            raise ValueError(f"Potential grid cos_{name} nodes must be unique and strictly monotonic")
+    if np.any(weights <= 0.0):
+        raise ValueError(f"Potential grid {name} weights must be strictly positive")
+    if not np.isclose(float(np.sum(weights)), 2.0, rtol=1e-10, atol=1e-12):
+        raise ValueError(f"Potential grid {name} weights must integrate cos(theta) on [-1, 1] to 2")
+
+
 def _quadrature_from_potential_grid(
     potential_grid: PotentialGrid,
     mon_X: SpinMonomerBasis,
@@ -168,36 +216,92 @@ def _quadrature_from_potential_grid(
     *,
     molecule_exchange: int = 0,
 ) -> tuple[AngularQuadrature, dict[str, NDArray[np.float64]]]:
-    raw_q: dict[str, NDArray[np.float64]] = {}
+    validate_radial_grid_metadata(potential_grid)
+    spin_resolved = isinstance(potential, SpinResolvedPES)
+
+    expected_coords: list[str] = []
+    expected_weights: list[str] = []
     if mon_X.is_diatom:
-        actual = potential_grid.coordinate("r_X")
-        if actual.shape != mon_X.vib.grids.shape or not np.allclose(actual, mon_X.vib.grids, rtol=0.0, atol=1e-14):
-            raise ValueError("Cached r_X grid does not match monomer_X vibrational grid")
-        raw_q["cos_theta_X"] = potential_grid.coordinate("cos_theta_X")
-        raw_q["w_theta_X"] = potential_grid.weight("theta_X")
+        expected_coords.extend(("r_X", "cos_theta_X"))
+        expected_weights.append("theta_X")
     if mon_Y.is_diatom:
-        actual = potential_grid.coordinate("r_Y")
-        if actual.shape != mon_Y.vib.grids.shape or not np.allclose(actual, mon_Y.vib.grids, rtol=0.0, atol=1e-14):
-            raise ValueError("Cached r_Y grid does not match monomer_Y vibrational grid")
-        raw_q["cos_theta_Y"] = potential_grid.coordinate("cos_theta_Y")
-        raw_q["w_theta_Y"] = potential_grid.weight("theta_Y")
+        expected_coords.extend(("r_Y", "cos_theta_Y"))
+        expected_weights.append("theta_Y")
     if mon_X.is_diatom and mon_Y.is_diatom:
-        raw_q["phi"] = potential_grid.coordinate("phi")
-        raw_q["w_phi"] = potential_grid.weight("phi")
-    if isinstance(potential, SpinResolvedPES):
+        expected_coords.append("phi")
+        expected_weights.append("phi")
+    if spin_resolved:
+        expected_coords.extend(name for name, _ in _spin_coordinates(potential))
+
+    coords = _named_arrays(potential_grid.coordinates, "coordinate")
+    weights = _named_arrays(potential_grid.weights, "weight")
+    missing_c = [name for name in expected_coords if name not in coords]
+    extra_c = [name for name in coords if name not in expected_coords]
+    missing_w = [name for name in expected_weights if name not in weights]
+    extra_w = [name for name in weights if name not in expected_weights]
+    if missing_c or extra_c:
+        raise ValueError(f"Potential grid coordinates do not match geometry: missing={missing_c}, extra={extra_c}")
+    if missing_w or extra_w:
+        raise ValueError(f"Potential grid weights do not match geometry: missing={missing_w}, extra={extra_w}")
+
+    raw_q: dict[str, NDArray[np.float64]] = {}
+    internal_shape: list[int] = []
+    if mon_X.is_diatom:
+        actual_rX = coords["r_X"]
+        if actual_rX.shape != mon_X.vib.grids.shape or not np.allclose(actual_rX, mon_X.vib.grids, rtol=0.0, atol=1e-14):
+            raise ValueError("Cached r_X PODVR grid does not match monomer_X vibrational grid")
+        _validate_cos_theta(coords["cos_theta_X"], weights["theta_X"], "theta_X")
+        raw_q["cos_theta_X"] = coords["cos_theta_X"]
+        raw_q["w_theta_X"] = weights["theta_X"]
+        internal_shape.append(actual_rX.size)
+    if mon_Y.is_diatom:
+        actual_rY = coords["r_Y"]
+        if actual_rY.shape != mon_Y.vib.grids.shape or not np.allclose(actual_rY, mon_Y.vib.grids, rtol=0.0, atol=1e-14):
+            raise ValueError("Cached r_Y PODVR grid does not match monomer_Y vibrational grid")
+        _validate_cos_theta(coords["cos_theta_Y"], weights["theta_Y"], "theta_Y")
+        raw_q["cos_theta_Y"] = coords["cos_theta_Y"]
+        raw_q["w_theta_Y"] = weights["theta_Y"]
+        internal_shape.append(actual_rY.size)
+    if mon_X.is_diatom:
+        internal_shape.append(raw_q["cos_theta_X"].size)
+    if mon_Y.is_diatom:
+        internal_shape.append(raw_q["cos_theta_Y"].size)
+    if mon_X.is_diatom and mon_Y.is_diatom:
+        phi = coords["phi"]
+        w_phi = weights["phi"]
+        if phi.ndim != 1 or phi.size == 0 or w_phi.shape != phi.shape:
+            raise ValueError("Potential grid phi nodes and weights must be nonempty 1D arrays of equal length")
+        if not np.all(np.isfinite(phi)) or not np.all(np.isfinite(w_phi)) or np.any(w_phi <= 0.0):
+            raise ValueError("Potential grid phi quadrature must be finite with strictly positive weights")
+        if np.any(phi < 0.0) or np.any(phi > 2.0 * np.pi):
+            raise ValueError("Potential grid phi nodes must lie on [0, 2pi]")
+        raw_q["phi"] = phi
+        raw_q["w_phi"] = w_phi
+        internal_shape.append(phi.size)
+    if spin_resolved:
         for name, expected in _spin_coordinates(potential):
-            if not np.array_equal(potential_grid.coordinate(name), expected):
+            actual = coords[name]
+            if actual.shape != expected.shape or not np.array_equal(actual, expected):
                 raise ValueError(f"Cached electronic-axis order for {name} does not match the PES")
+        internal_shape.extend((len(potential.two_total_spins), len(potential.orbital_states), len(potential.orbital_states)))
+
+    values = potential_grid.values
+    if not isinstance(values, np.ndarray | ArchivedArray):
+        raise TypeError("PotentialGrid requires in-memory or archive-backed scalar/spin-resolved values")
+    if values.ndim < 1 or values.shape[0] != potential_grid.radial_points.size:
+        raise ValueError("Potential grid values leading radial axis does not match radial_points")
+    expected_internal = tuple(internal_shape)
+    if tuple(values.shape[1:]) != expected_internal:
+        raise ValueError(f"Potential grid values shape {values.shape} does not match expected internal shape {expected_internal}")
+
     if molecule_exchange and mon_X.is_diatom and mon_Y.is_diatom:
-        values = potential_grid.values
-        if isinstance(values, ArchivedArray):
-            chunks = (values[start : start + values.radial_chunk] for start in range(0, values.shape[0], values.radial_chunk))
-        elif isinstance(values, np.ndarray):
-            chunks = (values,)
-        else:
-            raise ValueError("Molecule exchange requires a scalar or spin-resolved PES grid")
+        chunks = (
+            (values[start : start + values.radial_chunk] for start in range(0, values.shape[0], values.radial_chunk))
+            if isinstance(values, ArchivedArray)
+            else (values,)
+        )
         for chunk in chunks:
-            if isinstance(potential, SpinResolvedPES):
+            if spin_resolved:
                 validate_exchange_spin_potential(chunk, potential.orbital_states)
             else:
                 validate_exchange_potential(chunk)
@@ -209,6 +313,7 @@ def _quadrature_from_potential_grid(
         phi=raw_q.get("phi"),
         phi_weights=raw_q.get("w_phi"),
     )
+    quad.validate_for(mon_X, mon_Y)
     return quad, raw_q
 
 
@@ -277,7 +382,13 @@ def build_hamiltonian(
     if potential_grid is None:
         quad, raw_q = _build_quadrature(mon_X, mon_Y, n_theta=n_theta, n_theta_X=n_theta_X, n_theta_Y=n_theta_Y, n_phi=n_phi)
     else:
-        if potential_grid.scattering_type not in (_SCATTERING_TYPE, ScatteringType.DIATOM_DIATOM_ELECTRIC):
+        if mon_X.is_atom and mon_Y.is_diatom:
+            allowed_types: tuple[ScatteringType, ...] = (_SCATTERING_TYPE, ScatteringType.ATOM_DIATOM_ELECTRIC)
+        elif mon_X.is_diatom and mon_Y.is_diatom:
+            allowed_types = (_SCATTERING_TYPE, ScatteringType.DIATOM_DIATOM_ELECTRIC)
+        else:
+            allowed_types = (_SCATTERING_TYPE,)
+        if potential_grid.scattering_type not in allowed_types:
             _require_type(potential_grid, _SCATTERING_TYPE)
         quad, raw_q = _quadrature_from_potential_grid(potential_grid, mon_X, mon_Y, potential, molecule_exchange=basis.molecule_exchange)
 

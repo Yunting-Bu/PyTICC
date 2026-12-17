@@ -5,14 +5,17 @@ from typing import TYPE_CHECKING, TypeAlias, cast
 
 import numpy as np
 
-from pyticc.basis.channel import Channel, ChannelBasis, ChannelBasisElectricSF, ChannelElectricSF
-from pyticc.basis.kblock import KBlock
-from pyticc.basis.monomer import DiabaticDiatomBasis, DiatomBasis
+from pyticc._report_channels import ReportBasis as ReportBasis
+from pyticc._report_channels import _fs_electric_atom_two_j, _fs_electric_notes, _is_atom_state, _table
+from pyticc._report_channels import channels as channels
+from pyticc._report_channels import k_blocks as k_blocks
+from pyticc._report_channels import open_closed as open_closed
+from pyticc._report_channels import rovib_levels as rovib_levels
+from pyticc._report_channels import spin_levels as spin_levels
+from pyticc.basis.channel import Channel, ChannelBasis
 from pyticc.constants import AU2CM, AU2KVCM
-from pyticc.energy import EnergyInput, get_Etot
-from pyticc.match.delves import DelvesAsymptoticBasis
-from pyticc.result import CoupledStatesResult, KBlockResult, ReactiveScatteringResult, ScatteringResult
-from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis, SpinMonomerBasis
+from pyticc.result import CoupledStatesResult, ReactiveScatteringResult, ScatteringResult
+from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis
 from pyticc.system import MolInnerState
 
 if TYPE_CHECKING:
@@ -20,306 +23,8 @@ if TYPE_CHECKING:
 
 QuantumSelection: TypeAlias = int | range | Sequence[int] | None
 EnergySelection: TypeAlias = int | slice | Sequence[int] | None
-ReportBasis: TypeAlias = ChannelBasis | ChannelBasisElectricSF | SpinChannelBasis | FSElectricChannelBasis | DelvesAsymptoticBasis
 
 
-# ----------------------------------------------------------------------------------------
-def _table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
-    widths = [len(header) for header in headers]
-    for row in rows:
-        for index, value in enumerate(row):
-            widths[index] = max(widths[index], len(value))
-
-    header = "  ".join(value.rjust(width) for value, width in zip(headers, widths, strict=True))
-    separator = "  ".join("-" * width for width in widths)
-    body = ["  ".join(value.rjust(width) for value, width in zip(row, widths, strict=True)) for row in rows]
-    return "\n".join((header, separator, *body))
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def rovib_levels(basis: DiatomBasis | DiabaticDiatomBasis) -> str:
-    """
-    Format the retained diatomic rovibrational levels as a text table.
-
-    Electronic-state labels are included for a diabatic basis. Levels are
-    sorted by internal energy, and energies are converted to cm-1.
-
-    Inputs:
-        basis: DiatomBasis | DiabaticDiatomBasis - diatomic basis to report
-
-    Returns:
-        output: str - formatted rovibrational-level table
-    """
-    states = sorted(basis.mis_iter(float("inf")), key=lambda state: state.Eint)
-    include_electronic_state = isinstance(basis, DiabaticDiatomBasis)
-    headers = ["state", "v", "j", "E_int/cm-1"] if include_electronic_state else ["v", "j", "E_int/cm-1"]
-    rows: list[list[str]] = []
-    for state in states:
-        row = []
-        if include_electronic_state:
-            row.append(str(state.electronic_state))
-        row.extend((str(state.v), str(state.j), f"{state.Eint * AU2CM:.6f}"))
-        rows.append(row)
-    return _table(headers, rows)
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def spin_levels(basis: SpinMonomerBasis) -> str:
-    """Format retained atomic or diatomic fine/hyperfine monomer levels."""
-    ang = "f" if basis.has_nuclear_spin else "j"
-    fmt = ".12f" if basis.has_nuclear_spin else ".8f"
-    rows = []
-    for block in basis.blocks:
-        for tau, rel in enumerate(block.relative_energies):
-            energy = (block.reference_energy - basis.energy_zero) + float(rel)
-            row = [str(block.v)] if basis.is_diatom else []
-            row.extend([str(block.two_f / 2), str(tau), str(block.parity), f"{energy * AU2CM:{fmt}}"])
-            rows.append(row)
-    headers = ("v", ang, "tau", "epsilon", "E_int/cm-1") if basis.is_diatom else (ang, "tau", "epsilon", "E_int/cm-1")
-    return _table(headers, rows)
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def _is_atom_state(state: MolInnerState) -> bool:
-    return state.v is None and state.t is None and state.electronic_state is None and state.j == 0
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def _state_columns(states: Sequence[MolInnerState], suffix: str = "") -> list[tuple[str, str]]:
-    columns: list[tuple[str, str]] = []
-    if any(state.electronic_state is not None for state in states):
-        columns.append((f"state{suffix}", "electronic_state"))
-    if any(state.v is not None for state in states):
-        columns.append((f"v{suffix}", "v"))
-    if any(state.t is not None for state in states):
-        columns.append((f"t{suffix}", "t"))
-    columns.append((f"j{suffix}", "j"))
-    return columns
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def _state_value(state: MolInnerState, attribute: str) -> str:
-    value = getattr(state, attribute)
-    return "-" if value is None else str(value)
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def channels(basis: ReportBasis) -> str:
-    """
-    Format the channel quantum numbers and internal energies as a text table.
-
-    Only quantum numbers belonging to active monomers are included. Electronic
-    states are shown when present, while Jtot and parity are omitted.
-
-    Inputs:
-        basis: ReportBasis - channel basis to report
-
-    Returns:
-        output: str - formatted channel table with energies in cm-1
-    """
-    if isinstance(basis, DelvesAsymptoticBasis):
-        rows = [
-            [
-                str(index),
-                str(arrangement),
-                str(v),
-                str(j),
-                str(K),
-                f"{energy * AU2CM:.6f}",
-            ]
-            for index, ((arrangement, v, j, K), energy) in enumerate(zip(basis.qns, basis.energies, strict=True), start=1)
-        ]
-        return _table(("n", "a", "v", "j", "K", "E_int/cm-1"), rows)
-
-    if isinstance(basis, ChannelBasisElectricSF):
-        rows = [
-            [
-                str(index),
-                str(channel.alpha),
-                str(channel.m),
-                str(channel.l),
-                str(channel.m_l),
-                f"{channel.E_int * AU2CM:.6f}",
-            ]
-            for index, channel in enumerate(basis, start=1)
-        ]
-        return _table(("n", "alpha", "m", "l", "m_l", "E_int/cm-1"), rows)
-
-    if isinstance(basis, FSElectricChannelBasis):
-        rows = [
-            [
-                str(index),
-                str(channel.alpha_X),
-                f"{channel.m_X:g}",
-                str(channel.alpha_Y),
-                f"{channel.m_Y:g}",
-                str(channel.l),
-                str(channel.m_l),
-                f"{channel.E_int * AU2CM:.6f}",
-            ]
-            for index, channel in enumerate(basis, start=1)
-        ]
-        notes: list[str] = []
-        if basis.molecule_exchange:
-            notes.append(f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs")
-        if basis.reflection_symmetry:
-            notes.append(f"reflection_symmetry={basis.reflection_symmetry:+d}; M=0 reflection eigenchannels")
-        prefix = ("\n".join(notes) + "\n") if notes else ""
-        return prefix + _table(("n", "alpha_X", "m_X", "alpha_Y", "m_Y", "l", "m_l", "E_int/cm-1"), rows)
-
-    if isinstance(basis, SpinChannelBasis):
-        has_nuc = basis.monomer_X.has_nuclear_spin or basis.monomer_Y.has_nuclear_spin
-        ang = "f" if has_nuc else "j"
-        fmt = ".12f" if has_nuc else ".6f"
-        headers: list[str] = ["n"]
-        if basis.monomer_X.is_diatom:
-            headers.append("v_X")
-        headers.extend([f"{ang}_X", "tau_X", "epsilon_X"])
-        if basis.monomer_Y.is_diatom:
-            headers.append("v_Y")
-        headers.extend([f"{ang}_Y", "tau_Y", "epsilon_Y", f"{ang}_XY", "K", "E_int/cm-1"])
-        rows = []
-        for index, channel in enumerate(basis, start=1):
-            bx = basis.monomer_X.blocks[channel.block_X]
-            by = basis.monomer_Y.blocks[channel.block_Y]
-            row = [str(index)]
-            if basis.monomer_X.is_diatom:
-                row.append(str(bx.v))
-            row.extend([str(bx.two_f / 2), str(channel.tau_X), str(bx.parity)])
-            if basis.monomer_Y.is_diatom:
-                row.append(str(by.v))
-            row.extend(
-                [str(by.two_f / 2), str(channel.tau_Y), str(by.parity), str(channel.two_fXY / 2), str(channel.K), f"{channel.E_int * AU2CM:{fmt}}"]
-            )
-            rows.append(row)
-        label = f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs\n" if basis.molecule_exchange else ""
-        return label + _table(headers, rows)
-
-    exchange_label = f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs\n" if basis.molecule_exchange else ""
-    if basis.n_channel == 0:
-        return exchange_label + _table(("n", "K", "E_int/cm-1"), ())
-
-    states_X = [channel.mis_X for channel in basis]
-    states_Y = [channel.mis_Y for channel in basis]
-    active_X = not all(_is_atom_state(state) for state in states_X)
-    active_Y = not all(_is_atom_state(state) for state in states_Y)
-    columns: list[tuple[str, str, str]] = []
-
-    if active_X and active_Y:
-        columns.extend((header, "X", attribute) for header, attribute in _state_columns(states_X, "_X"))
-        columns.extend((header, "Y", attribute) for header, attribute in _state_columns(states_Y, "_Y"))
-        include_coupled_j = True
-    else:
-        side = "X" if active_X else "Y"
-        states = states_X if active_X else states_Y
-        columns.extend((header, side, attribute) for header, attribute in _state_columns(states))
-        include_coupled_j = any(channel.j_couple != (channel.mis_X.j if active_X else channel.mis_Y.j) for channel in basis)
-
-    headers = ["n", *(header for header, _, _ in columns)]
-    if include_coupled_j:
-        headers.append("j_couple")
-    headers.extend(("K", "E_int/cm-1"))
-
-    rows: list[list[str]] = []
-    for index, channel in enumerate(basis, start=1):
-        row = [str(index)]
-        for _, side, attribute in columns:
-            state = channel.mis_X if side == "X" else channel.mis_Y
-            row.append(_state_value(state, attribute))
-        if include_coupled_j:
-            row.append(str(channel.j_couple))
-        row.extend((str(channel.K), f"{channel.E_int * AU2CM:.6f}"))
-        rows.append(row)
-    return exchange_label + _table(headers, rows)
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def open_closed(basis: ReportBasis, energies: EnergyInput) -> str:
-    """
-    Format open and closed channel counts at each total energy.
-
-    Inputs:
-        basis: ReportBasis - channel basis used to classify thresholds
-        energies: EnergyInput - total energies in atomic units, or a path to a
-            one-column energy file
-
-    Returns:
-        output: str - formatted channel-count table with energies in cm-1
-    """
-    values = get_Etot(energies)
-    if isinstance(basis, DelvesAsymptoticBasis):
-        open_mask = basis.energies[np.newaxis, :] < values[:, np.newaxis]
-        n_open = np.sum(open_mask, axis=1)
-        n_closed = basis.n_channel - n_open
-    else:
-        counts = basis.open_closed(values)
-        n_open = counts.n_open
-        n_closed = counts.n_closed
-    rows = [
-        [str(index), f"{energy * AU2CM:.8f}", str(n_open_value), str(n_closed_value)]
-        for index, (energy, n_open_value, n_closed_value) in enumerate(
-            zip(values, n_open, n_closed, strict=True),
-            start=1,
-        )
-    ]
-    return _table(("n", "Etot/cm-1", "open", "closed"), rows)
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def k_blocks(blocks: Sequence[KBlock | KBlockResult]) -> str:
-    """
-    Format CS or NNCC K-block membership and ownership information.
-
-    Inputs:
-        blocks: Sequence[KBlock | KBlockResult] - K blocks or completed block
-            results to report
-
-    Returns:
-        output: str - formatted K-block table
-    """
-    values = [item.block if isinstance(item, KBlockResult) else item for item in blocks]
-    rows = [
-        [
-            str(block.index),
-            str(block.center_K),
-            ",".join(str(value) for value in block.K_values),
-            str(len(block.channel_indices)),
-            ",".join(str(value) for value in block.owned_K_values),
-            str(len(block.owned_channel_indices)),
-        ]
-        for block in values
-    ]
-    return _table(("block", "center_K", "K_values", "channels", "owned_K", "owned_channels"), rows)
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
 def _selection(value: QuantumSelection, name: str) -> set[int] | None:
     if value is None:
         return None
@@ -392,25 +97,6 @@ def _reject_filters(context: str, filters: Sequence[tuple[str, object]]) -> None
 
 
 # ----------------------------------------------------------------------------------------
-def _matches_electric(
-    channel: ChannelElectricSF,
-    alpha: set[int] | None,
-    m: set[int] | None,
-    ell: set[int] | None,
-    m_l: set[int] | None,
-) -> bool:
-    return (
-        (alpha is None or channel.alpha in alpha)
-        and (m is None or channel.m in m)
-        and (ell is None or channel.l in ell)
-        and (m_l is None or channel.m_l in m_l)
-    )
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
 def _smatrix_spin(result: ScatteringResult | CoupledStatesResult, energy_indices: EnergySelection, block_index: int | None = None) -> str:
     """Format a unified spin-resolved S matrix in its asymptotic SF basis."""
     basis = cast(SpinChannelBasis, result.basis)
@@ -467,36 +153,74 @@ def _smatrix_spin(result: ScatteringResult | CoupledStatesResult, energy_indices
 
 
 # ----------------------------------------------------------------------------------------
-def _smatrix_electric(
+def _matches_fs_electric(
+    basis: FSElectricChannelBasis,
+    channel,
+    two_j_X: set[int] | None,
+    two_m_X: set[int] | None,
+    alpha_X: set[int] | None,
+    two_m_Y: set[int] | None,
+    alpha_Y: set[int] | None,
+    l: set[int] | None,  # noqa: E741 - l is the conventional end-over-end angular momentum.
+    m_l: set[int] | None,
+) -> bool:
+    return (
+        (two_j_X is None or _fs_electric_atom_two_j(basis, channel) in two_j_X)
+        and (two_m_X is None or channel.two_m_X in two_m_X)
+        and (alpha_X is None or channel.alpha_X in alpha_X)
+        and (two_m_Y is None or channel.two_m_Y in two_m_Y)
+        and (alpha_Y is None or channel.alpha_Y in alpha_Y)
+        and (l is None or channel.l in l)
+        and (m_l is None or channel.m_l in m_l)
+    )
+
+
+def _smatrix_fs_electric(
     result: ScatteringResult,
     energy_indices: EnergySelection,
     *,
-    alpha: QuantumSelection,
-    m: QuantumSelection,
-    ell: QuantumSelection,
-    m_l: QuantumSelection,
-    alpha_prime: QuantumSelection,
-    m_prime: QuantumSelection,
-    ell_prime: QuantumSelection,
-    m_l_prime: QuantumSelection,
+    two_j_X: QuantumSelection = None,
+    two_m_X: QuantumSelection = None,
+    alpha_X: QuantumSelection = None,
+    two_m_Y: QuantumSelection = None,
+    alpha_Y: QuantumSelection = None,
+    l: QuantumSelection = None,  # noqa: E741 - l is the conventional end-over-end angular momentum.
+    m_l: QuantumSelection = None,
+    two_j_X_prime: QuantumSelection = None,
+    two_m_X_prime: QuantumSelection = None,
+    alpha_X_prime: QuantumSelection = None,
+    two_m_Y_prime: QuantumSelection = None,
+    alpha_Y_prime: QuantumSelection = None,
+    l_prime: QuantumSelection = None,
+    m_l_prime: QuantumSelection = None,
 ) -> str:
-    basis = cast(ChannelBasisElectricSF, result.basis)
+    basis = cast(FSElectricChannelBasis, result.basis)
+    is_atom_diatom = basis.is_atom_diatom
+    if basis.reflection_symmetry and any(x is not None for x in (two_m_X, two_m_Y, m_l, two_m_X_prime, two_m_Y_prime, m_l_prime)):
+        raise ValueError("Signed projection filters require unadapted channels. Reconstruct both reflection sectors first.")
     initial_filters = (
-        _selection(alpha, "alpha"),
-        _selection(m, "m"),
-        _selection(ell, "l"),
+        _selection(two_j_X, "two_j_X"),
+        _selection(two_m_X, "two_m_X"),
+        _selection(alpha_X, "alpha_X"),
+        _selection(two_m_Y, "two_m_Y"),
+        _selection(alpha_Y, "alpha_Y"),
+        _selection(l, "l"),
         _selection(m_l, "m_l"),
     )
     final_filters = (
-        _selection(alpha_prime, "alpha_prime"),
-        _selection(m_prime, "m_prime"),
-        _selection(ell_prime, "l_prime"),
+        _selection(two_j_X_prime, "two_j_X_prime"),
+        _selection(two_m_X_prime, "two_m_X_prime"),
+        _selection(alpha_X_prime, "alpha_X_prime"),
+        _selection(two_m_Y_prime, "two_m_Y_prime"),
+        _selection(alpha_Y_prime, "alpha_Y_prime"),
+        _selection(l_prime, "l_prime"),
         _selection(m_l_prime, "m_l_prime"),
     )
-    if not any(_matches_electric(channel, *initial_filters) for channel in basis):
-        raise ValueError("The initial Electric-SF selection does not match any channel")
-    if not any(_matches_electric(channel, *final_filters) for channel in basis):
-        raise ValueError("The final Electric-SF selection does not match any channel")
+    if basis.n_channel > 0:
+        if any(item is not None for item in initial_filters) and not any(_matches_fs_electric(basis, ch, *initial_filters) for ch in basis):
+            raise ValueError("The initial electric-field selection does not match any channel")
+        if any(item is not None for item in final_filters) and not any(_matches_fs_electric(basis, ch, *final_filters) for ch in basis):
+            raise ValueError("The final electric-field selection does not match any channel")
 
     rows: list[list[str]] = []
     for energy_index in _energy_indices(energy_indices, result.Etot.size):
@@ -504,56 +228,23 @@ def _smatrix_electric(
         matrix = result.Smat[energy_index]
         for incoming, incoming_global in enumerate(indices):
             initial = basis[int(incoming_global)]
-            if not _matches_electric(initial, *initial_filters):
+            if not _matches_fs_electric(basis, initial, *initial_filters):
                 continue
             for outgoing, outgoing_global in enumerate(indices):
                 final = basis[int(outgoing_global)]
-                if not _matches_electric(final, *final_filters):
+                if not _matches_fs_electric(basis, final, *final_filters):
                     continue
                 value = matrix[outgoing, incoming]
                 rows.append(
                     [
                         f"{result.Etot[energy_index] * AU2CM:.8f}",
-                        str(initial.alpha),
-                        str(initial.m),
-                        str(initial.l),
-                        str(initial.m_l),
-                        str(final.alpha),
-                        str(final.m),
-                        str(final.l),
-                        str(final.m_l),
-                        f"{value.real:.16E}",
-                        f"{value.imag:.16E}",
-                    ]
-                )
-    return _table(("Etot/cm-1", "alpha", "m", "l", "m_l", "alpha'", "m'", "l'", "m_l'", "Re(S)", "Im(S)"), rows)
-
-
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def _smatrix_fs_electric(result: ScatteringResult, energy_indices: EnergySelection) -> str:
-    basis = cast(FSElectricChannelBasis, result.basis)
-    rows: list[list[str]] = []
-    for energy_index in _energy_indices(energy_indices, result.Etot.size):
-        indices = result.open_channel_indices[energy_index]
-        matrix = result.Smat[energy_index]
-        for incoming, incoming_global in enumerate(indices):
-            initial = basis[int(incoming_global)]
-            for outgoing, outgoing_global in enumerate(indices):
-                final = basis[int(outgoing_global)]
-                value = matrix[outgoing, incoming]
-                rows.append(
-                    [
-                        f"{result.Etot[energy_index] * AU2CM:.8f}",
-                        str(initial.alpha_X),
+                        f"{_fs_electric_atom_two_j(basis, initial) / 2:g}" if is_atom_diatom else str(initial.alpha_X),
                         f"{initial.m_X:g}",
                         str(initial.alpha_Y),
                         f"{initial.m_Y:g}",
                         str(initial.l),
                         str(initial.m_l),
-                        str(final.alpha_X),
+                        f"{_fs_electric_atom_two_j(basis, final) / 2:g}" if is_atom_diatom else str(final.alpha_X),
                         f"{final.m_X:g}",
                         str(final.alpha_Y),
                         f"{final.m_Y:g}",
@@ -563,16 +254,17 @@ def _smatrix_fs_electric(result: ScatteringResult, energy_indices: EnergySelecti
                         f"{value.imag:.16E}",
                     ]
                 )
+    x_label = "j_X" if is_atom_diatom else "alpha_X"
     table = _table(
         (
             "Etot/cm-1",
-            "alpha_X",
+            x_label,
             "m_X",
             "alpha_Y",
             "m_Y",
             "l",
             "m_l",
-            "alpha_X'",
+            f"{x_label}'",
             "m_X'",
             "alpha_Y'",
             "m_Y'",
@@ -583,12 +275,7 @@ def _smatrix_fs_electric(result: ScatteringResult, energy_indices: EnergySelecti
         ),
         rows,
     )
-    notes: list[str] = []
-    if basis.molecule_exchange:
-        notes.append(f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs")
-    if basis.reflection_symmetry:
-        notes.append(f"reflection_symmetry={basis.reflection_symmetry:+d}; M=0 reflection eigenchannels")
-    return ("\n".join(notes) + "\n" + table) if notes else table
+    return "\n".join(_fs_electric_notes(basis)) + "\n" + table
 
 
 def _matches_delves(
@@ -928,12 +615,18 @@ def smatrix(
     v_Y_prime: QuantumSelection = None,
     j_Y_prime: QuantumSelection = None,
     j_couple_prime: QuantumSelection = None,
-    alpha: QuantumSelection = None,
-    m: QuantumSelection = None,
+    two_j_X: QuantumSelection = None,
+    two_m_X: QuantumSelection = None,
+    alpha_X: QuantumSelection = None,
+    two_m_Y: QuantumSelection = None,
+    alpha_Y: QuantumSelection = None,
     l: QuantumSelection = None,  # noqa: E741 - l is the conventional end-over-end angular momentum.
     m_l: QuantumSelection = None,
-    alpha_prime: QuantumSelection = None,
-    m_prime: QuantumSelection = None,
+    two_j_X_prime: QuantumSelection = None,
+    two_m_X_prime: QuantumSelection = None,
+    alpha_X_prime: QuantumSelection = None,
+    two_m_Y_prime: QuantumSelection = None,
+    alpha_Y_prime: QuantumSelection = None,
     l_prime: QuantumSelection = None,
     m_l_prime: QuantumSelection = None,
     arrangement: QuantumSelection = None,
@@ -948,13 +641,14 @@ def smatrix(
     Initial-state filters select matrix columns and final-state filters select
     matrix rows, following ``S[out, in]``. A filter may be one integer, a range,
     an integer sequence, or None to retain every available value. Atom-diatom,
-    diatom-diatom, Electric-SF, and Delves results use their corresponding filter
-    families. The complex elements are written with 16 digits after the decimal
-    point.
+    diatom-diatom, electric-field, and Delves results use their corresponding
+    filter families. The complex elements are written with 16 digits after the
+    decimal point.
 
     Inputs:
         result: ScatteringResult | CoupledStatesResult |
-            ReactiveScatteringResult - completed scattering calculation
+            ReactiveScatteringResult | FieldScanResult - completed scattering
+            calculation
         energy_indices: EnergySelection - integer indices, slice, or integer
             sequence selecting total-energy entries; None selects all entries
         state, v, j: QuantumSelection - atom-diatom initial-state filters; v and
@@ -966,8 +660,10 @@ def smatrix(
         state_X_prime, v_X_prime, j_X_prime, state_Y_prime, v_Y_prime,
             j_Y_prime, j_couple_prime: QuantumSelection - diatom-diatom
             final-state filters
-        alpha, m, l, m_l: QuantumSelection - Electric-SF initial-channel filters
-        alpha_prime, m_prime, l_prime, m_l_prime: QuantumSelection - Electric-SF
+        two_j_X, two_m_X, alpha_X, two_m_Y, alpha_Y, l, m_l: QuantumSelection -
+            electric-field initial-channel filters (two_j_X applies to A+BC_electric)
+        two_j_X_prime, two_m_X_prime, alpha_X_prime, two_m_Y_prime,
+            alpha_Y_prime, l_prime, m_l_prime: QuantumSelection - electric-field
             final-channel filters
         arrangement, K: QuantumSelection - Delves initial-channel filters
         arrangement_prime, K_prime: QuantumSelection - Delves final-channel filters
@@ -994,12 +690,18 @@ def smatrix(
         ("j_couple_prime", j_couple_prime),
     )
     electric_filters = (
-        ("alpha", alpha),
-        ("m", m),
+        ("two_j_X", two_j_X),
+        ("two_m_X", two_m_X),
+        ("alpha_X", alpha_X),
+        ("two_m_Y", two_m_Y),
+        ("alpha_Y", alpha_Y),
         ("l", l),
         ("m_l", m_l),
-        ("alpha_prime", alpha_prime),
-        ("m_prime", m_prime),
+        ("two_j_X_prime", two_j_X_prime),
+        ("two_m_X_prime", two_m_X_prime),
+        ("alpha_X_prime", alpha_X_prime),
+        ("two_m_Y_prime", two_m_Y_prime),
+        ("alpha_Y_prime", alpha_Y_prime),
         ("l_prime", l_prime),
         ("m_l_prime", m_l_prime),
     )
@@ -1007,9 +709,9 @@ def smatrix(
 
     from pyticc.scattering.scan import FieldScanResult
 
-    if isinstance(result, FieldScanResult) or (isinstance(result, ScatteringResult) and isinstance(result.basis, FSElectricChannelBasis)):
+    if isinstance(result, FieldScanResult):
         _reject_filters(
-            "AB+CD_electric",
+            "field-scan",
             (
                 ("state", state),
                 ("v", v),
@@ -1023,13 +725,49 @@ def smatrix(
                 ("block_index", block_index),
             ),
         )
-        if isinstance(result, FieldScanResult):
-            blocks_out: list[str] = [field_scan(result)]
-            for idx, point in enumerate(result.points):
-                header = f"\n--- Field [{idx}] E={point.strength_au:.6e} a.u. ({point.strength_au * AU2KVCM:.6f} kV/cm) ---"
-                blocks_out.append(header + "\n" + _smatrix_fs_electric(point.result, energy_indices))
-            return "\n".join(blocks_out)
-        return _smatrix_fs_electric(result, energy_indices)
+        blocks_out: list[str] = [field_scan(result)]
+        for idx, point in enumerate(result.points):
+            header = f"\n--- Field [{idx}] E={point.strength_au:.6e} a.u. ({point.strength_au * AU2KVCM:.6f} kV/cm) ---"
+            blocks_out.append(header + "\n" + _smatrix_fs_electric(point.result, energy_indices))
+        return "\n".join(blocks_out)
+
+    if isinstance(result, ScatteringResult) and isinstance(result.basis, FSElectricChannelBasis):
+        is_atom_diatom = result.basis.is_atom_diatom
+        context = "A+BC_electric" if is_atom_diatom else "AB+CD_electric"
+        disallowed_electric = () if is_atom_diatom else (("two_j_X", two_j_X), ("two_j_X_prime", two_j_X_prime))
+        _reject_filters(
+            context,
+            (
+                ("state", state),
+                ("v", v),
+                ("j", j),
+                ("state_prime", state_prime),
+                ("v_prime", v_prime),
+                ("j_prime", j_prime),
+                *diatom_filters,
+                *disallowed_electric,
+                *delves_filters,
+                ("block_index", block_index),
+            ),
+        )
+        return _smatrix_fs_electric(
+            result,
+            energy_indices,
+            two_j_X=two_j_X,
+            two_m_X=two_m_X,
+            alpha_X=alpha_X,
+            two_m_Y=two_m_Y,
+            alpha_Y=alpha_Y,
+            l=l,
+            m_l=m_l,
+            two_j_X_prime=two_j_X_prime,
+            two_m_X_prime=two_m_X_prime,
+            alpha_X_prime=alpha_X_prime,
+            two_m_Y_prime=two_m_Y_prime,
+            alpha_Y_prime=alpha_Y_prime,
+            l_prime=l_prime,
+            m_l_prime=m_l_prime,
+        )
 
     if isinstance(result, ReactiveScatteringResult):
         _reject_filters(
@@ -1065,34 +803,6 @@ def smatrix(
             ),
         )
         return _smatrix_spin(result, energy_indices, block_index)
-
-    if isinstance(result, ScatteringResult) and isinstance(result.basis, ChannelBasisElectricSF):
-        _reject_filters(
-            "Electric-SF",
-            (
-                ("state", state),
-                ("v", v),
-                ("j", j),
-                ("state_prime", state_prime),
-                ("v_prime", v_prime),
-                ("j_prime", j_prime),
-                *diatom_filters,
-                *delves_filters,
-                ("block_index", block_index),
-            ),
-        )
-        return _smatrix_electric(
-            result,
-            energy_indices,
-            alpha=alpha,
-            m=m,
-            ell=l,
-            m_l=m_l,
-            alpha_prime=alpha_prime,
-            m_prime=m_prime,
-            ell_prime=l_prime,
-            m_l_prime=m_l_prime,
-        )
 
     _reject_filters("field-free", (*electric_filters, *delves_filters))
     basis = cast(ChannelBasis, result.basis)
