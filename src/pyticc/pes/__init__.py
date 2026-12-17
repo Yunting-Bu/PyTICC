@@ -1,7 +1,6 @@
 from pyticc.pes.adiabatic import (
     PESWrapper,
     get_Vgrid_atom_diatom,
-    get_Vgrid_atom_diatom_electric_sf,
     get_Vgrid_atom_triatom,
     get_Vgrid_diatom_diatom,
     get_Vgrid_triatom_diatom,
@@ -42,7 +41,6 @@ __all__ = [
     "TotalPotential",
     "get_diabatic_potential_grid_atom_diatom",
     "get_Vgrid_atom_diatom",
-    "get_Vgrid_atom_diatom_electric_sf",
     "get_Vgrid_atom_triatom",
     "get_Vgrid_diatom_diatom",
     "get_Vgrid_triatom_diatom",

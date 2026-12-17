@@ -179,14 +179,14 @@ def available_two_m_values(monomer: SpinMonomerBasis) -> tuple[int, ...]:
     """Return every doubled SF projection admitted by the field-free levels.
 
     Inputs:
-        monomer: SpinMonomerBasis - diatomic fine-structure monomer
+        monomer: SpinMonomerBasis - atomic or diatomic fine-structure monomer
 
     Returns:
         two_m_values: tuple[int, ...] - allowed doubled projections in
             ascending order
     """
-    if not monomer.is_diatom:
-        raise TypeError("available_two_m_values requires a diatomic SpinMonomerBasis")
+    if not isinstance(monomer, SpinMonomerBasis):
+        raise TypeError("available_two_m_values requires a SpinMonomerBasis")
     two_f_set = {block.two_f for block in monomer.blocks}
     return tuple(sorted({two_m for two_f in two_f_set for two_m in range(-two_f, two_f + 1, 2)}))
 

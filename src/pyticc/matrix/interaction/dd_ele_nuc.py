@@ -8,7 +8,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import cache
 from math import factorial, sqrt
-from numbers import Integral
 
 import jax
 import jax.numpy as jnp
@@ -19,26 +18,11 @@ from numpy.typing import NDArray
 from pyticc._typing import JaxDevice
 from pyticc.basis.angle import clebsch_gordan_half
 from pyticc.spin.atom import AtomFSBasis, atomic_reduced_element
-from pyticc.spin.channel import SpinChannelBasis
+from pyticc.spin.channel import SpinChannelBasis, validate_channel_indices
 from pyticc.spin.diatom import DiatomFSBasis, rovibronic_reduced_element
 from pyticc.spin.interactions import DD_ELE_NUC_COEFF, DDMonomer, EleNucDD
 from pyticc.spin.monomer import SpinMonomerBasis
 from pyticc.spin.nuclear import nuclear_reduced_element, w3, w6
-
-
-def _validate_channel_indices(basis: SpinChannelBasis, channel_indices: Sequence[int] | None) -> tuple[int, ...]:
-    if not isinstance(basis, SpinChannelBasis):
-        raise TypeError("Expected a SpinChannelBasis")
-    if channel_indices is None:
-        return tuple(range(len(basis)))
-    indices = tuple(channel_indices)
-    if any(isinstance(i, bool) or not isinstance(i, Integral) for i in indices):
-        raise ValueError("Channel indices must be integers")
-    if any(i < 0 or i >= len(basis) for i in indices):
-        raise IndexError("Channel index out of range")
-    if len(set(indices)) != len(indices):
-        raise ValueError("Channel indices must be unique")
-    return tuple(int(i) for i in indices)
 
 
 @dataclass(frozen=True)
@@ -64,7 +48,7 @@ class EleNucDDBasis:
         return sum(b.coefficients.nbytes for b in self.blocks)
 
     def evaluate(self, R: float | NDArray[np.float64], channel_indices: Sequence[int] | None = None) -> NDArray[np.float64]:
-        indices = _validate_channel_indices(self.basis, channel_indices)
+        indices = validate_channel_indices(self.basis, channel_indices)
         radial = np.asarray(R, dtype=float)
         if radial.ndim > 1 or not np.all(np.isfinite(radial)) or np.any(radial <= self.max_offset):
             raise ValueError(f"dd_ele_nuc requires scalar/1D finite R > {self.max_offset} bohr")
@@ -101,7 +85,7 @@ class EleNucDDBasis:
         return out
 
     def evaluate_device(self, R: NDArray[np.float64], device: JaxDevice, channel_indices: Sequence[int] | None = None) -> jax.Array:
-        indices = _validate_channel_indices(self.basis, channel_indices)
+        indices = validate_channel_indices(self.basis, channel_indices)
         radial = np.asarray(R, dtype=float)
         if radial.ndim != 1 or not np.all(np.isfinite(radial)) or np.any(radial <= self.max_offset):
             raise ValueError(f"dd_ele_nuc device evaluation requires finite 1D R > {self.max_offset} bohr")
@@ -155,7 +139,7 @@ def _target_has_nuclear_moment(monomer: SpinMonomerBasis, model: DDMonomer) -> b
 
 def prepare(basis: SpinChannelBasis, interaction: EleNucDD) -> EleNucDDBasis:
     """Prepare the complete analytic electron-nuclear DD operator stored block-by-K."""
-    _validate_channel_indices(basis, None)
+    validate_channel_indices(basis, None)
     if not isinstance(interaction, EleNucDD):
         raise TypeError("Expected EleNucDD")
     monomers = (basis.monomer_X, basis.monomer_Y)

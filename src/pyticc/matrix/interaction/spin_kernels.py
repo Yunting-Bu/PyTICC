@@ -12,7 +12,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
-from pyticc.basis.angle import clebsch_gordan_half, norm_reduced_wigner_d_half
 from pyticc.matrix.interaction.projection import (
     channel_selection,
     interaction_workspace,
@@ -22,122 +21,11 @@ from pyticc.matrix.interaction.projection import (
     weighted_gemm_device,
 )
 from pyticc.matrix.interaction.spin_amplitudes import AmplitudeKey, AngularQuadrature, build_channel_amplitudes
+from pyticc.matrix.interaction.spin_operators import _bf_ele_ele_operator, _bf_spin_projector, rotate_spin_operator
 from pyticc.pes.spin_resolved import OrbitalState, allowed_total_spins, orbital_product_states
 from pyticc.spin.channel import SpinChannelBasis
-from pyticc.spin.monomer import MonomerKind
 
 AmpArray = NDArray[np.float64] | NDArray[np.complex128]
-
-
-def _raw_wigner_d(two_S: int, two_mu: int, two_sigma: int, theta: NDArray[np.float64]) -> NDArray[np.float64]:
-    normalized = norm_reduced_wigner_d_half(two_S, two_mu, two_sigma, theta)
-    return np.asarray(normalized, dtype=np.float64) / sqrt((two_S + 1.0) / 2.0)
-
-
-def _spin_rotation_matrix(
-    two_S: int,
-    kind: MonomerKind,
-    theta: NDArray[np.float64] | None,
-    phi: NDArray[np.float64] | None,
-) -> NDArray[np.complex128]:
-    """Return D^i_{mu, sigma} (Paper §5.1)."""
-    n_spin = two_S + 1
-    if kind == "atom" or two_S == 0:
-        if kind == "atom":
-            return np.eye(n_spin, dtype=np.complex128)[None, :, :]
-        assert theta is not None
-        if phi is None:
-            return np.ones((theta.size, 1, 1), dtype=np.complex128)
-        return np.ones((theta.size, phi.size, 1, 1), dtype=np.complex128)
-    assert theta is not None
-    mus = tuple(range(-two_S, two_S + 1, 2))
-    d_mat = np.empty((theta.size, n_spin, n_spin), dtype=np.float64)
-    for i, mu in enumerate(mus):
-        for j, sig in enumerate(mus):
-            d_mat[:, i, j] = _raw_wigner_d(two_S, mu, sig, theta)
-    if phi is None:
-        return d_mat.astype(np.complex128)
-    phase = np.exp(-0.5j * np.asarray(mus, dtype=np.float64)[None, :] * phi[:, None])
-    return d_mat[:, None, :, :] * phase[None, :, :, None]
-
-
-def _bf_spin_projector(two_S_X: int, two_S_Y: int, two_S: int) -> NDArray[np.float64]:
-    """Return <mu'_X mu'_Y | P_S | mu_X mu_Y> with shape (nX, nY, nX, nY)."""
-    mus_X = tuple(range(-two_S_X, two_S_X + 1, 2))
-    mus_Y = tuple(range(-two_S_Y, two_S_Y + 1, 2))
-    nX, nY = len(mus_X), len(mus_Y)
-    P = np.zeros((nX, nY, nX, nY), dtype=np.float64)
-    for ix1, mx1 in enumerate(mus_X):
-        for iy1, my1 in enumerate(mus_Y):
-            M = mx1 + my1
-            c1 = clebsch_gordan_half(two_S_X, mx1, two_S_Y, my1, two_S)
-            if c1 == 0.0:
-                continue
-            for ix2, mx2 in enumerate(mus_X):
-                my2 = M - mx2
-                if abs(my2) > two_S_Y or (two_S_Y - my2) % 2:
-                    continue
-                iy2 = (my2 + two_S_Y) // 2
-                c2 = clebsch_gordan_half(two_S_X, mx2, two_S_Y, my2, two_S)
-                if c2 != 0.0:
-                    P[ix1, iy1, ix2, iy2] = c1 * c2
-    return P
-
-
-def _bf_ele_ele_operator(two_S_X: int, two_S_Y: int) -> NDArray[np.float64]:
-    """Return <mu'_X mu'_Y | O_dd | mu_X mu_Y> (Paper §5.2) with shape (nX, nY, nX, nY)."""
-    mus_X = tuple(range(-two_S_X, two_S_X + 1, 2))
-    mus_Y = tuple(range(-two_S_Y, two_S_Y + 1, 2))
-    nX, nY = len(mus_X), len(mus_Y)
-    SX, SY = two_S_X / 2.0, two_S_Y / 2.0
-    op = np.zeros((nX, nY, nX, nY), dtype=np.float64)
-    for ix, mx in enumerate(mus_X):
-        for iy, my in enumerate(mus_Y):
-            op[ix, iy, ix, iy] = -2.0 * (mx / 2.0) * (my / 2.0)
-            if ix + 1 < nX and iy - 1 >= 0:
-                fp = sqrt(SX * (SX + 1.0) - (mx / 2.0) * (mx / 2.0 + 1.0))
-                fm = sqrt(SY * (SY + 1.0) - (my / 2.0) * (my / 2.0 - 1.0))
-                op[ix + 1, iy - 1, ix, iy] = 0.5 * fp * fm
-            if ix - 1 >= 0 and iy + 1 < nY:
-                fm = sqrt(SX * (SX + 1.0) - (mx / 2.0) * (mx / 2.0 - 1.0))
-                fp = sqrt(SY * (SY + 1.0) - (my / 2.0) * (my / 2.0 + 1.0))
-                op[ix - 1, iy + 1, ix, iy] = 0.5 * fm * fp
-    return op
-
-
-def rotate_spin_operator(
-    O_bf: NDArray[np.float64],
-    two_S_X: int,
-    two_S_Y: int,
-    kind_X: MonomerKind,
-    kind_Y: MonomerKind,
-    quadrature: AngularQuadrature,
-) -> NDArray[np.complex128]:
-    """Evaluate Q[O]_{sigma'_X, sigma'_Y, sigma_X, sigma_Y}(angles) (Paper §5.1).
-
-    Returns shape (nX, nY, nX, nY, n_ang). When O_bf is a scalar multiple of the
-    identity (e.g. single total spin when S_X=0 or S_Y=0), n_ang = 1 (angle-independent).
-    """
-    nX, nY = two_S_X + 1, two_S_Y + 1
-    if (kind_X == "atom" and kind_Y == "atom") or (two_S_X == 0 and two_S_Y == 0):
-        return O_bf.astype(np.complex128)[..., None]
-
-    # Exact rotational invariance: if O_bf == c * I, then D^\dagger (c I) D == c I for all angles!
-    eye = np.eye(nX * nY, dtype=np.float64).reshape(nX, nY, nX, nY)
-    if np.allclose(O_bf, O_bf[0, 0, 0, 0] * eye, atol=1e-15, rtol=0.0):
-        return O_bf.astype(np.complex128)[..., None]
-
-    both_diatom = kind_X == "diatom" and kind_Y == "diatom"
-    DX = _spin_rotation_matrix(two_S_X, kind_X, quadrature.theta_X, quadrature.phi if both_diatom else None)
-    DY = _spin_rotation_matrix(two_S_Y, kind_Y, quadrature.theta_Y, None)
-
-    if kind_X == "atom" and kind_Y == "diatom":
-        return np.einsum("gby,abde,gez->aydzg", DY.conj(), O_bf, DY, optimize=True)
-    if kind_X == "diatom" and kind_Y == "atom":
-        return np.einsum("gax,abde,gdw->xbweg", DX.conj(), O_bf, DX, optimize=True)
-    temp = np.einsum("ipax,abde,ipdw->ipxwbe", DX.conj(), O_bf, DX, optimize=True)
-    Q = np.einsum("ipxwbe,jby,jez->xywzijp", temp, DY.conj(), DY, optimize=True)
-    return Q.reshape(nX, nY, nX, nY, -1)
 
 
 @dataclass(frozen=True)
@@ -591,6 +479,17 @@ def _contract_small_workspace(
                         del tile
 
 
+def _is_spin_identity_projector(vbasis: SpinVBasis) -> bool:
+    """Return True when spin projection is an exact angle-independent identity with n_spin=1."""
+    if vbasis.reflect_orbitals or vbasis.projectors is None or len(vbasis.two_total_spins) != 1:
+        return False
+    proj = vbasis.projectors
+    if proj.shape[-1] != 1:
+        return False
+    n_sp = proj.shape[1] * proj.shape[2]
+    return bool(np.allclose(proj[0, :, :, :, :, 0].reshape(n_sp, n_sp), np.eye(n_sp), rtol=0.0, atol=1e-15))
+
+
 def contract_spin_vbasis_by_K(
     vbasis: SpinVBasis,
     potential: NDArray[np.float64] | NDArray[np.complex128],
@@ -644,52 +543,60 @@ def contract_spin_vbasis_by_K(
     if not n_radial or not n_grid or not all_eks_set:
         return {two_K: (mat if batched else mat[0]) for two_K, mat in blocks.items()}
 
+    spin_identity = _is_spin_identity_projector(vbasis)
     all_eks = sorted(all_eks_set)
-    n_ek = len(all_eks)
+    n_ek = n_orb if spin_identity else len(all_eks)
     ek_to_idx = {ek: i for i, ek in enumerate(all_eks)}
 
-    # Precompute active electronic pairs once across all K blocks.
+    # Precompute active electronic pairs once across all K blocks (skipped when spin projector is I).
     pair_specs = []
-    for i1, ek1 in enumerate(all_eks):
-        ix1, iy1 = (ek1[1] + two_S_X) // 2, (ek1[3] + two_S_Y) // 2
-        o1 = vbasis.orbital_index[(ek1[0], ek1[2])]
-        m1 = vbasis.orbital_index[(-ek1[0], -ek1[2])] if vbasis.reflect_orbitals else None
-        for i2 in range(i1, n_ek):
-            ek2 = all_eks[i2]
-            ix2, iy2 = (ek2[1] + two_S_X) // 2, (ek2[3] + two_S_Y) // 2
-            active_spins = [s for s in range(len(vbasis.two_total_spins)) if vbasis.active_projectors[s, ix1, iy1, ix2, iy2]]
-            if not active_spins:
-                continue
-            o2 = vbasis.orbital_index[(ek2[0], ek2[2])]
-            comps = np.asarray([s * n_orb * n_orb + o1 * n_orb + o2 for s in active_spins], dtype=np.int64)
-            mirrors = None
-            if vbasis.reflect_orbitals:
-                m2 = vbasis.orbital_index[(-ek2[0], -ek2[2])]
-                mirrors = np.asarray([s * n_orb * n_orb + m1 * n_orb + m2 for s in active_spins], dtype=np.int64)  # type: ignore[operator]
-            projector = vbasis.projectors[:, ix1, iy1, ix2, iy2, :]
-            if use_real:
-                projector = projector.real
-            is_unit_single = len(active_spins) == 1 and q_size == 1 and abs(projector[active_spins[0], 0] - 1.0) < 1e-15
-            pair_specs.append((i1, i2, comps, mirrors, projector, np.asarray(active_spins, dtype=np.intp), is_unit_single))
+    if not spin_identity:
+        for i1, ek1 in enumerate(all_eks):
+            ix1, iy1 = (ek1[1] + two_S_X) // 2, (ek1[3] + two_S_Y) // 2
+            o1 = vbasis.orbital_index[(ek1[0], ek1[2])]
+            m1 = vbasis.orbital_index[(-ek1[0], -ek1[2])] if vbasis.reflect_orbitals else None
+            for i2 in range(i1, n_ek):
+                ek2 = all_eks[i2]
+                ix2, iy2 = (ek2[1] + two_S_X) // 2, (ek2[3] + two_S_Y) // 2
+                active_spins = [s for s in range(len(vbasis.two_total_spins)) if vbasis.active_projectors[s, ix1, iy1, ix2, iy2]]
+                if not active_spins:
+                    continue
+                o2 = vbasis.orbital_index[(ek2[0], ek2[2])]
+                comps = np.asarray([s * n_orb * n_orb + o1 * n_orb + o2 for s in active_spins], dtype=np.int64)
+                mirrors = None
+                if vbasis.reflect_orbitals:
+                    m2 = vbasis.orbital_index[(-ek2[0], -ek2[2])]
+                    mirrors = np.asarray([s * n_orb * n_orb + m1 * n_orb + m2 for s in active_spins], dtype=np.int64)  # type: ignore[operator]
+                projector = vbasis.projectors[:, ix1, iy1, ix2, iy2, :]
+                if use_real:
+                    projector = projector.real
+                is_unit_single = len(active_spins) == 1 and q_size == 1 and abs(projector[active_spins[0], 0] - 1.0) < 1e-15
+                pair_specs.append((i1, i2, comps, mirrors, projector, np.asarray(active_spins, dtype=np.intp), is_unit_single))
 
-    if not pair_specs:
-        return {two_K: (mat if batched else mat[0]) for two_K, mat in blocks.items()}
+        if not pair_specs:
+            return {two_K: (mat if batched else mat[0]) for two_K, mat in blocks.items()}
 
-    # Pre-group channel amplitudes by (two_K, nuclear_spectator_key).
-    by_k_nk: dict[int, dict[tuple[int, int, int, int], list[tuple[int, int, AmpArray]]]] = {}
+    # Pre-group channel amplitudes by spectator key (nuclear, plus spin when spin_identity=True).
+    by_k_nk: dict[int, dict[tuple[int, ...], list[tuple[int, int, AmpArray]]]] = {}
     max_blk = 1
     for two_K, indices in selected_indices.items():
         max_blk = max(max_blk, len(indices))
-        nk_map: dict[tuple[int, int, int, int], list[tuple[int, int, AmpArray]]] = {}
+        nk_map: dict[tuple[int, ...], list[tuple[int, int, AmpArray]]] = {}
         for local, idx in enumerate(indices):
             for key, row in vbasis.amplitudes[idx].items():
-                nk_map.setdefault(key[4:], []).append((ek_to_idx[key[:4]], local, row))
+                if spin_identity:
+                    spec_key: tuple[int, ...] = (key[1], key[3], *key[4:])
+                    e_idx = vbasis.orbital_index[(key[0], key[2])]
+                else:
+                    spec_key = key[4:]
+                    e_idx = ek_to_idx[key[:4]]
+                nk_map.setdefault(spec_key, []).append((e_idx, local, row))
         by_k_nk[two_K] = nk_map
 
     budget = kernel_budget_bytes()
-    n_w_copies = 2 if vbasis.reflect_orbitals else 1
+    n_w_copies = 0 if spin_identity else (2 if vbasis.reflect_orbitals else 1)
     amp_columns = sum(len(selected_indices[k]) * len(nk_map) for k, nk_map in by_k_nk.items())
-    max_spins = max(comps.size for _, _, comps, _, _, _, _ in pair_specs)
+    max_spins = 1 if spin_identity else max(comps.size for _, _, comps, _, _, _, _ in pair_specs)
     # Account for both copies of every amplitude, the multiply buffer, and a projector slice.
     a_bytes_per_grid = n_ek * (2 * amp_columns + max_blk) * itemsize + max_spins * itemsize + np.dtype(np.intp).itemsize
     # Reserve space for the PES gather and its conjugate, and the primary/mirror pair weights.
@@ -715,8 +622,8 @@ def contract_spin_vbasis_by_K(
     X_buf = np.empty((grid_chunk, n_ek, max_blk), dtype=dtype)
     product_buf = np.empty((product_rows, max_blk), dtype=dtype)
     weight_shape = (radial_chunk, grid_chunk, n_ek, n_ek)
-    W_primary_buf = np.zeros(weight_shape, dtype=dtype)
-    W_mirror_buf = np.zeros(weight_shape, dtype=dtype) if vbasis.reflect_orbitals else None
+    W_primary_buf = None if spin_identity else np.zeros(weight_shape, dtype=dtype)
+    W_mirror_buf = np.zeros(weight_shape, dtype=dtype) if (not spin_identity and vbasis.reflect_orbitals) else None
 
     for first in range(0, n_grid, grid_chunk):
         last = min(first + grid_chunk, n_grid)
@@ -738,33 +645,40 @@ def contract_spin_vbasis_by_K(
             r_len = stop - radial
             vals = batches_np[radial:stop, first:last]
 
-            W_prim = W_primary_buf[:r_len, :g_len]
-            W_mir = None if W_mirror_buf is None else W_mirror_buf[:r_len, :g_len]
+            if spin_identity:
+                W_prim = vals.reshape(r_len, g_len, n_orb, n_orb)
+                if not use_real and not np.iscomplexobj(W_prim):
+                    W_prim = W_prim.astype(np.complex128)
+                W_mir = None
+            else:
+                assert W_primary_buf is not None
+                W_prim = W_primary_buf[:r_len, :g_len]
+                W_mir = None if W_mirror_buf is None else W_mirror_buf[:r_len, :g_len]
 
-            for i1, i2, comps, mirrors, projector, spin_indices, is_unit_single in pair_specs:
-                if is_unit_single:
-                    p = vals[:, :, comps[0]]
-                elif q_size == 1:
-                    q_arr = projector[spin_indices, 0]
-                    p = np.einsum("rgt,t->rg", vals[:, :, comps], q_arr)
-                else:
-                    assert angular_idx is not None
-                    q_arr = projector[spin_indices[:, None], angular_idx]
-                    p = np.einsum("rgt,tg->rg", vals[:, :, comps], q_arr)
-                W_prim[:, :, i1, i2] = p
-                if i1 != i2:
-                    W_prim[:, :, i2, i1] = p if use_real else p.conj()
-                if W_mir is not None:
-                    assert mirrors is not None
+                for i1, i2, comps, mirrors, projector, spin_indices, is_unit_single in pair_specs:
                     if is_unit_single:
-                        m = vals[:, :, mirrors[0]] if use_real else vals[:, :, mirrors[0]].conj()
+                        p = vals[:, :, comps[0]]
                     elif q_size == 1:
-                        m = np.einsum("rgt,t->rg", vals[:, :, mirrors].conj(), q_arr)
+                        q_arr = projector[spin_indices, 0]
+                        p = np.einsum("rgt,t->rg", vals[:, :, comps], q_arr)
                     else:
-                        m = np.einsum("rgt,tg->rg", vals[:, :, mirrors].conj(), q_arr)
-                    W_mir[:, :, i1, i2] = m
+                        assert angular_idx is not None
+                        q_arr = projector[spin_indices[:, None], angular_idx]
+                        p = np.einsum("rgt,tg->rg", vals[:, :, comps], q_arr)
+                    W_prim[:, :, i1, i2] = p
                     if i1 != i2:
-                        W_mir[:, :, i2, i1] = m if use_real else m.conj()
+                        W_prim[:, :, i2, i1] = p if use_real else p.conj()
+                    if W_mir is not None:
+                        assert mirrors is not None
+                        if is_unit_single:
+                            m = vals[:, :, mirrors[0]] if use_real else vals[:, :, mirrors[0]].conj()
+                        elif q_size == 1:
+                            m = np.einsum("rgt,t->rg", vals[:, :, mirrors].conj(), q_arr)
+                        else:
+                            m = np.einsum("rgt,tg->rg", vals[:, :, mirrors].conj(), q_arr)
+                        W_mir[:, :, i1, i2] = m
+                        if i1 != i2:
+                            W_mir[:, :, i2, i1] = m if use_real else m.conj()
 
             for two_K, entries in tile_amps.items():
                 n_blk = len(selected_indices[two_K])
@@ -801,11 +715,13 @@ def _scalar_k_update_device(
     block: jax.Array,
     positions: jax.Array,
     rows_real: jax.Array,
-    rows_imag: jax.Array,
+    rows_imag: jax.Array | None,
     weights: jax.Array,
     is_full: bool,
 ) -> jax.Array:
-    projected = weighted_gemm_device(rows_real, weights, rows_real) + weighted_gemm_device(rows_imag, weights, rows_imag)
+    projected = weighted_gemm_device(rows_real, weights, rows_real)
+    if rows_imag is not None:
+        projected = projected + weighted_gemm_device(rows_imag, weights, rows_imag)
     if is_full:
         return block + projected
     return block.at[:, positions[:, None], positions[None, :]].add(projected, unique_indices=True)
@@ -888,7 +804,7 @@ class _ScalarKGroupDevice:
     positions: jax.Array
     is_full: bool
     rows_real: jax.Array | NDArray[np.float64]
-    rows_imag: jax.Array | NDArray[np.float64]
+    rows_imag: jax.Array | NDArray[np.float64] | None
 
 
 @dataclass(frozen=True)
@@ -908,6 +824,7 @@ class SpinVBasisByKDevice:
     q_size: int = 1
     is_real_amps: bool = False
     is_real_proj: bool = False
+    spin_identity: bool = False
     q_spin_dev: jax.Array | None = None
     mir_orb_map_dev: jax.Array | None = None
     active_flat_idx_dev: jax.Array | None = None
@@ -935,7 +852,7 @@ def device_spin_vbasis_by_K(
     resident_cap = max(16 * 1024**2, budget // 2)
 
     if vbasis.scalar:
-        raw_groups: dict[int, list[tuple[NDArray[np.int64], bool, NDArray[np.float64], NDArray[np.float64]]]] = {}
+        raw_groups: dict[int, list[tuple[NDArray[np.int64], bool, NDArray[np.float64], NDArray[np.float64] | None]]] = {}
         total_bytes = 0
         for two_K in k_order:
             indices = selected_indices[two_K]
@@ -951,8 +868,9 @@ def device_spin_vbasis_by_K(
                 is_full = len(locs) == n_blk and locs == tuple(range(n_blk))
                 stacked = np.stack(rows)
                 rows_r = np.ascontiguousarray(stacked.real, dtype=np.float64)
-                rows_i = np.ascontiguousarray(stacked.imag, dtype=np.float64) if np.iscomplexobj(stacked) else np.zeros_like(rows_r)
-                total_bytes += rows_r.nbytes + rows_i.nbytes
+                has_imag = np.iscomplexobj(stacked) and bool(np.any(stacked.imag != 0.0))
+                rows_i = np.ascontiguousarray(stacked.imag, dtype=np.float64) if has_imag else None
+                total_bytes += rows_r.nbytes + (0 if rows_i is None else rows_i.nbytes)
                 entries.append((pos, is_full, rows_r, rows_i))
             raw_groups[two_K] = entries
 
@@ -964,7 +882,7 @@ def device_spin_vbasis_by_K(
                     positions=jax.device_put(pos, device),
                     is_full=is_full,
                     rows_real=jax.device_put(rows_r, device) if resident else rows_r,
-                    rows_imag=jax.device_put(rows_i, device) if resident else rows_i,
+                    rows_imag=None if rows_i is None else (jax.device_put(rows_i, device) if resident else rows_i),
                 )
                 for pos, is_full, rows_r, rows_i in entries
             )
@@ -984,6 +902,7 @@ def device_spin_vbasis_by_K(
     n_sp = n_sX * n_sY
     n_spin = len(vbasis.two_total_spins)
     q_size = vbasis.projectors.shape[-1]
+    spin_identity = _is_spin_identity_projector(vbasis)
 
     all_eks_set: set[tuple[int, int, int, int]] = set()
     for indices in selected_indices.values():
@@ -991,58 +910,65 @@ def device_spin_vbasis_by_K(
             for key in vbasis.amplitudes[idx]:
                 all_eks_set.add(key[:4])
     all_eks = sorted(all_eks_set)
-    n_ek = len(all_eks)
+    n_ek = n_orb if spin_identity else len(all_eks)
     ek_to_idx = {ek: i for i, ek in enumerate(all_eks)}
 
-    is_real_amps = not any(
-        np.iscomplexobj(a) for indices in selected_indices.values() for idx in indices for a in vbasis.amplitudes[idx].values()
-    )
+    is_real_amps = not any(np.iscomplexobj(a) for indices in selected_indices.values() for idx in indices for a in vbasis.amplitudes[idx].values())
     is_real_proj = bool(np.all(vbasis.projectors.imag == 0.0))
     amp_dtype = np.float64 if is_real_amps else np.complex128
     q_dtype = np.float64 if is_real_proj else np.complex128
 
-    # Build compact (n_spin, n_sp, n_sp, q_size) projector tensor without orbital duplication.
-    q_spin = np.zeros((n_spin, n_sp, n_sp, q_size), dtype=q_dtype)
-    for s in range(n_spin):
-        for ix1 in range(n_sX):
-            for iy1 in range(n_sY):
-                p1 = ix1 * n_sY + iy1
-                for ix2 in range(n_sX):
-                    for iy2 in range(n_sY):
-                        if vbasis.active_projectors[s, ix1, iy1, ix2, iy2]:
-                            p2 = ix2 * n_sY + iy2
-                            val = vbasis.projectors[s, ix1, iy1, ix2, iy2, :]
-                            q_spin[s, p1, p2, :] = val.real if is_real_proj else val
-    q_spin_dev = jax.device_put(q_spin[:, :, :, 0] if q_size == 1 else q_spin, device)
+    if spin_identity:
+        q_spin_dev = None
+        mir_orb_map_dev = None
+        subset_active = False
+        active_flat_idx_dev = None
+    else:
+        # Build compact (n_spin, n_sp, n_sp, q_size) projector tensor without orbital duplication.
+        q_spin = np.zeros((n_spin, n_sp, n_sp, q_size), dtype=q_dtype)
+        for s in range(n_spin):
+            for ix1 in range(n_sX):
+                for iy1 in range(n_sY):
+                    p1 = ix1 * n_sY + iy1
+                    for ix2 in range(n_sX):
+                        for iy2 in range(n_sY):
+                            if vbasis.active_projectors[s, ix1, iy1, ix2, iy2]:
+                                p2 = ix2 * n_sY + iy2
+                                val = vbasis.projectors[s, ix1, iy1, ix2, iy2, :]
+                                q_spin[s, p1, p2, :] = val.real if is_real_proj else val
+        q_spin_dev = jax.device_put(q_spin[:, :, :, 0] if q_size == 1 else q_spin, device)
 
-    mir_orb_map_dev = None
-    if vbasis.reflect_orbitals:
-        mir_map = np.asarray(
-            [vbasis.orbital_index[(-state.two_a_X, -state.two_a_Y)] for state in vbasis.orbital_states],
+        mir_orb_map_dev = None
+        if vbasis.reflect_orbitals:
+            mir_map = np.asarray(
+                [vbasis.orbital_index[(-state.two_a_X, -state.two_a_Y)] for state in vbasis.orbital_states],
+                dtype=np.int64,
+            )
+            mir_orb_map_dev = jax.device_put(mir_map, device)
+
+        flat_indices = np.asarray(
+            [vbasis.orbital_index[(ek[0], ek[2])] * n_sp + ((ek[1] + two_S_X) // 2) * n_sY + ((ek[3] + two_S_Y) // 2) for ek in all_eks],
             dtype=np.int64,
         )
-        mir_orb_map_dev = jax.device_put(mir_map, device)
-
-    flat_indices = np.asarray(
-        [
-            vbasis.orbital_index[(ek[0], ek[2])] * n_sp + ((ek[1] + two_S_X) // 2) * n_sY + ((ek[3] + two_S_Y) // 2)
-            for ek in all_eks
-        ],
-        dtype=np.int64,
-    )
-    n_full = n_orb * n_sp
-    subset_active = not (n_ek == n_full and np.array_equal(flat_indices, np.arange(n_full, dtype=np.int64)))
-    active_flat_idx_dev = jax.device_put(flat_indices, device) if subset_active else None
+        n_full = n_orb * n_sp
+        subset_active = not (n_ek == n_full and np.array_equal(flat_indices, np.arange(n_full, dtype=np.int64)))
+        active_flat_idx_dev = jax.device_put(flat_indices, device) if subset_active else None
 
     raw_elec_amps: dict[int, list[NDArray[np.float64] | NDArray[np.complex128]]] = {}
     total_bytes = 0
     for two_K in k_order:
         indices = selected_indices[two_K]
         n_blk = len(indices)
-        nk_map: dict[tuple[int, int, int, int], list[tuple[int, int, AmpArray]]] = {}
+        nk_map: dict[tuple[int, ...], list[tuple[int, int, AmpArray]]] = {}
         for local, idx in enumerate(indices):
             for key, row in vbasis.amplitudes[idx].items():
-                nk_map.setdefault(key[4:], []).append((ek_to_idx[key[:4]], local, row))
+                if spin_identity:
+                    spec_key: tuple[int, ...] = (key[1], key[3], *key[4:])
+                    e_idx = vbasis.orbital_index[(key[0], key[2])]
+                else:
+                    spec_key = key[4:]
+                    e_idx = ek_to_idx[key[:4]]
+                nk_map.setdefault(spec_key, []).append((e_idx, local, row))
         entries = []
         for items in nk_map.values():
             arr = np.zeros((n_grid, n_ek, n_blk), dtype=amp_dtype)
@@ -1054,8 +980,7 @@ def device_spin_vbasis_by_K(
 
     resident = total_bytes <= resident_cap
     elec_amps: dict[int, tuple[jax.Array | NDArray[np.float64] | NDArray[np.complex128], ...]] = {
-        two_K: tuple(jax.device_put(arr, device) if resident else arr for arr in entries)
-        for two_K, entries in raw_elec_amps.items()
+        two_K: tuple(jax.device_put(arr, device) if resident else arr for arr in entries) for two_K, entries in raw_elec_amps.items()
     }
     return SpinVBasisByKDevice(
         scalar=False,
@@ -1068,6 +993,7 @@ def device_spin_vbasis_by_K(
         q_size=q_size,
         is_real_amps=is_real_amps,
         is_real_proj=is_real_proj,
+        spin_identity=spin_identity,
         q_spin_dev=q_spin_dev,
         mir_orb_map_dev=mir_orb_map_dev,
         active_flat_idx_dev=active_flat_idx_dev,
@@ -1095,8 +1021,7 @@ def contract_spin_vbasis_by_K_device(
 
     if handle.scalar:
         blocks = {
-            two_K: jnp.zeros((n_radial, handle.k_sizes[two_K], handle.k_sizes[two_K]), dtype=jnp.float64, device=device)
-            for two_K in handle.k_order
+            two_K: jnp.zeros((n_radial, handle.k_sizes[two_K], handle.k_sizes[two_K]), dtype=jnp.float64, device=device) for two_K in handle.k_order
         }
         if not n_radial or not n_grid:
             return {two_K: (mat if batched else mat[0]) for two_K, mat in blocks.items()}
@@ -1119,9 +1044,13 @@ def contract_spin_vbasis_by_K_device(
                             else jax.device_put(group.rows_real[:, first:last], device)
                         )
                         r_imag = (
-                            group.rows_imag[:, first:last]
-                            if isinstance(group.rows_imag, jax.Array)
-                            else jax.device_put(group.rows_imag[:, first:last], device)
+                            None
+                            if group.rows_imag is None
+                            else (
+                                group.rows_imag[:, first:last]
+                                if isinstance(group.rows_imag, jax.Array)
+                                else jax.device_put(group.rows_imag[:, first:last], device)
+                            )
                         )
                         chunk_block = _scalar_k_update_device(chunk_block, group.positions, r_real, r_imag, weights, group.is_full)
                 chunk_block = _finalize_k_block_device(chunk_block, vbasis.normalization, use_real=True)
@@ -1132,7 +1061,6 @@ def contract_spin_vbasis_by_K_device(
                     blocks[two_K].block_until_ready()
         return {two_K: (mat if batched else mat[0]) for two_K, mat in blocks.items()}
 
-    assert handle.q_spin_dev is not None
     is_real_pes = not jnp.issubdtype(batches_dev.dtype, jnp.complexfloating)
     use_real = handle.is_real_amps and is_real_pes and handle.is_real_proj
     dtype = jnp.float64 if use_real else jnp.complex128
@@ -1145,7 +1073,7 @@ def contract_spin_vbasis_by_K_device(
     n_spin = len(vbasis.two_total_spins)
     n_orb = handle.n_orb
     max_blk = max(handle.k_sizes.values(), default=1)
-    n_w_copies = 2 if vbasis.reflect_orbitals else 1
+    n_w_copies = 0 if handle.spin_identity else (2 if vbasis.reflect_orbitals else 1)
     # Bound scratch VRAM: W_prim + W_mir + X_p + tiled A within kernel_budget_bytes().
     bytes_per_r_grid = itemsize * (n_w_copies * handle.n_ek**2 + handle.n_ek * max_blk + n_spin * n_orb**2)
     grid_chunk = n_grid if handle.resident else max(1, min(n_grid, budget // max(1, bytes_per_r_grid + 2 * handle.n_ek * max_blk * itemsize)))
@@ -1165,31 +1093,32 @@ def contract_spin_vbasis_by_K_device(
             vals_5d = batches_dev[radial:stop, first:last].reshape(r_len, last - first, n_spin, n_orb, n_orb)
             if not use_real and not jnp.issubdtype(vals_5d.dtype, jnp.complexfloating):
                 vals_5d = vals_5d.astype(jnp.complex128)
-            if q_is_scalar:
-                q_tile = handle.q_spin_dev
+            if handle.spin_identity:
+                w_prim = vals_5d[:, :, 0]
+                w_mir = None
             else:
-                ang_idx = jax.device_put(np.arange(first, last, dtype=np.int64) % handle.q_size, device)
-                q_tile = handle.q_spin_dev[:, :, :, ang_idx]
-            if not use_real and not jnp.issubdtype(q_tile.dtype, jnp.complexfloating):
-                q_tile = q_tile.astype(jnp.complex128)
-            w_prim, w_mir = _build_electronic_weights_device(
-                vals_5d,
-                q_tile,
-                handle.mir_orb_map_dev,
-                handle.active_flat_idx_dev,
-                q_is_scalar=q_is_scalar,
-                reflect=vbasis.reflect_orbitals,
-                use_real=use_real,
-                subset_active=handle.subset_active,
-            )
+                assert handle.q_spin_dev is not None
+                if q_is_scalar:
+                    q_tile = handle.q_spin_dev
+                else:
+                    ang_idx = jax.device_put(np.arange(first, last, dtype=np.int64) % handle.q_size, device)
+                    q_tile = handle.q_spin_dev[:, :, :, ang_idx]
+                if not use_real and not jnp.issubdtype(q_tile.dtype, jnp.complexfloating):
+                    q_tile = q_tile.astype(jnp.complex128)
+                w_prim, w_mir = _build_electronic_weights_device(
+                    vals_5d,
+                    q_tile,
+                    handle.mir_orb_map_dev,
+                    handle.active_flat_idx_dev,
+                    q_is_scalar=q_is_scalar,
+                    reflect=vbasis.reflect_orbitals,
+                    use_real=use_real,
+                    subset_active=handle.subset_active,
+                )
             for two_K in handle.k_order:
                 blk = chunk_blocks[two_K]
                 for amp_arr in handle.elec_amps[two_K]:
-                    amp_tile = (
-                        amp_arr[first:last]
-                        if isinstance(amp_arr, jax.Array)
-                        else jax.device_put(amp_arr[first:last], device)
-                    )
+                    amp_tile = amp_arr[first:last] if isinstance(amp_arr, jax.Array) else jax.device_put(amp_arr[first:last], device)
                     if not use_real and not jnp.issubdtype(amp_tile.dtype, jnp.complexfloating):
                         amp_tile = amp_tile.astype(jnp.complex128)
                     blk = _contract_electronic_k_device(

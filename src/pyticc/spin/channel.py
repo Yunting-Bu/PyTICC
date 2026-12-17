@@ -224,3 +224,18 @@ def build_spin_channels(
     basis = SpinChannelBasis(tuple(channels), monomer_X, monomer_Y, two_J, system_parity)
     logger.debug("Prepared {} spin channels for J={}, P={:+d}", basis.n_channel, two_J / 2, system_parity)
     return adapt_molecule_exchange(basis, molecule_exchange) if molecule_exchange else basis
+
+
+def validate_channel_indices(basis: SpinChannelBasis, channel_indices: Sequence[int] | None) -> tuple[int, ...]:
+    if not isinstance(basis, SpinChannelBasis):
+        raise TypeError("Expected a SpinChannelBasis")
+    if channel_indices is None:
+        return tuple(range(len(basis)))
+    indices = tuple(channel_indices)
+    if any(isinstance(i, bool) or not isinstance(i, Integral) for i in indices):
+        raise ValueError("Channel indices must be integers")
+    if any(i < 0 or i >= len(basis) for i in indices):
+        raise IndexError("Channel index out of range")
+    if len(set(indices)) != len(indices):
+        raise ValueError("Channel indices must be unique")
+    return tuple(int(i) for i in indices)

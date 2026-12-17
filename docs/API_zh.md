@@ -61,7 +61,7 @@ frequency_au = ticc.energy_to_au(1667.0, "MHz")
 
 `energy_to_au` 接受 `"au"`、`"cm-1"`、`"Hz"`、`"kHz"`、`"MHz"` 和 `"GHz"`。对应的双向常数包括 `CM2AU/AU2CM`、`HZ2AU/AU2HZ`、`KHZ2AU/AU2KHZ`、`MHZ2AU/AU2MHZ` 和 `GHZ2AU/AU2GHZ`。
 
-Python 的 `build_DiatomFSElectricBasis`、`build_DiatomElectricBasis` 和 `prepare_DiatomElectric` 接受 `electric_strength_unit="kV/cm"`（也可写 `"KV/cm"`）。省略单位时使用 `"au"`。返回基组的 `electric_strength` 统一保存为原子单位，也可直接用 `ticc.electric_field_to_au(100.0, "kV/cm")` 换算。
+Python 的 `build_DiatomFSElectricBasis` 接受 `electric_strength_unit="kV/cm"`（也可写 `"KV/cm"`）。省略单位时使用 `"au"`。返回基组的 `electric_strength` 统一保存为原子单位，也可直接用 `ticc.electric_field_to_au(100.0, "kV/cm")` 换算。
 
 数组索引和形状遵循以下约定：
 
@@ -563,40 +563,21 @@ prepare_DiabaticDiatom(
 
 ### 4.4 电场修饰双原子
 
+使用 `prepare_diatom_monomer` 构造无场振转精细结构基，再调用 `build_DiatomFSElectricBasis(hf, response, electric_strength=50.0, electric_strength_unit="kV/cm")`。响应表仅使用轴向永久偶极 `mu_z`。通过 `block(two_m)` 和 `relative_energies(two_m)` 读取各投影块和相对阈值。
+
+`A+BC_electric` 的原子端使用 `prepare_structureless_atom()` 或 `prepare_atom_monomer(...)`。固定宇称原子采用单位展开，不输入原子响应。单场传入原子和场修饰双原子，多场传入无场单体。以下示意假设已准备无场 HF 基、势、碰撞约化质量和径向分段。RESPONSE 指向 example/ArHF_electric/pes/HF_ele.csv。
+
 ```python
-prepare_DiatomElectric(
-    potential,
-    response,
-    *,
-    r,
-    n_dvr,
-    n_podvr,
-    electric_strength,
-    jmax,
-    M,
-    lmax,
-    mass,
-    energy_zero=None,
-) -> DiatomElectricBasis
+scan = ticc.scan_fields(
+    ticc.prepare_structureless_atom(), hf, None, RESPONSE,
+    [0., 50.], np.array([100., 300.]) * ticc.CM2AU,
+    electric_strength_unit="kV/cm", two_M=0, lmax=2,
+    potential=pes, reduced_mass=mass, n_theta=16,
+    boundaries=RADIAL[0], half_steps=RADIAL[1],
+)
 ```
 
-- `response` 为 `ElectricResponseTable` 或固定格式 CSV 路径。
-- CSV 由 `load_electric_response_csv(path)` 读取，列为 `r, mu_z, alpha_xx, alpha_zz, beta_zzz, beta_xxz`。
-- `M` 是总体系在空间固定电场轴上的守恒投影。
-- `jmax` 限制原始角向基，`n_podvr` 限制径向空间；每个固定 `m` 分块完整对角化，不按修饰态编号截断。
-- `energy_zero=None` 时使用 `m=0` 分块的最低本征值。
-
-响应 CSV 的首行必须严格为：
-
-```text
-r,mu_z,alpha_xx,alpha_zz,beta_zzz,beta_xxz
-```
-
-所有列均使用原子单位，至少需要两行且 `r` 不能重复。读取后会按 `r` 排序；`ElectricResponseTable.evaluate(r)` 使用自然三次样条插值，并拒绝超出表格键长范围的外推。
-
-`DiatomElectricBasis.blocks` 按 `m` 升序保存固定投影分块。令 `n_j = jmax - abs(m) + 1`、`D_m = n_podvr * n_j`，每个分块保留全部 `D_m` 个本征态；`energies` 形状为 `(D_m,)`，`coefficients[p, j_index, alpha]` 形状为 `(n_podvr, n_j, D_m)`。`alpha` 仅为块内按能量排序的编号，不同 `m` 块的本征态数可以不同。可用 `basis.block(m)` 取分块，用 `basis.relative_energies(m)` 取得相对公共零点的能量。
-
-构造散射通道时仍可使用 `ChannelSpec(E_Y_cut=...)`，按公共能量零点以上的单体阈值筛选，包括所需的闭通道；这不会改变已求解的单体基。默认不做能量截断。零场下，同一个阈值截断保留完整的简并转动多重态；非零场下应通过提高能量截断检查闭通道收敛。
+单体模型需要显式指定精细结构常数。旧四维缓存和含更高阶电子响应的能谱不适用于此模型。开启反射适配时，输出的有符号投影只代表组合中的一个分量。按投影筛选前需先恢复未适配通道。
 
 ### 4.5 原子–三原子和 Delves 基组
 
@@ -999,7 +980,7 @@ build_ScattSystem(
 | `AB+CD` | `DiatomBasis` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
 | `A+BCD` | `AtomSpec` | `TriatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
 | `ABC+DE` | `TriatomBasis` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass`；支持九维势投影 |
-| `A+BC_electric` | `AtomSpec` | `DiatomElectricBasis` | `M`、`lmax` | `potential`、`reduced_mass` |
+| `A+BC_electric` | 原子 `SpinMonomerBasis` | `DiatomFSElectricBasis` | `two_M`、`lmax` | `potential`、`reduced_mass` |
 | `A+BC_fine_structure` | `AtomSpec` | `FSMonomerBasis` | `two_J`、`system_parity` | `LambdaPES`、`reduced_mass` |
 | `A+BC_both_fs` | `FSAtomBasis` | `FSMonomerBasis` | `two_J`、`system_parity` | `SpinResolvedAtomDiatomPES`、`reduced_mass` |
 | `AB+CD_fine_structure` | `FSMonomerBasis` | `FSMonomerBasis` | `two_J`、`system_parity` | `PESWrapper` 或 `SpinResolvedDiatomDiatomPES`、`reduced_mass`、可选 `magnetic_dipole_coefficient` |
@@ -1356,7 +1337,7 @@ ticc.report.smatrix(result)
 | --- | --- | --- |
 | 原子–双原子 | `state`, `v`, `j` | `state_prime`, `v_prime`, `j_prime` |
 | 双原子–双原子 | `state_X`, `v_X`, `j_X`, `state_Y`, `v_Y`, `j_Y`, `j_couple` | 对应的 `_prime` 参数 |
-| Electric-SF | `alpha`, `m`, `l`, `m_l` | 对应的 `_prime` 参数 |
+| Electric-SF | `two_j_X`（仅原子）、`two_m_X`、`two_m_Y`、`alpha_Y`、`l`、`m_l` | 对应的 `_prime` 参数 |
 | Delves | `arrangement`, `v`, `j`, `K` | 对应的 `_prime` 参数 |
 | 精细结构 | 当前输出全部开放 `(v,j,tau,epsilon,L)` 通道 | 当前仅支持 `energy_indices` |
 
@@ -1466,18 +1447,18 @@ print_verbose = false
 | `A+BC` | `atom`、`diatom`、`Jtot`、`system_parity` | `[basis]` | `n_theta` | `E_Y_cut_cm` |
 | `A+BC_diabatic` | 同上 | `[basis]`，截断可按电子态给数组 | `n_theta` | `E_Y_cut_cm` |
 | `AB+CD` | `diatom_X`、`diatom_Y`、`Jtot`、`system_parity` | `[basis_X]`、`[basis_Y]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
-| `A+BC_electric` | `atom`、`diatom`、`M` | `[basis]` 和 `[electric]` | `n_theta_r`、`n_theta_R`、`n_delta` | `E_Y_cut_cm` |
+| `A+BC_electric` | `atom`、`diatom`、`two_M`、`lmax` | `[basis]`、`[spin.diatom]` 和 `[electric]` | `n_theta` | `E_X_cut_cm`、`E_Y_cut_cm` |
 | `AB+CD_electric` | `diatom_X`、`diatom_Y`、`two_M`、`lmax` | `[basis_X]`、`[basis_Y]`、`[spin]` 或 `[fine_structure]`，以及 `[electric]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
 | `A+BC_both_fs` | `atom`、`diatom`、`two_J`、`system_parity` | `[basis]` 和 `[fine_structure]` | `n_theta` | `E_X_cut_cm`、`E_Y_cut_cm` |
 | `AB+CD_fine_structure` | `diatom_X`、`diatom_Y`、`two_J`、`system_parity` | `[basis_X]`、`[basis_Y]` 和 `[fine_structure]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
 
-普通双原子 `[basis]` 段包含 `r`、`n_dvr`、`n_podvr`、`vmax` 和 `jmax`。`A+BC_electric` 的 `[basis]` 段使用 `lmax`，响应数据由 `[electric].response_csv` 指定。电场 `[channels]` 中的 `E_Y_cut_cm` 可省略，省略时保留完整单体基对应的通道。
+电场原子–双原子的 `[basis]` 包含 `r`、`n_dvr`、`n_podvr` 和 `vmax`，`lmax` 在顶层，响应表使用 `[electric].response_csv`。
 
-`A+BC_electric` 和 `AB+CD_electric` 的 `[electric]` 段均可用 `strength_kv_cm = 100.0` 输入 kV/cm，或用 `strength_au` 输入原子单位。两者必须选填一项。
+`A+BC_electric` 和 `AB+CD_electric` 的 `[electric]` 段均可用 `strength_kv_cm = 100.0` 输入 kV/cm，或用 `strength_au` 输入原子单位。单场时两者选一。
 
-对于 `AB+CD_electric`，`[electric]` 段还可使用 `strengths_au = [...]` 或 `strengths_kv_cm = [...]` 进行多场强批量扫描（与单场字段四选一），此时 `ticc.run(...)` 返回 `FieldScanResult`。扫描同样支持 `molecule_exchange`、`reflection_symmetry` 与 `[potential_grid]` 的 `.ptg` 缓存设置；若按指定入射通道的碰撞能量扫描，可用 `collision_energies_cm` 搭配 `incident_channel`（与 `energies_cm` 互斥）。Python 端对应接口为 `ticc.scan_fields(...)`，支持 `electric_strength_unit="au" | "kV/cm"`、`reflection_symmetry`、`incident_channel`（整数或 `Callable[[FSElectricChannelBasis], int]`），跨场共享无场单体、固定 $m$ 偶极算符、五维 PES 格点、BF $V^K$ 与 SF $(J,P)$ 耦合块 $V_{\rm c}$，并支持 `ticc.report.field_scan(scan)` 与 `ticc.report.smatrix(scan)` 输出摘要。
+两种电场体系均可使用`strengths_au = [...]` 或 `strengths_kv_cm = [...]` 进行多场强批量扫描（与单场字段四选一），此时 `ticc.run(...)` 返回 `FieldScanResult`。仅 2+2 允许单体交换。扫描支持 `reflection_symmetry` 与 `[potential_grid]` 的 `.ptg` 缓存设置；若按指定入射通道的碰撞能量扫描，可用 `collision_energies_cm` 搭配 `incident_channel`（与 `energies_cm` 互斥）。Python 端对应接口为 `ticc.scan_fields(...)`，支持 `electric_strength_unit="au" | "kV/cm"`、`reflection_symmetry`、`incident_channel`（整数或 `Callable[[FSElectricChannelBasis], int]`），跨场共享无场单体、固定 $m$ 偶极算符、二维或五维 PES 格点、BF $V^K$ 与 SF $(J,P)$ 耦合块 $V_{\rm c}$，并支持 `ticc.report.field_scan(scan)` 与 `ticc.report.smatrix(scan)` 输出摘要。
 
-复用扫描格点时，径向边界、半步长及显式指定的角求积必须和格点一致。碰撞能量须为正，且指定入射通道须在每个场点存在。传播内存较紧时会将场点拆批，原始五维 PES 格点跨批共享，BF $V^K$ 与 SF $V_{\rm c}$ 每批重新收缩。`peak_memory_mb` 估算径向数组和当前批的传播状态，最终返回的结果另占内存。
+复用扫描格点时，径向边界、半步长及显式指定的角求积必须和格点一致。碰撞能量须为正，且指定入射通道须在每个场点存在。传播内存较紧时会将场点拆批，原始 PES 格点跨批共享，BF $V^K$ 与 SF $V_{\rm c}$ 每批重新收缩。`peak_memory_mb` 估算径向数组和当前批的传播状态，最终返回的结果另占内存。
 
 非电场 `[channels]` 段需要 `K_cut`，其值为非负整数或字符串 `"none"`；`vmin_X/Y` 和 `exchange_parity_X/Y` 的默认值为 `0`。
 
@@ -1505,31 +1486,7 @@ K_cut = "none"
 
 双原子–双原子使用相同结构的 `[basis_X]` 和 `[basis_Y]`，并在 `[channels]` 中分别提供 `E_X_cut_cm`、`E_Y_cut_cm`。求积段必须提供 `n_theta_X`、`n_theta_Y` 和 `n_phi`。
 
-电场原子–双原子的专用部分：
-
-```toml
-[basis]
-r = [1.5, 4.5]
-n_dvr = 100
-n_podvr = 5
-jmax = 8
-lmax = 1
-
-[electric]
-strength_au = 1.0e-3
-response_csv = "pes/HF_ele.csv"
-
-[quadrature]
-n_theta_r = 16
-n_theta_R = 16
-n_delta = 16
-delta_symmetry = true
-
-[channels]
-E_Y_cut_cm = 2000.0
-```
-
-Electric-SF 不读取 `K_cut`，且只允许 exact CC。`response_csv` 相对于主输入 TOML 解析。
+电场原子–双原子输入见 [Ar–HF TOML](../example/ArHF_electric/input.toml)。省略 `[spin.atom]` 时原子无结构。需要原子精细结构时按下节提供 `[spin.atom]`，保留 `two_M` 和 `lmax`，不指定 `two_J`、总宇称或 `K_cut`。
 
 双边精细结构原子–双原子由两个子段的存在自动启用：
 
@@ -1709,8 +1666,7 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 | `build_DiatomBasis` | 从已有 `SineDVR` 构造 `DiatomBasis` |
 | `prepare_DiabaticDiatom` | 从所有电子态单体势一步构造 `DiabaticDiatomBasis` |
 | `build_DiabaticDiatomBasis` | 从每个电子态的 `SineDVR` 序列构造多态基 |
-| `prepare_DiatomElectric` | 从单体势和响应表一步构造 `DiatomElectricBasis` |
-| `build_DiatomElectricBasis` | 从已有 `SineDVR` 和响应表构造电场基 |
+| `build_DiatomFSElectricBasis` | 构造场修饰振转精细结构基 |
 | `prepare_Triatom` | 从一个物理三原子 PES 自动构造参考 DVR 和收缩转振基 |
 | `build_TriatomBasis` | 从已有两个 `SineDVR` 构造收缩三原子转振基 |
 | `prepare_Delves` | 准备 Delves 三排布的质量和能量零点信息 |
@@ -1718,7 +1674,7 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 | `build_fs_channels` | 从 `FSMonomerBasis` 显式构造固定 `(J,P)` 通道 |
 | `build_fs_diatom_diatom_channels` | 从两个 `FSMonomerBasis` 构造场自由固定 `(J,P)` 的 2+2 精细结构通道 |
 
-作为构造产物公开的类型包括 `RovibBasis`、`DiatomBasis`、`DiabaticDiatomBasis`、`DiatomElectricBasis`、`TriatomBasis`、`DelvesMonomer`、`DelvesBasis`、`FSMonomerBasis` 和 `FSDiatomDiatomBasis`。除编写测试或自定义低层 builder 外，优先使用对应的 `prepare_*`/`build_*` 函数，以确保形状、能量零点和量子数可用性一致。
+作为构造产物公开的类型包括 `RovibBasis`、`DiatomBasis`、`DiabaticDiatomBasis`、`DiatomFSElectricBasis`、`TriatomBasis`、`DelvesMonomer`、`DelvesBasis`、`FSMonomerBasis` 和 `FSDiatomDiatomBasis`。除编写测试或自定义低层 builder 外，优先使用对应的 `prepare_*`/`build_*` 函数，以确保形状、能量零点和量子数可用性一致。
 
 ### 14.4 精细结构与电场数据
 

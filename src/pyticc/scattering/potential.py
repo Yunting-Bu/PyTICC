@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import os
-import tempfile
 import tomllib
 import zipfile
 from collections.abc import Callable, Sequence
@@ -19,6 +18,7 @@ from numpy.typing import NDArray
 from pyticc._typing import JaxDevice
 from pyticc.matrix.interaction.diabatic_atom_diatom import DiabaticVGridBF
 from pyticc.propagation.grid import RadialSector, build_radial_sectors
+from pyticc.scattering.archive import _ARCHIVE_VERSION, _component_names, _read_npy_member, write_archive
 
 if TYPE_CHECKING:
     from pyticc.system import ScatteringType, ScattSystem
@@ -27,7 +27,6 @@ CompressionMode: TypeAlias = Literal["none", "fast", "small"]
 StoragePath: TypeAlias = str | os.PathLike[str] | None
 NamedGridArrays: TypeAlias = tuple[tuple[str, NDArray[np.float64]], ...]
 
-_ARCHIVE_VERSION = 1
 _DEFAULT_PREPARATION_MEMORY_MB = 512.0
 _ARCHIVE_CHUNK_MEMORY_MB = 64.0
 
@@ -158,6 +157,13 @@ class PotentialGrid:
     def Rmatch(self) -> float:
         """Return the final radial matching point in bohr."""
         return self.sectors[-1].radial_end
+
+    def require_axis(self, name: str, expected: NDArray, *, weight: bool = False) -> None:
+        """Validate a requested node or weight vector against the stored rule."""
+        actual = self.weight(name) if weight else self.coordinate(name)
+        if actual.shape != expected.shape or not np.allclose(actual, expected, rtol=0.0, atol=1e-14):
+            axis = name.removeprefix("cos_")
+            raise ValueError(f"Potential grid does not match requested {axis} quadrature or coordinates")
 
     def coordinate(self, name: str) -> NDArray[np.float64]:
         """Return one named internal-coordinate array."""
@@ -309,84 +315,6 @@ def _value_components(values: PotentialValues) -> tuple[str, tuple[PotentialArra
     return "array", (values,)
 
 
-def _component_names(kind: str, count: int) -> tuple[str, ...]:
-    """Return archive component names from representation metadata."""
-    if kind == "array" and count == 1:
-        return ("values",)
-    if kind == "diabatic" and count >= 2:
-        return tuple(f"diagonal_{index}" for index in range(count - 1)) + ("coupling",)
-    raise ValueError(f"Unsupported potential archive representation {kind!r} with {count} components")
-
-
-def _zip_settings(compression: CompressionMode) -> tuple[int, int | None]:
-    """Map public compression modes to deterministic ZIP settings."""
-    if compression == "none":
-        return zipfile.ZIP_STORED, None
-    if compression == "fast":
-        return zipfile.ZIP_DEFLATED, 1
-    if compression == "small":
-        return zipfile.ZIP_DEFLATED, 6
-    raise ValueError(f"compression must be 'none', 'fast', or 'small', but got {compression!r}")
-
-
-def _write_npy(archive: zipfile.ZipFile, member: str, values: object) -> None:
-    """Write one numeric array member without pickle metadata."""
-    payload = io.BytesIO()
-    np.save(payload, np.asarray(values), allow_pickle=False)
-    archive.writestr(member, payload.getbuffer())
-
-
-def _write_value(archive: zipfile.ZipFile, name: str, chunk_index: int, values: object, *, byte_shuffle: bool) -> None:
-    """Write one exact value chunk with optional reversible byte shuffling."""
-    array = np.ascontiguousarray(values)
-    if not byte_shuffle:
-        _write_npy(archive, f"values/{name}/{chunk_index:06d}.npy", array)
-        return
-    shuffled = array.view(np.uint8).reshape(-1, array.dtype.itemsize).T.copy()
-    archive.writestr(f"values/{name}/{chunk_index:06d}.bin", shuffled.tobytes())
-
-
-def _toml_array(values: Sequence[float | int]) -> str:
-    """Format one finite numeric TOML array."""
-    return "[" + ", ".join(repr(value) for value in values) + "]"
-
-
-def _metadata_toml(
-    grid: PotentialGrid,
-    kind: str,
-    components: Sequence[PotentialArray],
-    radial_chunk: int,
-    byte_shuffle: bool,
-) -> str:
-    """Build archive metadata using TOML only."""
-    lines = [
-        f"version = {_ARCHIVE_VERSION}",
-        f'scattering_type = "{grid.scattering_type.value}"',
-        f'value_kind = "{kind}"',
-        f"radial_chunk = {radial_chunk}",
-        f"byte_shuffle = {str(byte_shuffle).lower()}",
-        f"boundaries = {_toml_array(grid.boundaries)}",
-        f"half_steps = {_toml_array(grid.half_steps)}",
-        'radial_points = "grid/radial_points.npy"',
-    ]
-    for index, (name, _) in enumerate(grid.coordinates):
-        lines.extend(("", "[[coordinate]]", f'name = "{name}"', f'member = "grid/coordinate_{index:03d}.npy"'))
-    for index, (name, _) in enumerate(grid.weights):
-        lines.extend(("", "[[weight]]", f'name = "{name}"', f'member = "grid/weight_{index:03d}.npy"'))
-    names = _component_names(kind, len(components))
-    for name, values in zip(names, components, strict=True):
-        lines.extend(
-            (
-                "",
-                "[[value]]",
-                f'name = "{name}"',
-                f'dtype = "{np.dtype(values.dtype).str}"',
-                f"shape = {_toml_array(values.shape)}",
-            )
-        )
-    return "\n".join(lines) + "\n"
-
-
 def save_potential_grid(
     grid: PotentialGrid,
     path: str | os.PathLike[str],
@@ -421,45 +349,15 @@ def save_potential_grid(
     chunk_size = min(grid.radial_points.size, automatic_chunk) if radial_chunk is None else int(radial_chunk)
     if chunk_size < 1:
         raise ValueError("radial_chunk must be a positive integer")
-    zip_compression, compresslevel = _zip_settings(compression)
-    byte_shuffle = compression != "none"
-    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".writing", dir=destination.parent)
-    os.close(descriptor)
-    temporary = Path(temporary_name)
-    try:
-        options = {"compression": zip_compression, "allowZip64": True}
-        if compresslevel is not None:
-            options["compresslevel"] = compresslevel
-        with zipfile.ZipFile(temporary, mode="w", **options) as archive:
-            _write_npy(archive, "grid/radial_points.npy", grid.radial_points)
-            for index, (_, values) in enumerate(grid.coordinates):
-                _write_npy(archive, f"grid/coordinate_{index:03d}.npy", values)
-            for index, (_, values) in enumerate(grid.weights):
-                _write_npy(archive, f"grid/weight_{index:03d}.npy", values)
-            names = _component_names(kind, len(components))
-            for name, values in zip(names, components, strict=True):
-                for chunk_index, start in enumerate(range(0, grid.radial_points.size, chunk_size)):
-                    _write_value(archive, name, chunk_index, values[start : start + chunk_size], byte_shuffle=byte_shuffle)
-            archive.writestr("metadata.toml", _metadata_toml(grid, kind, components, chunk_size, byte_shuffle))
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
+
+    def get_chunk(start: int) -> tuple[PotentialArray, ...]:
+        return tuple(array[start : start + chunk_size] for array in components)
+
+    write_archive(grid, destination, compression, chunk_size, kind, components, get_chunk)
     logger.info(
         f"Potential grid saved: path={destination}, compression={compression}, "
         f"logical={grid._size_mib():.1f} MiB, stored={destination.stat().st_size / 1024**2:.1f} MiB"
     )
-
-
-def _read_npy_member(archive: zipfile.ZipFile, member: str) -> NDArray[np.float64]:
-    """Read one small coordinate or weight array from an archive."""
-    try:
-        values = np.load(io.BytesIO(archive.read(member)), allow_pickle=False)
-    except KeyError as error:
-        raise ValueError(f"Potential archive is missing {member}") from error
-    if values.dtype.kind not in "fiu":
-        raise ValueError(f"Potential archive member {member} must be numeric")
-    values.flags.writeable = False
-    return np.asarray(values)
 
 
 def load_potential_grid(path: str | os.PathLike[str]) -> PotentialGrid:
@@ -646,35 +544,16 @@ def build_potential_grid(
         return PotentialGrid(boundaries, half_steps, sectors, radial_points, scattering_type, coordinates, weights, complete)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    zip_compression, compresslevel = _zip_settings(compression)
-    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".writing", dir=destination.parent)
-    os.close(descriptor)
-    temporary = Path(temporary_name)
-    try:
-        options = {"compression": zip_compression, "allowZip64": True}
-        if compresslevel is not None:
-            options["compresslevel"] = compresslevel
-        with zipfile.ZipFile(temporary, mode="w", **options) as archive:
-            _write_npy(archive, "grid/radial_points.npy", radial_points)
-            for index, (_, values) in enumerate(coordinates):
-                _write_npy(archive, f"grid/coordinate_{index:03d}.npy", values)
-            for index, (_, values) in enumerate(weights):
-                _write_npy(archive, f"grid/weight_{index:03d}.npy", values)
-            names = _component_names(kind, len(probe))
-            for chunk_index, start in enumerate(range(0, radial_points.size, chunk_size)):
-                batch = first_values if start == 0 else evaluator(radial_points[start : start + chunk_size])
-                batch_kind, arrays = _value_components(batch)
-                if batch_kind != kind or len(arrays) != len(probe):
-                    raise ValueError("Potential evaluator changed representation between radial batches")
-                for name, sample, values in zip(names, probe, arrays, strict=True):
-                    if values.shape[1:] != sample.shape[1:] or values.dtype != sample.dtype:
-                        raise ValueError("Potential evaluator changed shape or dtype between radial batches")
-                    _write_value(archive, name, chunk_index, values, byte_shuffle=byte_shuffle)
-            descriptors = cast(Sequence[PotentialArray], _value_components(prototype_values)[1])
-            archive.writestr("metadata.toml", _metadata_toml(prototype, kind, descriptors, chunk_size, byte_shuffle))
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
+
+    def get_chunk(start: int) -> tuple[PotentialArray, ...]:
+        batch = first_values if start == 0 else evaluator(radial_points[start : start + chunk_size])
+        batch_kind, arrays = _value_components(batch)
+        if batch_kind != kind or len(arrays) != len(probe):
+            raise ValueError("Potential evaluator changed representation between radial batches")
+        return arrays
+
+    _, components = _value_components(prototype_values)
+    write_archive(prototype, destination, compression, chunk_size, kind, components, get_chunk)
     logger.info(
         f"Potential grid streamed to disk: path={destination}, radial_chunk={chunk_size}, "
         f"logical={prototype._size_mib():.1f} MiB, stored={destination.stat().st_size / 1024**2:.1f} MiB"
@@ -729,7 +608,7 @@ def prepare_potential(
         potential_grid: PotentialGrid - raw PES values on all propagation points
     """
     from pyticc.scattering.model import get_scattering_model
-    from pyticc.system import ScattSystem
+    from pyticc.system import ScatteringType, ScattSystem
 
     if not isinstance(system, ScattSystem):
         message = "prepare_potential requires a ScattSystem"
@@ -746,6 +625,10 @@ def prepare_potential(
         expected_steps = tuple(float(value) for value in half_steps)
         if cached.scattering_type is not system.scattering_type or cached.boundaries != expected_boundaries or cached.half_steps != expected_steps:
             raise ValueError("Existing potential archive does not match the requested scattering type or radial grid")
+        if system.scattering_type in (ScatteringType.ATOM_DIATOM_ELECTRIC, ScatteringType.DIATOM_DIATOM_ELECTRIC):
+            from pyticc.scattering.energy_transfer.electric_bf import validate_cached_grid
+
+            validate_cached_grid(system, cached, **quadrature)
         logger.info(f"Potential preparation reused archive: {Path(storage).expanduser().resolve()}")
         return cached
     n_radial_points = 2 * len(build_radial_sectors(boundaries, half_steps)) + 1

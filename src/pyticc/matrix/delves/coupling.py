@@ -416,6 +416,7 @@ def _get_HSmat_delves_source(
         reference=reference,
         coefficients=coefficients,
     )
+    assert residual_ab is not None and coriolis_ab is not None
     if coefficients is not None:
         assert reference_energies is not None
         return reference_energies[:, None] * S_ab + residual_ab + coriolis_ab, S_ab
@@ -453,12 +454,16 @@ def _cross_integrals(
     total_grid: NDArray[np.float64] | None = None,
     reference: NDArray[np.float64] | None = None,
     coefficients: NDArray[np.float64] | None = None,
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64] | None]:
+    rho_b: float | None = None,
+    coefficients_b: NDArray[np.float64] | None = None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None, NDArray[np.float64] | None, NDArray[np.float64] | None]:
     """Evaluate directed overlap, residual-potential, and Coriolis integrals."""
+    if rho_b is None:
+        rho_b, coefficients_b = rho, coefficients
     qns_a = _arrangement_qns(basis, arrangement_a)
     qns_b = _arrangement_qns(basis, arrangement_b)
     blocks_a = _coefficient_blocks(basis, coefficients, arrangement_a) if coefficients is not None else None
-    blocks_b = _coefficient_blocks(basis, coefficients, arrangement_b) if coefficients is not None else None
+    blocks_b = _coefficient_blocks(basis, coefficients_b, arrangement_b) if coefficients_b is not None else None
     if blocks_a is not None and blocks_b is not None:
         groups_a, groups_b = _channel_groups(blocks_a), _channel_groups(blocks_b)
         if groups_a is not None and groups_b is not None:
@@ -469,33 +474,30 @@ def _cross_integrals(
                 cos_gamma_a, _ = gauss_legendre_dvr(-1.0, 1.0, basis.n_gamma_quad)
                 total_grid = get_Vgrid_delves(total_pes, rho, arrangement_a, theta_a, cos_gamma_a, basis.mass)
                 reference = asymptotic_potential(total_pes, basis.mass)(arrangement_a, rho * np.sin(theta_a))
-            assert coefficients is not None
+            assert coefficients is not None and coefficients_b is not None
             S, V, C = _integrate_channel_cross(
                 basis,
                 rho,
-                rho,
+                rho_b,
                 arrangement_a,
                 arrangement_b,
                 groups_a,
                 groups_b,
-                (coefficients.shape[1], coefficients.shape[1]),
+                (coefficients.shape[1], coefficients_b.shape[1]),
                 total_grid=total_grid,
                 reference=reference,
             )
-            return S, np.zeros_like(S) if V is None else V, np.zeros_like(S) if C is None else C, reference
+            return S, V, C, reference
         qns_a, qns_b = tuple(blocks_a), tuple(blocks_b)
-    theta_a, sine_a, cos_gamma_a, theta_b, cos_gamma_b, beta_ab, jacobian = _cross_grid(basis, rho, rho, arrangement_a, arrangement_b)
-    theta_limit = float(theta_max(rho, basis.scaled_r_max))
+    theta_a, sine_a, cos_gamma_a, theta_b, cos_gamma_b, beta_ab, jacobian = _cross_grid(basis, rho, rho_b, arrangement_a, arrangement_b)
+    theta_limit = float(theta_max(rho_b, basis.scaled_r_max))
     sine_b = sine_basis(0.0, theta_limit, basis.n_sine, theta_b.ravel()).reshape(*theta_b.shape, basis.n_sine)
     source_angular_labels = set(qns_a)
-    if total_pes is not None:
+    if total_pes is not None or total_grid is not None:
         source_angular_labels |= {(j, K + shift) for j, K in qns_a for shift in (-1, 1) if _coriolis_coefficient(basis, j, K, shift) != 0.0}
     angular_a = {(j, K): np.asarray(norm_YjK(j, K, cos_gamma_a)) for j, K in source_angular_labels}
     angular_b = {(j, K): np.asarray(norm_YjK(j, K, cos_gamma_b)) for j, K in qns_b}
-    K_source = {K for _, K in qns_a}
-    if total_pes is not None:
-        K_source |= {K - 1 for j, K in qns_a if _coriolis_coefficient(basis, j, K, -1) != 0.0}
-        K_source |= {K + 1 for j, K in qns_a if _coriolis_coefficient(basis, j, K, +1) != 0.0}
+    K_source = {K for _, K in source_angular_labels}
     rotations = {
         (K_a, K_b): np.asarray(parity_rotation(basis.Jtot, basis.system_parity, K_a, K_b, beta_ab))
         for K_a in K_source
@@ -503,11 +505,10 @@ def _cross_integrals(
     }
 
     grid_shape = (len(qns_a) * basis.n_sine, len(qns_b) * basis.n_sine)
-    if coefficients is not None:
-        grid_shape = (coefficients.shape[1], coefficients.shape[1])
+    if coefficients is not None and coefficients_b is not None:
+        grid_shape = (coefficients.shape[1], coefficients_b.shape[1])
     S_ab = np.zeros(grid_shape, dtype=np.float64)
-    residual_ab = np.zeros(grid_shape, dtype=np.float64)
-    coriolis_ab = np.zeros(grid_shape, dtype=np.float64)
+    residual_ab = coriolis_ab = None
     if (total_grid is None) != (reference is None):
         message = "total_grid and reference must either both be supplied or both be omitted"
         logger.error(message)
@@ -525,6 +526,7 @@ def _cross_integrals(
             message = f"reused source grids must have shapes {expected_shape} and {theta_a.shape}, but got {total_grid.shape} and {reference.shape}"
             logger.error(message)
             raise ValueError(message)
+        residual_ab, coriolis_ab = np.zeros_like(S_ab), np.zeros_like(S_ab)
         residual = total_grid - reference[:, None]
         reduced_mass, _ = mass_scale(basis.mass)
         radial_factor = 1.0 / (2.0 * reduced_mass * rho**2)

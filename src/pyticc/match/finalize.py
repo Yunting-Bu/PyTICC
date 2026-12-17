@@ -3,7 +3,7 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from pyticc.basis.channel import ChannelBasis, ChannelBasisElectricSF
+from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.delves import DelvesBasis
 from pyticc.basis.kblock import KBlock
 from pyticc.energy import EnergyInput, get_Etot
@@ -20,7 +20,7 @@ from pyticc.system import Approx
 
 
 def finalize_scattering(
-    basis: ChannelBasis | ChannelBasisElectricSF | SpinChannelBasis | FSElectricChannelBasis,
+    basis: ChannelBasis | SpinChannelBasis | FSElectricChannelBasis,
     Y_propagated: LogDArray,
     Etot: EnergyInput,
     reduced_mass: float,
@@ -29,7 +29,7 @@ def finalize_scattering(
     """Transform, asymptotically match, and package one exact result."""
     energies = get_Etot(Etot)
     Y_array = cast(LogDArray, np.asarray(Y_propagated))
-    if isinstance(basis, ChannelBasisElectricSF | FSElectricChannelBasis):
+    if isinstance(basis, FSElectricChannelBasis):
         asymptotic_transform = np.eye(basis.n_channel, dtype=np.float64)
         L = np.asarray([channel.l for channel in basis], dtype=np.float64)
         transform = None

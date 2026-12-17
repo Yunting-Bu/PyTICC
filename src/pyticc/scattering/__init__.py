@@ -3,11 +3,11 @@ from pyticc.scattering.energy_transfer import (
     atom_triatom,
     diabatic_atom_diatom,
     diatom_diatom,
-    diatom_diatom_electric,
+    electric_bf,
     spin_resolved,
     triatom_diatom,
 )
-from pyticc.scattering.energy_transfer.diatom_diatom_electric import (
+from pyticc.scattering.energy_transfer.electric_bf import (
     ElectricBFVBasis,
     contract_electric_bf_vk,
     extract_bf_vk,
@@ -36,7 +36,7 @@ __all__ = [
     "delves",
     "diabatic_atom_diatom",
     "diatom_diatom",
-    "diatom_diatom_electric",
+    "electric_bf",
     "extract_bf_vk",
     "prepare_electric_bf_vbasis",
     "prepare_potential",

@@ -1,7 +1,8 @@
 type = "A+BC_electric"
 atom = "Ar"
 diatom = ["H", "F"]
-M = 0
+two_M = 0
+lmax = 2
 energies_cm = [300.0]
 
 [pes]
@@ -14,18 +15,20 @@ workdir = "."
 r = [1.5, 4.5]
 n_dvr = 100
 n_podvr = 5
-jmax = 8
-lmax = 1
+vmax = 0
+
+[spin.diatom]
+two_lambda_abs = 0
+two_S = 0
+two_jmax = 6
+constants = { unit = "cm-1", B = 20.559 }
 
 [electric]
-strength_au = 1.0e-3
+strength_kv_cm = 50.0
 response_csv = "pes/HF_ele.csv"
 
 [quadrature]
-n_theta_r = 16
-n_theta_R = 16
-n_delta = 16
-delta_symmetry = true
+n_theta = 16
 
 [channels]
 E_Y_cut_cm = 2000.0
@@ -33,7 +36,7 @@ E_Y_cut_cm = 2000.0
 [potential_grid]
 radial_boundaries = [4.5, 6.5, 8.0, 12.0]
 radial_half_steps = [0.05, 0.08, 0.10]
-processes = 4
+processes = 1
 
 [propagation]
 mode = "inelastic"

@@ -52,44 +52,28 @@ def _shift_spin_monomer(monomer: ticc.SpinMonomerBasis, shift: float) -> ticc.Sp
     return replace(monomer, blocks=blocks, energy_zero=monomer.energy_zero + shift)
 
 
+def _rigid_rotor_stark_energies(B_rot: float, mu: float, field: float, jmax: int, m: int) -> np.ndarray:
+    """Independent 1Sigma rigid-rotor Stark eigenvalues for one fixed m block."""
+    j_vals = np.arange(abs(m), jmax + 1, dtype=np.float64)
+    H = np.diag(B_rot * j_vals * (j_vals + 1.0))
+    for i in range(j_vals.size - 1):
+        j = j_vals[i]
+        cos_me = np.sqrt(((j + 1.0) ** 2 - m**2) / ((2.0 * j + 1.0) * (2.0 * j + 3.0)))
+        H[i, i + 1] = -mu * field * cos_me
+        H[i + 1, i] = H[i, i + 1]
+    return np.linalg.eigvalsh(H)
+
+
 def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None:
-    """Check zero field, 1+2 dipole limit, weak-field shift, mirror phases, parity, and state-resolved CSV."""
+    """Check zero field, closed-shell dipole limit, weak-field shift, mirror phases, parity, and state-resolved CSV."""
     mass = 1000.0
     grid = 2.0
     jmax = 5
     dipole_only = _response(grid, mu=0.4)
     with_higher_orders = _response(grid, mu=0.4, alpha_xx=4.0, alpha_zz=7.0, beta_zzz=12.0, beta_xxz=-5.0)
-
-    def potential(r: np.ndarray) -> np.ndarray:
-        return 0.05 * (r - 2.0) ** 2
-
-    dvr = ticc.build_SineDVR(1.0, 3.0, 30, mass, potential)
-    closed_shell = ticc.build_DiatomElectricBasis(
-        dvr,
-        dipole_only,
-        electric_strength=2.0e-3,
-        n_podvr=1,
-        jmax=jmax,
-        M=0,
-        lmax=jmax,
-        mass=mass,
-    )
-    grid = float(closed_shell.grids[0])
     monomer = _single_grid_sigma_monomer(grid, mass, jmax=jmax)
+    B_rot = 1.0 / (2.0 * mass * grid**2)
     field_kv_cm = 10284.41350224  # 2.0e-3 a.u. from the 2022 CODATA field conversion.
-    closed_shell_kv = ticc.prepare_DiatomElectric(
-        potential,
-        dipole_only,
-        r=(1.0, 3.0),
-        n_dvr=30,
-        n_podvr=1,
-        electric_strength=field_kv_cm,
-        electric_strength_unit="kV/cm",
-        jmax=jmax,
-        M=0,
-        lmax=jmax,
-        mass=mass,
-    )
 
     # Zero field and non-polar (response=None) yield field-free spectra with ground zero.
     for zero_basis in (
@@ -102,22 +86,21 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
             selected = np.asarray([monomer.blocks[level.block].energies[level.tau] for level in block.levels])
             np.testing.assert_allclose(block.energies, np.sort(selected), atol=1e-14, rtol=0.0)
 
-    # Exact match against 1+2 DiatomElectricBasis (including energy_zero), and higher-order entries ignored.
+    # Exact match against independent rigid-rotor Stark diagonalization, and higher-order entries ignored.
     dressed = ticc.build_DiatomFSElectricBasis(monomer, dipole_only, electric_strength=2.0e-3)
     dressed_kv = ticc.build_DiatomFSElectricBasis(monomer, dipole_only, electric_strength=field_kv_cm, electric_strength_unit="KV/cm")
     dressed_extra = ticc.build_DiatomFSElectricBasis(monomer, with_higher_orders, electric_strength=2.0e-3)
-    assert closed_shell_kv.electric_strength == pytest.approx(2.0e-3)
     assert dressed_kv.electric_strength == pytest.approx(2.0e-3)
     assert ticc.electric_field_to_au(-100, "kV/cm") == pytest.approx(-1.94469037983e-5, rel=1e-11, abs=0.0)
     assert np.isclose(dressed.relative_energies(0)[0], 0.0, atol=1e-15)
+    e0_ref = float(_rigid_rotor_stark_energies(B_rot, 0.4, 2.0e-3, jmax, 0)[0])
     for m in range(jmax + 1):
-        np.testing.assert_allclose(dressed.relative_energies(2 * m), closed_shell.relative_energies(m), atol=1e-12, rtol=0.0)
-        np.testing.assert_allclose(closed_shell_kv.relative_energies(m), closed_shell.relative_energies(m), atol=1e-15, rtol=0.0)
+        ref_rel = _rigid_rotor_stark_energies(B_rot, 0.4, 2.0e-3, jmax, m) - e0_ref
+        np.testing.assert_allclose(dressed.relative_energies(2 * m), ref_rel, atol=1e-13, rtol=0.0)
         np.testing.assert_allclose(dressed_kv.relative_energies(2 * m), dressed.relative_energies(2 * m), atol=1e-15, rtol=0.0)
         np.testing.assert_allclose(dressed_extra.relative_energies(2 * m), dressed.relative_energies(2 * m), atol=1e-15, rtol=0.0)
 
     # Rigid-rotor weak-field second-order Stark shift analytical check.
-    B_rot = 1.0 / (2.0 * mass * grid**2)
     mu = 0.4
     field = 1.0e-5
     weak = ticc.build_DiatomFSElectricBasis(monomer, _response(grid, mu=mu), electric_strength=field)

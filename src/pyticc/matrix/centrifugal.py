@@ -1,12 +1,11 @@
 from collections.abc import Sequence
-from numbers import Integral
 
 import numpy as np
 from numpy.typing import NDArray
 
 from pyticc.basis.angle import lambda_plus
-from pyticc.basis.channel import Channel, ChannelBasis, ChannelBasisElectricSF
-from pyticc.spin.channel import SpinChannelBasis
+from pyticc.basis.channel import Channel, ChannelBasis
+from pyticc.spin.channel import SpinChannelBasis, validate_channel_indices
 from pyticc.spin.electric_channel import FSElectricChannelBasis
 from pyticc.system import MolInnerState
 
@@ -85,28 +84,13 @@ def get_Umat_BF(
 
 
 def get_Umat_ElectricSF(
-    basis: ChannelBasisElectricSF | FSElectricChannelBasis,
+    basis: FSElectricChannelBasis,
     channel_indices: Sequence[int] | None = None,
 ) -> NDArray[np.float64]:
     """Get the dimensionless centrifugal matrix in an electric-field SF representation."""
     indices = tuple(range(basis.n_channel)) if channel_indices is None else tuple(channel_indices)
     diagonal = np.asarray([basis[index].l * (basis[index].l + 1) for index in indices], dtype=np.float64)
     return np.diag(diagonal)
-
-
-def _spin_channel_indices(basis: SpinChannelBasis, channel_indices: Sequence[int] | None) -> tuple[int, ...]:
-    if not isinstance(basis, SpinChannelBasis):
-        raise TypeError("Expected a SpinChannelBasis")
-    if channel_indices is None:
-        return tuple(range(len(basis)))
-    indices = tuple(channel_indices)
-    if any(isinstance(i, bool) or not isinstance(i, Integral) for i in indices):
-        raise ValueError("Channel indices must be integers")
-    if any(i < 0 or i >= len(basis) for i in indices):
-        raise IndexError("Channel index out of range")
-    if len(set(indices)) != len(indices):
-        raise ValueError("Channel indices must be unique")
-    return tuple(int(i) for i in indices)
 
 
 def _get_Umat_spin_ladders(
@@ -147,7 +131,7 @@ def get_Umat_spin_BF(
     coriolis: bool = True,
 ) -> NDArray[np.float64]:
     """Return the unified BF centrifugal matrix U^{JP} = <(J - f_XY)^2> (Paper §6)."""
-    indices = _spin_channel_indices(basis, channel_indices)
+    indices = validate_channel_indices(basis, channel_indices)
     rows = [
         (
             c.ladder,

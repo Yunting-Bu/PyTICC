@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from pyticc.basis.channel import ChannelBasis, ChannelBasisElectricSF, OpenClosedChannels
+from pyticc.basis.channel import ChannelBasis, OpenClosedChannels
 from pyticc.basis.kblock import KBlock
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.spin.channel import SpinChannelBasis
@@ -11,7 +11,7 @@ from pyticc.spin.electric_channel import FSElectricChannelBasis
 from pyticc.system import Approx
 
 LogDArray = NDArray[np.float64] | NDArray[np.complex128]
-ScatteringBasis = ChannelBasis | ChannelBasisElectricSF | SpinChannelBasis | FSElectricChannelBasis
+ScatteringBasis = ChannelBasis | SpinChannelBasis | FSElectricChannelBasis
 FieldFreeBasis = ChannelBasis | SpinChannelBasis
 
 
