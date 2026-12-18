@@ -1,3 +1,6 @@
+from dataclasses import replace
+from pathlib import Path
+
 import jax
 import numpy as np
 import pytest
@@ -7,14 +10,17 @@ from pyticc.basis.podvr import VibPODVR
 from pyticc.matrix.interaction import spin_kernels as vmat
 from pyticc.matrix.interaction.spin_amplitudes import AngularQuadrature
 from pyticc.pes import LambdaPES, orbital_product_states
+from pyticc.plugins import load_plugin
 from pyticc.scattering import spin_resolved
 from pyticc.spin import (
     FSConstants,
     build_diatom_fs_basis,
     build_spin_channels,
     build_spin_monomer,
+    prepare_atom_monomer,
     prepare_structureless_atom,
 )
+from pyticc.tensor import channel_block, derive, dot
 
 
 def _contraction_devices():
@@ -83,7 +89,7 @@ def test_fs_device_contraction_matches_numpy_for_batch_and_channel_selection(dev
     np.testing.assert_allclose(resident_result, expected, rtol=2.0e-13, atol=2.0e-13)
 
 
-def test_half_integer_fs_channels_propagate_and_match() -> None:
+def test_half_integer_fs_channels_propagate_and_match(tmp_path: Path) -> None:
     basis = _pi_basis()
     potential = LambdaPES(lambda R, coordinates: np.zeros((coordinates.shape[1], 2)))
     system = ticc.build_ScattSystem(
@@ -115,3 +121,54 @@ def test_half_integer_fs_channels_propagate_and_match() -> None:
     assert isinstance(result, ticc.ScatteringResult)
     assert result.basis.n_channel == basis.n_channel
     np.testing.assert_allclose(result.Smat[0].conj().T @ result.Smat[0], np.eye(basis.n_channel), atol=2.0e-12)
+
+    block = channel_block(basis)
+    angular = derive("atom_diatom_fs", dot("L", "Y.spin") + dot("L", "Y.rotation"))
+    j = np.array([c.two_fXY / 2 for c in basis])
+    expected = (np.diag(basis.Jtot * (basis.Jtot + 1) - j * (j + 1)) - hamiltonian.U) / 2
+    np.testing.assert_allclose(angular.operator.matrix(block), expected, atol=2e-14)
+    directory = derive("AtomDiatom_FS", "xi(R)*dot(L,j_Y)").export(tmp_path / "so")
+    coupled = replace(system, interaction_terms=load_plugin(directory, {"xi": lambda r: 0.1 / r**3}))
+    grid = derive("AtomDiatom_FS", "g(R,r,theta)")
+    terms = grid.bind({"g": lambda R, r, theta: np.ones_like(theta) / R})
+    gh = spin_resolved.build_hamiltonian(replace(system, interaction_terms=terms), potential_grid=potential_grid)
+    identity = np.eye(len(basis))[None, :, :] / radial_points[:, None, None]
+    np.testing.assert_allclose(gh.V(4.0), identity[0], atol=1e-14)
+    np.testing.assert_allclose(gh.V(radial_points), identity, atol=1e-14)
+    assert gh.device_block_interaction is not None
+    np.testing.assert_allclose(gh.device_block_interaction(radial_points, (indices,), device)[0], identity, atol=1e-14)
+    # A constant grid times l_0 S_0 must equal the molecular spin-orbit matrix in the FS eigenbasis.
+    diagonal = derive("AtomDiatom_FS", "g(R,r,theta)*l_Y[0]*S_Y[0]")
+    terms = diagonal.bind({"g": lambda R, r, theta: 1.0})
+    gh = spin_resolved.build_hamiltonian(replace(system, interaction_terms=terms), potential_grid=potential_grid)
+    expected_grid = np.zeros_like(expected)
+    for i, bra in enumerate(basis):
+        level = basis.monomer_Y.blocks[bra.block_Y]
+        weights = np.array([s.fs_state.two_lambda * s.fs_state.two_sigma / 4 for s in level.primitive_states])
+        c = level.primitive_coefficients
+        for j, ket in enumerate(basis):
+            if bra.block_Y == ket.block_Y and bra.two_K == ket.two_K:
+                expected_grid[i, j] = (c[:, bra.tau_Y] * weights) @ c[:, ket.tau_Y]
+    np.testing.assert_allclose(gh.V(4.0), expected_grid, atol=1e-14)
+    with pytest.raises(ValueError, match="Grid"):
+        derive("AtomDiatom_FS", "g(R,r,theta)*dot(L,S_Y)")
+    h = spin_resolved.build_hamiltonian(coupled, potential_grid=potential_grid)
+    target = 0.1 * expected / radial_points[:, None, None] ** 3
+    np.testing.assert_allclose(h.V(4.0), target[0], atol=1e-15)
+    np.testing.assert_allclose(h.V(radial_points), target, atol=1e-15)
+    selection = indices[::-2]
+    for func, args in ((h.block_interaction, ()), (h.device_block_interaction, (device,))):
+        assert func is not None
+        actual = func(radial_points, (selection,), *args)[0]
+        np.testing.assert_allclose(actual, target[:, selection, :][:, :, selection], atol=1e-15)
+    updated = ticc.solve(coupled, [energy], potential_grid, ticc.Propagation(device="cpu"))
+    assert isinstance(updated, ticc.ScatteringResult)
+    assert not np.allclose(updated.Smat[0], result.Smat[0])
+    np.testing.assert_allclose(updated.Smat[0].conj().T @ updated.Smat[0], np.eye(len(basis)), atol=2e-12)
+
+    atom = prepare_atom_monomer(2, 0, -1, [2], [0.0])
+    channels = build_spin_channels(atom, basis.monomer_Y, two_J=3, system_parity=-1)
+    scalar = derive("atom_diatom_fs", dot("X.orbital", "Y.spin") + dot("X.orbital", "Y.rotation"))
+    j = np.array([basis.monomer_Y.blocks[c.block_Y].two_f / 2 for c in channels])
+    f = np.array([c.two_fXY / 2 for c in channels])
+    np.testing.assert_allclose(scalar.operator.matrix(channel_block(channels)), np.diag((f * (f + 1) - 2 - j * (j + 1)) / 2), atol=2e-14)

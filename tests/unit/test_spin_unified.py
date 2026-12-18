@@ -1,28 +1,36 @@
 """Comprehensive tests for the unified pyticc.spin theory (Paper §1-6)."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 import pyticc as ticc
 from pyticc.basis.podvr import VibPODVR
 from pyticc.constants import AU2MHZ, CM2AU
 from pyticc.match.asymptotic import get_Bmat_spin_BF_to_SF
+from pyticc.matrix.centrifugal import get_Umat_spin_BF
 from pyticc.matrix.interaction import dd_ele_nuc
 from pyticc.pes.spin_resolved import SpinResolvedPES, allowed_total_spins, orbital_product_states
+from pyticc.scattering import spin_resolved
 from pyticc.spin import (
     PROTON_G,
     AtomHFSConstants,
     DDMonomer,
     EleNucDD,
     FSConstants,
+    HFSConstants,
     NuclearSpinSpec,
+    SpinChannelBasis,
     build_diatom_fs_basis,
     build_spin_channels,
     build_spin_monomer,
     dd_ele_ele_coeff_au,
     prepare_atom_monomer,
 )
+from pyticc.spin.atom import AtomFSBasis
+from pyticc.tensor import channel_block, derive
 from tests.dd_reference import direct_matrix
 from tests.hyperfine_models import h2_monomer, no_benchmark_rows, no_monomer
 
@@ -34,9 +42,21 @@ def test_no_hyperfine_benchmark_matches_duo_and_pgopher() -> None:
     for row in rows:
         np.testing.assert_allclose(row["calculated_MHz"], row["duo_MHz"], atol=0.1, rtol=1e-4)
 
+    fs = no_monomer(3).fs
+    nuclear = NuclearSpinSpec((2, 1))
+    ref = build_spin_monomer(fs, nuclear=nuclear, hfs_constants=HFSConstants.from_unit("MHz", fermi=(0, 3), quadrupole=(1, 0)))
+    compiled = derive("HundCaseA_HFS", "b*dot(I2,S) + c*dot(axis,Q1)")
+    custom = build_spin_monomer(fs, nuclear=nuclear, hfs_terms=compiled.bind({"b": 3, "c": 1}, "MHz"))
+    for actual, expected in zip(custom.blocks, ref.blocks, strict=True):
+        np.testing.assert_allclose(actual.hfs_matrix, expected.hfs_matrix, atol=1e-23)
+
 
 def test_atomic_hyperfine_diagonal_and_j_mixing() -> None:
     """Verify atomic HFS: diagonal A_j/B_j matches analytical Casimir formula, and S.I mixes j."""
+    terms = derive("Atom_FS", "A*dot(l,S)").bind({"A": 2.0})
+    shifted = prepare_atom_monomer(2, 1, -1, (1, 3), (0.0, 0.0), fs_terms=terms, energy_zero=0.0)
+    assert isinstance(shifted.fs, AtomFSBasis)
+    np.testing.assert_allclose(shifted.fs.level_energies, [-2.0, 1.0])
     # Case 1: 2P atom (L=1, S=1/2, j=1/2, 3/2) with I=3/2 and diagonal A_j, B_j
     A_12, A_32 = 100.0, 40.0  # MHz
     B_32 = 12.0  # MHz
@@ -82,6 +102,10 @@ def test_atomic_hyperfine_diagonal_and_j_mixing() -> None:
     assert abs(block_mix.hfs_matrix[0, 1]) > 0.0
     np.testing.assert_allclose(block_mix.hfs_matrix, block_mix.hfs_matrix.T, atol=1e-15)
 
+    custom = build_spin_monomer(atom_mix.fs, nuclear=atom_mix.nuclear, hfs_terms=derive("Atom_HFS", "b*dot(S,I1)").bind({"b": 500}, "MHz"))
+    for actual, expected in zip(custom.blocks, atom_mix.blocks, strict=True):
+        np.testing.assert_allclose(actual.hfs_matrix, expected.hfs_matrix, atol=1e-22)
+
 
 def test_atom_atom_hfs_exchange_dd_ele_ele_and_dd_ele_nuc() -> None:
     """Test Atom+Atom with HFS, identical-atom exchange, V_ele_ele, V_ele_nuc, and exact propagation."""
@@ -126,6 +150,19 @@ def test_atom_atom_hfs_exchange_dd_ele_ele_and_dd_ele_nuc() -> None:
         grid = ticc.prepare_potential(system, (4.0, 12.0), (0.1,))
         if system.n_channel == 0:
             continue
+        # Check the electronic-spin projection against the exact singlet/triplet potential.
+        terms = derive("AtomAtom_HFS", "a(R)*dot(S_X,S_Y)").bind({"a": lambda R: 1.0})
+        spin_system = replace(system, dd_ele_ele_coeff=0.0, dd_ele_nuc=None, interaction_terms=terms)
+        h = spin_resolved.build_hamiltonian(spin_system, potential_grid=grid)
+        assert isinstance(spin_system.basis, SpinChannelBasis)
+        spin_matrix = terms[0].operator.matrix(channel_block(spin_system.basis))
+        singlet, triplet = interaction(4.0).ravel()
+        reference = (singlet + 3 * triplet) * np.eye(system.n_channel) / 4 + (triplet - singlet + 1) * spin_matrix
+        np.testing.assert_allclose(h.V(4.0), reference, atol=2e-14)
+        if eta:
+            asymmetric = derive("AtomAtom_HFS", "a(R)*dot(S_X,I1_Y)")
+            with pytest.raises(ValueError, match="exchange"):
+                asymmetric.parts[0].angular.operator.matrix(channel_block(spin_system.basis))
         # Verify exact BF->SF orbital integers
         _, L = get_Bmat_spin_BF_to_SF(system.basis, require_complete_ladders=True)
         np.testing.assert_allclose(L, np.round(L), atol=1e-12)
@@ -133,6 +170,50 @@ def test_atom_atom_hfs_exchange_dd_ele_ele_and_dd_ele_nuc() -> None:
         S = result.Smat[0]
         np.testing.assert_allclose(S.conj().T @ S, np.eye(len(S)), atol=1e-11)
         np.testing.assert_allclose(S, S.T, atol=1e-11)
+
+
+def _check_pair_generators() -> None:
+    """Check F² and L² identities, including nuclear spectators and mixed FS/HFS partners."""
+    atom = prepare_atom_monomer(2, 1, -1, (1, 3), (0.0, 1.0))
+    atom_hfs = prepare_atom_monomer(
+        2, 1, -1, (1, 3), (0.0, 1.0), nuclear=NuclearSpinSpec((1,)), hfs_constants=AtomHFSConstants.from_unit("MHz", fermi=500.0)
+    )
+    diatom_hfs = no_monomer(3)
+    diatom = build_spin_monomer(diatom_hfs.fs)
+    for left, right, key in (
+        (atom, atom, "AtomAtom_FS"),
+        (diatom, diatom, "DiatomDiatom_FS"),
+        (atom, diatom, "AtomDiatom_FS"),
+        (diatom, atom, "DiatomAtom_FS"),
+        (atom_hfs, atom_hfs, "AtomAtom_HFS"),
+        (atom_hfs, diatom, "AtomDiatom_HFS"),
+        (diatom, atom_hfs, "DiatomAtom_HFS"),
+        (diatom_hfs, diatom_hfs, "DiatomDiatom_HFS"),
+    ):
+        two_J = 2 + (left.blocks[0].two_f + right.blocks[0].two_f) % 2
+        channels = build_spin_channels(left, right, two_J=two_J, system_parity=1)
+        # Keep both ends of the spectrum without forming a large matrix.
+        if len(channels) > 100:
+            channels = replace(channels, channels=channels.channels[:50] + channels.channels[-50:])
+        ctx = channel_block(channels)
+
+        def square(two: int) -> float:
+            return two * (two + 2) / 4
+
+        f2 = np.array([square(c.two_fXY) for c in channels])
+        xy = np.array([square(left.blocks[c.block_X].two_f) + square(right.blocks[c.block_Y].two_f) for c in channels])
+        generator = "f" if key.endswith("_HFS") else "j"
+        total = derive(key, f"a(R)*dot({generator}_X,{generator}_Y)")
+        np.testing.assert_allclose(total.parts[0].angular.operator.matrix(ctx), np.diag((f2 - xy) / 2), atol=1e-13)
+        # Recouple j and the site spins separately, including off-diagonal HFS mixing.
+        components = []
+        for side, mon in (("X", left), ("Y", right)):
+            components.append(f"dot(L,j_{side})")
+            if mon.nuclear:
+                components.extend(f"dot(L,I{i + 1}_{side})" for i in range(mon.nuclear.n_sites))
+        result = derive(key, "a(R)*(" + "+".join(components) + ")")
+        expected = (np.diag(square(two_J) - f2) - get_Umat_spin_BF(channels)) / 2
+        np.testing.assert_allclose(result.parts[0].angular.operator.matrix(ctx), expected, atol=8e-14)
 
 
 def test_mixed_atom_diatom_hfs_and_diatom_atom_symmetry() -> None:
@@ -147,6 +228,7 @@ def test_mixed_atom_diatom_hfs_and_diatom_atom_symmetry() -> None:
         nuclear=NuclearSpinSpec((1,)),
         hfs_constants=AtomHFSConstants.from_unit("MHz", fermi=500.0),
     )
+    _check_pair_generators()
     vib = VibPODVR(np.array([2.0]), np.array([0.0]), np.ones((1, 1)))
     diatom = build_spin_monomer(build_diatom_fs_basis(vib, (1, 3), 2, 1, FSConstants(A=0.005, B=0.001)))
 

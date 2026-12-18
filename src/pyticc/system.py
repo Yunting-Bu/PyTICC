@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from pyticc.basis.monomer.atom_electric_fs import AtomFSElectricBasis
     from pyticc.basis.monomer.diatom_electric_fs import DiatomFSElectricBasis
     from pyticc.spin.monomer import SpinMonomerBasis
+    from pyticc.tensor import TensorTerm
 
 ELEMENT_MASS_AMU: dict[str, float] = {
     "H": 1.00782503223,
@@ -174,12 +175,26 @@ class ScattSystem:
     reflection_symmetry: int = 0
     dd_ele_ele_coeff: float | None = None
     dd_ele_nuc: EleNucDD | None = None
+    interaction_terms: tuple[TensorTerm, ...] = ()
 
     def __post_init__(self) -> None:
         coefficient = 0.0 if self.dd_ele_ele_coeff is None else float(self.dd_ele_ele_coeff)
         if not np.isfinite(coefficient):
             raise ValueError("dd_ele_ele_coeff must be finite")
         object.__setattr__(self, "dd_ele_ele_coeff", coefficient)
+        if self.interaction_terms:
+            from pyticc.spin.monomer import SpinMonomerBasis
+            from pyticc.tensor.registry import channel_id
+
+            x, y = self.monomer_X, self.monomer_Y
+            if (
+                self.scattering_type is not ScatteringType.SPIN_RESOLVED
+                or not isinstance(x, SpinMonomerBasis)
+                or not isinstance(y, SpinMonomerBasis)
+                or any(term.operator.basis != channel_id(x, y) for term in self.interaction_terms)
+            ):
+                raise ValueError("interaction_terms require matching field-free monomer order and FS/HFS channel type")
+            object.__setattr__(self, "interaction_terms", tuple(self.interaction_terms))
         if self.dd_ele_nuc is not None:
             if not isinstance(self.dd_ele_nuc, EleNucDD):
                 raise TypeError("dd_ele_nuc must be an EleNucDD configuration")
@@ -292,6 +307,7 @@ def build_ScattSystem(
     reflection_symmetry: int = 0,
     dd_ele_ele_coeff: float | None = None,
     dd_ele_nuc: EleNucDD | None = None,
+    interaction_terms: tuple[TensorTerm, ...] = (),
 ) -> ScattSystem:
     """Build a scattering system and its channel basis in one step."""
     from pyticc.basis.channel import build_ChannelBasis
@@ -316,6 +332,7 @@ def build_ScattSystem(
         reduced_mass=reduced_mass,
         dd_ele_ele_coeff=dd_ele_ele_coeff,
         dd_ele_nuc=dd_ele_nuc,
+        interaction_terms=interaction_terms,
         molecule_exchange=molecule_exchange,
         reflection_symmetry=reflection_symmetry,
         channel_spec=channel_spec,

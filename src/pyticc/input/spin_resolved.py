@@ -106,7 +106,16 @@ def _diatom_hfs_constants(values: TomlTable, base: Path) -> HFSConstants | Path 
     return HFSConstants.from_unit(unit, **kwargs)
 
 
-def _build_atom(values: TomlTable) -> SpinMonomerBasis:
+def _terms(values: TomlTable, base: Path, *bases: str):
+    if "plugins" not in values:
+        return ()
+    from pyticc.plugins.loader import configured_terms
+
+    return configured_terms(values, base, bases)
+
+
+def _build_atom(values: TomlTable, base: Path) -> SpinMonomerBasis:
+    terms = _terms(values, base, "atom_fs", "atom_hfs")
     return prepare_atom_monomer(
         two_L=int(required(values, "two_L")),
         two_S=int(required(values, "two_S")),
@@ -116,6 +125,8 @@ def _build_atom(values: TomlTable) -> SpinMonomerBasis:
         unit=cast(EnergyUnit, str(values.get("energy_unit", "cm-1"))),
         nuclear=_nuclear_spec(values),
         hfs_constants=_atom_hfs_constants(values),
+        fs_terms=tuple(t for t in terms if t.operator.basis == "atom_fs"),
+        hfs_terms=tuple(t for t in terms if t.operator.basis == "atom_hfs"),
         two_f_values=_int_seq(values, "two_f_values") if "two_f_values" in values else None,
         energy_zero=None if "energy_zero" not in values else float(values["energy_zero"]),
     )
@@ -128,8 +139,11 @@ def _build_diatom(
     if len(interval) != 2:
         raise ValueError(f"basis r must contain two DVR boundaries, got {interval}")
     m1, m2 = element_masses_au(*symbols)
+    terms = _terms(spin_values, base, "hund_a", "diatom_hfs")
     monomer = prepare_diatom_monomer(
-        potential,
+        fs_terms=tuple(t for t in terms if t.operator.basis == "hund_a"),
+        hfs_terms=tuple(t for t in terms if t.operator.basis == "diatom_hfs"),
+        potential=potential,
         r=cast(tuple[float, float], interval),
         n_dvr=int(required(basis_values, "n_dvr")),
         n_podvr=int(required(basis_values, "n_podvr")),
@@ -172,14 +186,14 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrappe
     approx, K_delta = approximation(config)
 
     if "atom_X" in spin_table and "atom_Y" in spin_table:
-        mon_X = _build_atom(section(spin_table, "atom_X"))
-        mon_Y = _build_atom(section(spin_table, "atom_Y"))
+        mon_X = _build_atom(section(spin_table, "atom_X"), base)
+        mon_Y = _build_atom(section(spin_table, "atom_Y"), base)
         mu = float(required(config, "reduced_mass_amu")) * AMU2AU
     elif "atom" in spin_table and "diatom" in spin_table:
         mon_pot = getattr(pes, "monomer_Y", None)
         if mon_pot is None:
             raise ValueError("Atom+diatom spin input requires pes.monomer_Y")
-        mon_X = _build_atom(section(spin_table, "atom"))
+        mon_X = _build_atom(section(spin_table, "atom"), base)
         mass_X = element_masses_au(str(required(config, "atom")))[0]
         mon_Y, mass_Y = _build_diatom(diatom_symbols(config, "diatom"), section(config, "basis"), section(spin_table, "diatom"), mon_pot, base)
         mu = reduced_mass(mass_X, mass_Y)
@@ -198,6 +212,11 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrappe
     else:
         raise ValueError("TOML spin section must define (atom_X, atom_Y), (atom, diatom), or (diatom_X, diatom_Y)")
 
+    interactions = ()
+    if "interaction" in spin_table:
+        from pyticc.tensor.registry import channel_id
+
+        interactions = _terms(section(spin_table, "interaction"), base, channel_id(mon_X, mon_Y))
     bound_pes = _bind_pes_order(spin_table, pes) if isinstance(pes, SpinResolvedPES) else pes
     dd_coeff = spin_table.get("dd_ele_ele_coeff_au_bohr3", config.get("dd_ele_ele_coeff"))
     return build_ScattSystem(
@@ -208,6 +227,7 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrappe
         approx=approx,
         K_delta=K_delta,
         potential=bound_pes,
+        interaction_terms=interactions,
         reduced_mass=mu,
         dd_ele_ele_coeff=None if dd_coeff is None else float(dd_coeff),
         molecule_exchange=int(config.get("molecule_exchange", 0)),

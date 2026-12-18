@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 from math import isfinite, sqrt
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from loguru import logger
@@ -12,6 +12,9 @@ from numpy.typing import NDArray
 
 from pyticc.constants import EnergyUnit, energy_to_au
 from pyticc.spin.nuclear import w6
+
+if TYPE_CHECKING:
+    from pyticc.tensor import TensorTerm
 
 AtomicTensor = Literal["orbital", "spin", "quadrupole", "total_j"]
 
@@ -51,6 +54,7 @@ def build_atom_fs_basis(
     *,
     unit: EnergyUnit = "cm-1",
     energy_zero: float | None = None,
+    fs_terms: Sequence["TensorTerm"] = (),
 ) -> AtomFSBasis:
     """Build the experimental fine-structure basis of one fixed-(L, S) atom."""
     if isinstance(two_L, bool) or not isinstance(two_L, int) or two_L < 0 or two_L % 2:
@@ -93,6 +97,15 @@ def build_atom_fs_basis(
         logger.error(message)
         raise ValueError(message)
     energies = np.asarray([energy_to_au(float(value), unit) for value in energies_input], dtype=np.float64)
+    if fs_terms:
+        from pyticc.tensor import atomic_block
+
+        block = atomic_block(AtomFSBasis(two_L, two_S, atom_parity, levels, energies, 0.0))
+        for term in fs_terms:
+            correction = term.operator.matrix(block)
+            if np.any(correction != np.diag(np.diag(correction))):
+                raise ValueError("Atomic FS scalar must be diagonal in j")
+            energies += term.value() * correction.diagonal()
     zero = float(np.min(energies)) if energy_zero is None else energy_to_au(float(energy_zero), unit)
     return AtomFSBasis(two_L, two_S, atom_parity, levels, energies, zero)
 
