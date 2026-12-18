@@ -69,6 +69,8 @@ def run(
     if (not atomic and mon_pot_X is None) or mon_pot_Y is None:
         raise ValueError("Electric input requires a monomer PES for each diatom")
     spin_table = section(config, "spin") if "spin" in config else section(config, "fine_structure")
+    if "interaction" in spin_table and "plugins" in section(spin_table, "interaction"):
+        raise ValueError("Interaction plugins require field-free atom + diatom FS scattering")
     if not atomic and ("diatom_X" not in spin_table or "diatom_Y" not in spin_table):
         raise ValueError("AB+CD_electric requires [spin.diatom_X] and [spin.diatom_Y] fine-structure sections")
     electric = section(config, "electric")
@@ -89,7 +91,7 @@ def run(
             raise ValueError("A+BC_electric requires molecule_exchange=0 and uses only response_csv")
         if "M" in config or set(quadrature) - {"n_theta"}:
             raise ValueError("A+BC_electric requires two_M and n_theta")
-        free_X = _build_atom(section(spin_table, "atom")) if "atom" in spin_table else prepare_structureless_atom()
+        free_X = _build_atom(section(spin_table, "atom"), base) if "atom" in spin_table else prepare_structureless_atom()
         mass_X = element_masses_au(str(required(config, "atom")))[0]
         free_Y, mass_Y = _build_diatom(diatom_symbols(config, "diatom"), section(config, "basis"), section(spin_table, "diatom"), mon_pot_Y, base)
         orders = {"n_theta": _integer(required(quadrature, "n_theta"), "n_theta")}

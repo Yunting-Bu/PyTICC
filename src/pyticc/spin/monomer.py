@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from functools import cache
 from math import sqrt
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from loguru import logger
@@ -39,6 +39,9 @@ from pyticc.spin.nuclear import (
     nuclear_reduced_element,
     scalar_coupling_element,
 )
+
+if TYPE_CHECKING:
+    from pyticc.tensor import TensorTerm
 
 MonomerKind = Literal["atom", "diatom"]
 
@@ -346,6 +349,7 @@ def build_spin_monomer(
     *,
     nuclear: NuclearSpinSpec | None = None,
     hfs_constants: AtomHFSConstants | HFSConstants | HFSConstantsTable | Sequence[HFSConstants] | str | Path | None = None,
+    hfs_terms: Sequence["TensorTerm"] = (),
     two_f_values: Sequence[int] | None = None,
     energy_zero: float | None = None,
 ) -> SpinMonomerBasis:
@@ -364,6 +368,23 @@ def build_spin_monomer(
         expected_sites = 1 if kind == "atom" else 2
         if nuclear.n_sites != expected_sites:
             raise ValueError(f"{kind} monomer requires a {expected_sites}-site NuclearSpinSpec, got {nuclear.n_sites}")
+
+    if hfs_terms:
+        if nuclear is None:
+            raise ValueError("hfs_terms require nuclear spin")
+        if nuclear.exchange_parity is not None:
+            raise ValueError("Custom HFS operators do not yet support nuclear exchange selection")
+        if any(term.operator.basis != f"{kind}_hfs" for term in hfs_terms):
+            raise ValueError(f"hfs_terms require {kind}_hfs operators")
+
+    def add_terms(matrix: NDArray[np.float64], states: tuple[SpinCoupledState, ...], two_f: int) -> None:
+        if hfs_terms:
+            from pyticc.tensor import hyperfine_block
+
+            assert nuclear is not None
+            block = hyperfine_block(fs, nuclear, states, two_f)
+            for term in hfs_terms:
+                matrix += term.value(v=fs.blocks[states[0].fs_block].v if isinstance(fs, DiatomFSBasis) else None) * term.operator.matrix(block)
 
     retained_f = None if two_f_values is None else set(two_f_values)
     if retained_f is not None and any(isinstance(f, bool) or not isinstance(f, int) or f < 0 for f in retained_f):
@@ -391,6 +412,7 @@ def build_spin_monomer(
                 if nuclear is None or hfs_constants is None
                 else _atom_hfs_matrix(fs, nuclear, states, two_f, hfs_constants)
             )
+            add_terms(hfs, states, two_f)
             blocks.append(_diagonalize_spin_block(fs, None, two_f, fs.atom_parity, states, energies, hfs))
     else:
         per_v: dict[int, HFSConstants] | None = None
@@ -428,6 +450,7 @@ def build_spin_monomer(
                 if nuclear is None or per_v is None
                 else _diatom_hfs_matrix(fs, nuclear, states, two_f, per_v[v])
             )
+            add_terms(hfs, states, two_f)
             blocks.append(_diagonalize_spin_block(fs, v, two_f, parity, states, energies, hfs))
 
     zero = fs.energy_zero if energy_zero is None else float(energy_zero)
@@ -447,12 +470,16 @@ def prepare_atom_monomer(
     unit: EnergyUnit = "cm-1",
     nuclear: NuclearSpinSpec | None = None,
     hfs_constants: AtomHFSConstants | None = None,
+    fs_terms: Sequence["TensorTerm"] = (),
+    hfs_terms: Sequence["TensorTerm"] = (),
     two_f_values: Sequence[int] | None = None,
     energy_zero: float | None = None,
 ) -> SpinMonomerBasis:
     """Convenience constructor for a fine-structure or hyperfine atomic SpinMonomerBasis."""
-    fs = build_atom_fs_basis(two_L, two_S, atom_parity, two_j_levels, level_energies, unit=unit, energy_zero=energy_zero)
-    return build_spin_monomer(fs, nuclear=nuclear, hfs_constants=hfs_constants, two_f_values=two_f_values, energy_zero=fs.energy_zero)
+    fs = build_atom_fs_basis(two_L, two_S, atom_parity, two_j_levels, level_energies, unit=unit, energy_zero=energy_zero, fs_terms=fs_terms)
+    return build_spin_monomer(
+        fs, nuclear=nuclear, hfs_constants=hfs_constants, hfs_terms=hfs_terms, two_f_values=two_f_values, energy_zero=fs.energy_zero
+    )
 
 
 def prepare_structureless_atom(atom_parity: int = 1) -> SpinMonomerBasis:
@@ -475,8 +502,10 @@ def prepare_diatom_monomer(
     two_S: int,
     constants: Sequence[FSConstants] | FSConstants | FSConstantsTable | str | Path,
     reflection_parity: int = 1,
+    fs_terms: Sequence["TensorTerm"] = (),
     nuclear: NuclearSpinSpec | None = None,
     hfs_constants: HFSConstants | HFSConstantsTable | Sequence[HFSConstants] | str | Path | None = None,
+    hfs_terms: Sequence["TensorTerm"] = (),
     two_f_values: Sequence[int] | None = None,
     energy_zero: float | None = None,
 ) -> SpinMonomerBasis:
@@ -495,6 +524,9 @@ def prepare_diatom_monomer(
         two_S=two_S,
         constants=constants,
         reflection_parity=reflection_parity,
+        fs_terms=fs_terms,
         energy_zero=energy_zero,
     )
-    return build_spin_monomer(fs, nuclear=nuclear, hfs_constants=hfs_constants, two_f_values=two_f_values, energy_zero=fs.energy_zero)
+    return build_spin_monomer(
+        fs, nuclear=nuclear, hfs_constants=hfs_constants, hfs_terms=hfs_terms, two_f_values=two_f_values, energy_zero=fs.energy_zero
+    )

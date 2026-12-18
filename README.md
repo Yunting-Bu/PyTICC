@@ -34,6 +34,7 @@ Other features:
 - Radial PES batching, multiprocessing, and reusable `PotentialGrid` caches.
 - JAX 64-bit LogD propagation on CPU and NVIDIA GPU, with energy and channel blocking.
 - Channel thresholds, open/closed-channel metadata, S matrices, and text reports.
+- [Custom tensor operators and analytic derivations](docs/tensor_zh.md) for monomers and field-free atom–atom, atom–diatom and diatom–diatom FS/HFS channels.
 
 ## Quick start
 

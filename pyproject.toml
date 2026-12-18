@@ -13,6 +13,9 @@ dependencies = [
     "sympy>=1.14.0",
 ]
 
+[project.scripts]
+pyticc = "pyticc.__main__:main"
+
 [project.optional-dependencies]
 fortran = ["meson>=1.1", "ninja>=1.11"]
 examples = ["matplotlib>=3.8"]

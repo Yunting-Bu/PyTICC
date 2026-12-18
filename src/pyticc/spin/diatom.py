@@ -6,7 +6,7 @@ from dataclasses import dataclass, fields
 from functools import cache
 from math import isfinite, sqrt
 from pathlib import Path
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -15,6 +15,9 @@ from pyticc.basis.dvr import build_SineDVR
 from pyticc.basis.podvr import VibPODVR, build_VibPODVR
 from pyticc.constants import ENERGY_TO_AU, EnergyUnit, energy_to_au
 from pyticc.spin.nuclear import w3
+
+if TYPE_CHECKING:
+    from pyticc.tensor import TensorTerm
 
 FS_CONSTANT_COLUMNS = ("v", "constant", "value", "unit")
 FS_CONSTANT_NAMES = ("A", "B", "D", "H", "gamma", "lambda_ss", "O", "P", "Q", "M", "N")
@@ -329,7 +332,9 @@ def _delta_lambda_doubling(bra: FSState, ket: FSState, constants: FSConstants) -
     return value
 
 
-def effective_hamiltonian(states: tuple[FSState, ...], constants: FSConstants, vibrational_energy: float = 0.0) -> NDArray[np.float64]:
+def effective_hamiltonian(
+    states: tuple[FSState, ...], constants: FSConstants, vibrational_energy: float = 0.0, *, fs_terms: Sequence["TensorTerm"] = ()
+) -> NDArray[np.float64]:
     """Construct the signed-projection effective molecular fine-structure Hamiltonian."""
     size = len(states)
     matrix = np.empty((size, size), dtype=np.float64)
@@ -362,6 +367,14 @@ def effective_hamiltonian(states: tuple[FSState, ...], constants: FSConstants, v
         matrix -= constants.D * n_fourth
         if constants.H != 0.0:
             matrix += constants.H * (n_fourth @ n_squared)
+    if fs_terms:
+        from pyticc.tensor import signed_block
+
+        block = signed_block(states)
+        for term in fs_terms:
+            if term.operator.basis != "hund_a":
+                raise ValueError("fs_terms require hund_a operators")
+            matrix += term.value(v=states[0].v) * term.operator.matrix(block)
     return 0.5 * (matrix + matrix.T)
 
 
@@ -415,6 +428,7 @@ def diagonalize_block(
     *,
     vibrational_energy: float = 0.0,
     reflection_parity: int = 1,
+    fs_terms: Sequence["TensorTerm"] = (),
 ) -> FSLevelBlock:
     """Diagonalize one fixed-(v, j, parity) effective molecular Hamiltonian."""
     if not states:
@@ -423,7 +437,7 @@ def diagonalize_block(
     if len(labels) != 1:
         raise ValueError("Fine-structure diagonalization requires one fixed (v, j, S) block")
     transform = parity_transform(states, parity, reflection_parity=reflection_parity)
-    signed = effective_hamiltonian(states, constants, vibrational_energy)
+    signed = effective_hamiltonian(states, constants, vibrational_energy, fs_terms=fs_terms)
     parity_matrix = transform.T @ signed @ transform
     energies, coefficients = np.linalg.eigh(parity_matrix)
     v, two_j, _ = next(iter(labels))
@@ -450,6 +464,7 @@ def build_diatom_fs_basis(
     *,
     vmin: int = 0,
     reflection_parity: int = 1,
+    fs_terms: Sequence["TensorTerm"] = (),
     energy_zero: float | None = None,
 ) -> DiatomFSBasis:
     """Diagonalize every retained vibrational, rotational, and parity block."""
@@ -468,10 +483,7 @@ def build_diatom_fs_basis(
         elif len(seq) == len(retained_v):
             per_v = {v: seq[i] for i, v in enumerate(retained_v)}
         else:
-            raise ValueError(
-                f"Expected {len(retained_v)} (or {vib.energies.size}) fine-structure constant sets, "
-                f"but got {len(seq)}"
-            )
+            raise ValueError(f"Expected {len(retained_v)} (or {vib.energies.size}) fine-structure constant sets, but got {len(seq)}")
     blocks: list[FSLevelBlock] = []
     for v in retained_v:
         vibrational_energy = vib.energies[v]
@@ -486,6 +498,7 @@ def build_diatom_fs_basis(
                     parity,
                     vibrational_energy=float(vibrational_energy),
                     reflection_parity=reflection_parity,
+                    fs_terms=fs_terms,
                 )
                 if block.energies.size:
                     blocks.append(block)
@@ -510,6 +523,7 @@ def prepare_diatom_fs(
     two_S: int,
     constants: Sequence[FSConstants] | FSConstants | FSConstantsTable | str | Path,
     reflection_parity: int = 1,
+    fs_terms: Sequence["TensorTerm"] = (),
     energy_zero: float | None = None,
 ) -> DiatomFSBasis:
     """Prepare vibration through DVR/PODVR and diagonalize diatomic fine structure."""
@@ -536,6 +550,7 @@ def prepare_diatom_fs(
         constants,
         vmin=vmin,
         reflection_parity=reflection_parity,
+        fs_terms=fs_terms,
         energy_zero=energy_zero,
     )
 

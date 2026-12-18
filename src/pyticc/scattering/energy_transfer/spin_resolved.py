@@ -414,6 +414,17 @@ def build_hamiltonian(
     if dd_en_basis is not None and potential_grid is not None and potential_grid.radial_points.size:
         dd_en_basis.evaluate(potential_grid.radial_points[:1])
 
+    runtime = None
+    angular = ()
+    if system.interaction_terms:
+        from pyticc.plugins import runtime
+
+        kernels = tuple(("", "quadrature" if t.grid else "radial", t.operator) for t in system.interaction_terms)
+        angular = runtime.prepare(runtime.ChannelContext(basis, quad, prepared), kernels)
+
+    def coefficients(radial: float | NDArray[np.float64]) -> tuple[NDArray[np.float64], ...]:
+        return runtime.sample(system.interaction_terms, angular, radial) if runtime is not None else ()
+
     handles: dict[tuple[str, int], vmat.SpinVBasisDevice] = {}
     ele_ele_device: dict[tuple[str, int], jax.Array] = {}
 
@@ -428,11 +439,14 @@ def build_hamiltonian(
             mat = mat + ele_ele_mat / np.asarray(radial, dtype=np.float64)[..., None, None] ** 3
         if dd_en_basis is not None:
             mat = mat + dd_en_basis.evaluate(radial)
+        if runtime is not None:
+            mat = mat + runtime.contract(angular, coefficients(radial))
         return cast(HamiltonianArray, mat)
 
     def blocks(radial: NDArray[np.float64], selections: tuple[tuple[int, ...], ...]) -> tuple[HamiltonianArray, ...]:
         values = raw(radial)
         r3 = np.asarray(radial, dtype=np.float64)[:, None, None] ** 3
+        weights = coefficients(radial)
         out: list[HamiltonianArray] = []
         for indices in selections:
             mat = vmat.contract_spin_vbasis(prepared, values, indices)
@@ -440,6 +454,8 @@ def build_hamiltonian(
                 mat = mat + ele_ele_mat[np.ix_(indices, indices)] / r3
             if dd_en_basis is not None:
                 mat = mat + dd_en_basis.evaluate(radial, indices)
+            if runtime is not None:
+                mat = mat + runtime.contract(angular, weights, indices)
             out.append(cast(HamiltonianArray, mat))
         return tuple(out)
 
@@ -451,6 +467,7 @@ def build_hamiltonian(
                 ele_ele_device[key] = jax.device_put(ele_ele_mat, device)
         values = raw(radial) if potential_grid is None else cast(HamiltonianArray | jax.Array, potential_grid.take_device(radial, device))
         r_dev = jax.device_put(np.asarray(radial, dtype=np.float64), device)
+        weights = coefficients(radial)
         out: list[jax.Array] = []
         for indices in selections:
             mat = vmat.contract_spin_vbasis_device(prepared, handles[key], values, device, indices)
@@ -459,10 +476,13 @@ def build_hamiltonian(
                 mat = mat + ele_ele_device[key][idx_dev[:, None], idx_dev[None, :]] / r_dev[:, None, None] ** 3
             if dd_en_basis is not None:
                 mat = mat + dd_en_basis.evaluate_device(radial, device, indices)
+            if runtime is not None:
+                mat = mat + runtime.contract(angular, weights, indices, device)
             out.append(mat)
         return tuple(out)
 
     grid_size = (prod(prepared.grid_shape) if prepared.grid_shape else 1) * (prod(prepared.electronic_shape) if spin_resolved else 1)
+    grid_size += prod(prepared.grid_shape) * sum(t.grid for t in system.interaction_terms)
     return ScattHamiltonian(
         basis=basis,
         reduced_mass=system.reduced_mass,
