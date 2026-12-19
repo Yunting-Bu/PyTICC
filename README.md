@@ -55,50 +55,6 @@ with `ticc.run(path, pes=pes)`. The Python workflow is
 `build_ScattSystem` → `prepare_potential` → `solve`. The builder infers the
 system from the monomer bases.
 
-### Static electric response
-
-For each diatom, supply a response CSV in atomic units with at least two distinct
-bond lengths in bohr. Use `response_csv` for A+BC and `response_X_csv` or
-`response_Y_csv` for AB+CD under `[electric]`. A minimal table is
-
-```csv
-r,mu
-1.0,0.60
-3.0,0.65
-```
-
-`mu_z` is also accepted for the permanent dipole. Add any of `alpha_xx`,
-`alpha_zz`, `beta_zzz`, and `beta_xxz` to include those components. Omitted
-columns contribute zero. Provide numeric values in every supplied column.
-**Existing tables with nonzero higher responses now activate those terms.**
-To reproduce a dipole-only calculation, keep just `r,mu_z` and, for resolved
-tables, `two_lambda`.
-
-With $x=\cos\theta$ between the molecular axis and the field, the diagonal response is
-
-$$
-H_S=-\mathcal E\mu_z x
--\frac{\mathcal E^2}{2}[\alpha_{xx}(1-x^2)+\alpha_{zz}x^2]
--\frac{\mathcal E^3}{6}[\beta_{zzz}x^3+3\beta_{xxz}x(1-x^2)].
-$$
-
-For $\Pi$ states, optional `alpha_xx_off` and `beta_xxz_off` give the real
-$\langle+1|\alpha_{xx}|-1\rangle$ and $\langle+1|\beta_{xxz}|-1\rangle$
-in the signed electronic basis. In the molecular $xz$ plane the coupling is
-
-$$
-(H_S)_{+,-}=-\frac{1-x^2}{2}
-\left(\mathcal E^2\alpha_{xx}^{\rm off}+\mathcal E^3 x\beta_{xxz}^{\rm off}\right).
-$$
-
-These terms have $q=\pm2$ and ranks 2 and 3, respectively. Use the same
-electronic phase convention as the fine-structure and interaction matrices.
-For signed $\Lambda$ tables, repeat the dipole and off-diagonal entries for
-both partners. Diagonal induced components are averaged. No off-diagonal
-response is inferred from their difference. The [OH–OH model](example/OHOH_2Pi_electric/python_run.py)
-illustrates a conversion assuming real $\Pi_x,\Pi_y$ input states.
-The atom and the interaction potential remain field independent.
-
 ## Installation
 
 Install the CPU backend on macOS or Linux:
