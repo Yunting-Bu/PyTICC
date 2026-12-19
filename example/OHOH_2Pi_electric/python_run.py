@@ -42,12 +42,23 @@ mon_OH = ticc.prepare_diatom_monomer(
     n_podvr=2,
     vmax=0,
     mass=ticc.reduced_mass(mass_O, mass_H),
-    two_jmax=1,
+    two_jmax=3,
     two_lambda_abs=2,
     two_S=1,
     constants=ticc.FSConstants.from_unit("cm-1", A=-139.2, B=18.9, P=0.235, Q=-0.039),
 )
-dressed_OH = ticc.build_DiatomFSElectricBasis(mon_OH, here / "oh_ele.csv", electric_strength=5.0e-4)
+# Model convention: the +2 and -2 records represent real Pi_x and Pi_y
+# responses, respectively, with |±1> = (|Pi_x> ± i|Pi_y>)/sqrt(2).
+# The original table does not specify the electronic phase.
+data = ticc.load_electronic_response_csv(here / "oh_ele.csv")
+x, y = data.table(2), data.table(-2)
+np.testing.assert_array_equal(x.r, y.r)
+np.testing.assert_allclose(x.mu_z, y.mu_z)
+np.testing.assert_allclose(x.alpha_zz, y.alpha_zz)
+response = ticc.ElectricResponseTable(
+    r=x.r, mu_z=x.mu_z, alpha_zz=x.alpha_zz, alpha_xx=(x.alpha_xx + y.alpha_xx) / 2, alpha_xx_off=(x.alpha_xx - y.alpha_xx) / 2
+)
+dressed_OH = ticc.build_DiatomFSElectricBasis(mon_OH, response, electric_strength=5.0e-4)
 pes = ticc.SpinResolvedPES(
     interaction=ohoh_model_interaction,
     two_total_spins=ticc.allowed_total_spins(mon_OH.two_S, mon_OH.two_S),

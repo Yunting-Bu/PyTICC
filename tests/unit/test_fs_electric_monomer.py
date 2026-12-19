@@ -1,4 +1,4 @@
-"""Tests for the permanent-dipole electric-field-dressed fine-structure monomer and SF channels."""
+"""Tests for the axial electric-field-dressed fine-structure monomer and SF channels."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -86,7 +86,7 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
             selected = np.asarray([monomer.blocks[level.block].energies[level.tau] for level in block.levels])
             np.testing.assert_allclose(block.energies, np.sort(selected), atol=1e-14, rtol=0.0)
 
-    # Exact match against independent rigid-rotor Stark diagonalization, and higher-order entries ignored.
+    # Exact match against independent rigid-rotor Stark diagonalization, including induced contributions.
     dressed = ticc.build_DiatomFSElectricBasis(monomer, dipole_only, electric_strength=2.0e-3)
     dressed_kv = ticc.build_DiatomFSElectricBasis(monomer, dipole_only, electric_strength=field_kv_cm, electric_strength_unit="KV/cm")
     dressed_extra = ticc.build_DiatomFSElectricBasis(monomer, with_higher_orders, electric_strength=2.0e-3)
@@ -98,7 +98,27 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
         ref_rel = _rigid_rotor_stark_energies(B_rot, 0.4, 2.0e-3, jmax, m) - e0_ref
         np.testing.assert_allclose(dressed.relative_energies(2 * m), ref_rel, atol=1e-13, rtol=0.0)
         np.testing.assert_allclose(dressed_kv.relative_energies(2 * m), dressed.relative_energies(2 * m), atol=1e-15, rtol=0.0)
-        np.testing.assert_allclose(dressed_extra.relative_energies(2 * m), dressed.relative_energies(2 * m), atol=1e-15, rtol=0.0)
+        # Extend before taking powers so intermediate j > jmax survives projection.
+        j = np.arange(m + 1, jmax + 4, dtype=float)
+        off = np.sqrt((j**2 - m**2) / (4 * j**2 - 1))
+        x = np.diag(off, 1) + np.diag(off, -1)
+        x2 = x @ x
+        x3 = x2 @ x
+        field = 2e-3
+        hs = -field * 0.4 * x - field**2 / 2 * (4 * np.eye(len(x)) + 3 * x2) - field**3 / 6 * (12 * x3 - 15 * (x - x3))
+        hs = hs[:-3, :-3]
+        np.testing.assert_allclose(dressed_extra.stark_matrix(2 * m), hs, atol=1e-16, rtol=0)
+        js = np.arange(m, jmax + 1)
+        np.testing.assert_allclose(dressed_extra.block(2 * m).energies, np.linalg.eigvalsh(hs + np.diag(B_rot * js * (js + 1))), atol=1e-15, rtol=0)
+
+    for name, power, rank, expected in (("alpha_zz", 2, 0, -1 / 6), ("beta_xxz", 3, 1, -1 / (5 * np.sqrt(3)))):
+        response = tmp_path / "induced.csv"
+        response.write_text(f"r,mu,{name}\n1,0,1\n3,0,1\n")
+        op = ticc.prepare_dipole_operator(monomer, response)
+        for field in (-2e-3, 2e-3):
+            induced = ticc.build_DiatomFSElectricBasis(monomer, electric_strength=field, dipole_operator=op)
+            assert induced.stark_matrix(0)[0, rank] == pytest.approx(expected * field**power, abs=1e-19)
+            assert abs(induced.block(0).energies[0]) > 1e-18
 
     # Rigid-rotor weak-field second-order Stark shift analytical check.
     mu = 0.4
@@ -149,7 +169,7 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
             if parity_row * parity_column == 1:
                 assert abs(dipole_matrix[row, column]) < 1e-15
 
-    # State-resolved CSV (OH_X2Pi_ele.csv schema): uses mu_z, ignores alpha_xx asymmetry, preserves +-m & parity.
+    # State-resolved CSV (OH_X2Pi_ele.csv schema): use the axial mean of the two transverse responses.
     plus = _response(grid, mu=0.3, alpha_xx=6.0, alpha_zz=8.3)
     minus = _response(grid, mu=0.3, alpha_xx=7.2, alpha_zz=8.3)
     path = tmp_path / "OH_X2Pi_ele.csv"
@@ -159,8 +179,9 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
             for r_val, mu_val, axx, azz in zip(table.r, table.mu_z, table.alpha_xx, table.alpha_zz, strict=True):
                 stream.write(f"{r_val},{two_lambda},{mu_val},{axx},{azz},0,0\n")
     loaded_basis = ticc.build_DiatomFSElectricBasis(pi, path, electric_strength=1.0e-3)
+    averaged = ticc.build_DiatomFSElectricBasis(pi, _response(grid, mu=0.3, alpha_xx=6.6, alpha_zz=8.3), electric_strength=1e-3)
     for two_m in loaded_basis.two_m_values:
-        np.testing.assert_allclose(loaded_basis.block(two_m).energies, dressed_pi.block(two_m).energies, atol=1e-15, rtol=0.0)
+        np.testing.assert_allclose(loaded_basis.block(two_m).energies, averaged.block(two_m).energies, atol=1e-15, rtol=0.0)
         neg = loaded_basis.block(-abs(two_m))
         h_neg = np.diag([pi.blocks[level.block].energies[level.tau] for level in neg.levels]) + loaded_basis.stark_matrix(-abs(two_m))
         np.testing.assert_allclose(neg.coefficients.T @ h_neg @ neg.coefficients, np.diag(neg.energies), atol=1e-14, rtol=0.0)
@@ -170,12 +191,53 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
     with pytest.raises(ValueError, match="mu_z"):
         ticc.build_DiatomFSElectricBasis(pi, bad_resolved, electric_strength=1.0e-3)
 
+    _check_pi_response_quadrature(tmp_path, pi, monomer)
     _check_fs_electric_monomer_matches_direct_signed_hund_a_across_spin_classes()
     _check_fs_electric_monomer_multivib_podvr_integrals()
     _check_fs_electric_channels_obey_two_M_ranges_and_cutoffs()
     _check_fs_electric_splitting_is_independent_of_field_free_energy_zero()
     _check_fs_electric_channels_accept_projections_complete_after_the_partner_cutoff()
     _check_response_csv_loaders_use_normalized_header_names(tmp_path)
+
+
+def _check_pi_response_quadrature(tmp_path, pi, sigma):
+    """Integrate the Cartesian off-diagonal response against normalized rotation functions."""
+    from scipy.linalg import expm
+
+    path = tmp_path / "pi.csv"
+    path.write_text("r,mu,alpha_xx_off,beta_xxz_off\n1,0,-0.7,3\n3,0,-0.7,3\n")
+    with pytest.raises(ValueError, match="Pi monomer"):
+        ticc.prepare_dipole_operator(sigma, path)
+    op = ticc.prepare_dipole_operator(pi, path)
+    x, w = np.polynomial.legendre.leggauss(12)
+    rotations = {}
+    for two_j in {b.two_f for b in pi.blocks}:
+        n = np.arange(1, two_j + 1)
+        up = np.diag(np.sqrt(n * (two_j + 1 - n)), -1)
+        rotations[two_j] = np.array([expm(theta * (up.T - up) / 2) for theta in np.arccos(x)])
+    for field in (-0.002, 0.002):
+        basis = ticc.build_DiatomFSElectricBasis(pi, electric_strength=field, dipole_operator=op)
+        weight = -0.5 * w * (1 - x * x) * field**2 * (-0.7 + field * x * 3)
+        for block in basis.blocks:
+            amplitudes = {}
+            for col, level in enumerate(block.levels):
+                b = pi.blocks[level.block]
+                j = b.two_f
+                for prim, c in zip(b.primitive_states, b.primitive_coefficients[:, level.tau], strict=True):
+                    state = prim.fs_state
+                    key = state.two_lambda, state.two_sigma
+                    if key not in amplitudes:
+                        amplitudes[key] = np.zeros((len(x), len(block.levels)))
+                    d = rotations[j][:, (j + block.two_m) // 2, (j + state.two_omega) // 2]
+                    amplitudes[key][:, col] += np.sqrt((j + 1) / 2) * c * d
+            expected = np.zeros_like(block.coefficients)
+            for (lam, spin), a in amplitudes.items():
+                if (-lam, spin) in amplitudes:
+                    expected += a.T @ (weight[:, None] * amplitudes[-lam, spin])
+            np.testing.assert_allclose(basis.stark_matrix(block.two_m), expected, atol=1e-18, rtol=0)
+            free = [pi.blocks[lvl.block].energies[lvl.tau] for lvl in block.levels]
+            c = block.coefficients
+            np.testing.assert_allclose(c.T @ (np.diag(free) + expected) @ c, np.diag(block.energies), atol=1e-15, rtol=0)
 
 
 def _check_fs_electric_monomer_matches_direct_signed_hund_a_across_spin_classes() -> None:
@@ -366,3 +428,12 @@ def _check_response_csv_loaders_use_normalized_header_names(tmp_path: Path) -> N
             result = result.table(2)
         assert isinstance(result, ticc.ElectricResponseTable)
         np.testing.assert_array_equal(result.mu_z, [0.6, 0.8])
+        response.write_text(f"r,{signed_header}mu_z\n1.5,{signed_value}0.6\n2.0,{signed_value}0.8\n")
+        minimal = ticc.load_response_csv(response)
+        values = (minimal.table(2) if electronic else minimal).evaluate(1.75)
+        assert values.mu_z == pytest.approx(0.7)
+        assert values.alpha_xx is None and values.beta_zzz is None
+    for header in ("r,alpha_zz", "mu,alpha_zz", "r,mu,mu_z", "r,mu,alpha_bad"):
+        response.write_text(header + "\n")
+        with pytest.raises(ValueError, match="header"):
+            ticc.load_response_csv(response)

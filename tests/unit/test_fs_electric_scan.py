@@ -275,8 +275,8 @@ def test_scan_symmetry_multiwindow_collision_and_device_matrix_pes() -> None:
     mass = 1000.0
     grid = 2.0
     monomer = _single_grid_sigma_monomer(grid, mass, jmax=1)
-    response = _response(grid, mu=0.3)
-    other_response = _response(grid, mu=0.5)
+    response = _response(grid, mu=0.3, alpha_zz=6, beta_zzz=9)
+    other_response = _response(grid, mu=0.3, alpha_zz=6)
 
     def interaction(R: float, coordinates: np.ndarray) -> np.ndarray:
         envelope = 1.0e-4 * np.exp(-(((R - 5.0) / 1.2) ** 2))

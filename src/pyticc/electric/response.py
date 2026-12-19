@@ -7,7 +7,7 @@ from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 from scipy.interpolate import CubicSpline
 
-ELECTRIC_RESPONSE_COLUMNS = ("r", "mu_z", "alpha_xx", "alpha_zz", "beta_zzz", "beta_xxz")
+ELECTRIC_RESPONSE_COLUMNS = ("r", "mu_z", "alpha_xx", "alpha_zz", "beta_zzz", "beta_xxz", "alpha_xx_off", "beta_xxz_off")
 
 
 # ----------------------------------------------------------------------------------------
@@ -45,16 +45,21 @@ class ElectricResponseValues:
             shape (...)
         beta_xxz: NDArray[np.float64] - mixed first hyperpolarizability,
             shape (...)
+        alpha_xx_off: real <+1|alpha_xx|-1> in atomic units, shape (...)
+        beta_xxz_off: real <+1|beta_xxz|-1> in atomic units, shape (...)
     """
 
     mu_z: NDArray[np.float64]
-    alpha_xx: NDArray[np.float64]
-    alpha_zz: NDArray[np.float64]
-    beta_zzz: NDArray[np.float64]
-    beta_xxz: NDArray[np.float64]
+    alpha_xx: NDArray[np.float64] | None = None
+    alpha_zz: NDArray[np.float64] | None = None
+    beta_zzz: NDArray[np.float64] | None = None
+    beta_xxz: NDArray[np.float64] | None = None
+    alpha_xx_off: NDArray[np.float64] | None = None
+    beta_xxz_off: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
-        arrays = tuple(np.array(getattr(self, name), dtype=np.float64, copy=True) for name in ELECTRIC_RESPONSE_COLUMNS[1:])
+        names = [name for name in ELECTRIC_RESPONSE_COLUMNS[1:] if name == "mu_z" or getattr(self, name) is not None]
+        arrays = tuple(np.array(getattr(self, name), dtype=np.float64, copy=True) for name in names)
         if len({array.shape for array in arrays}) != 1:
             message = f"Electric-response components must have one common shape, but got {[array.shape for array in arrays]}"
             logger.error(message)
@@ -63,7 +68,7 @@ class ElectricResponseValues:
             message = "Electric-response values contain non-finite entries"
             logger.error(message)
             raise ValueError(message)
-        for name, array in zip(ELECTRIC_RESPONSE_COLUMNS[1:], arrays, strict=True):
+        for name, array in zip(names, arrays, strict=True):
             array.setflags(write=False)
             object.__setattr__(self, name, array)
 
@@ -77,6 +82,7 @@ class ElectricResponseTable:
     """
     Tabulated diatomic electric-response properties in atomic units.
 
+    Only r and mu_z are required. Absent components remain None.
     Rows are sorted by bond length during initialization. Every response column
     is reordered with the same permutation, so tensor components remain paired
     with their original bond length.
@@ -91,17 +97,25 @@ class ElectricResponseTable:
             shape (n_r,)
         beta_xxz: NDArray[np.float64] - mixed first hyperpolarizability,
             shape (n_r,)
+        alpha_xx_off: real <+1|alpha_xx|-1> in atomic units, shape (n_r,)
+        beta_xxz_off: real <+1|beta_xxz|-1> in atomic units, shape (n_r,)
     """
 
     r: NDArray[np.float64]
     mu_z: NDArray[np.float64]
-    alpha_xx: NDArray[np.float64]
-    alpha_zz: NDArray[np.float64]
-    beta_zzz: NDArray[np.float64]
-    beta_xxz: NDArray[np.float64]
+    alpha_xx: NDArray[np.float64] | None = None
+    alpha_zz: NDArray[np.float64] | None = None
+    beta_zzz: NDArray[np.float64] | None = None
+    beta_xxz: NDArray[np.float64] | None = None
+    alpha_xx_off: NDArray[np.float64] | None = None
+    beta_xxz_off: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
-        arrays = {name: _readonly_vector(getattr(self, name), name) for name in ELECTRIC_RESPONSE_COLUMNS}
+        arrays = {
+            name: _readonly_vector(getattr(self, name), name)
+            for name in ELECTRIC_RESPONSE_COLUMNS
+            if name in ("r", "mu_z") or getattr(self, name) is not None
+        }
         sizes = {array.size for array in arrays.values()}
         if len(sizes) != 1:
             message = f"Electric-response columns must have one common length, but got {[array.size for array in arrays.values()]}"
@@ -157,65 +171,48 @@ class ElectricResponseTable:
             logger.error(message)
             raise ValueError(message)
 
-        values = np.column_stack((self.mu_z, self.alpha_xx, self.alpha_zz, self.beta_zzz, self.beta_xxz))
+        names = [name for name in ELECTRIC_RESPONSE_COLUMNS[1:] if getattr(self, name) is not None]
+        values = np.column_stack([getattr(self, name) for name in names])
         interpolated = CubicSpline(self.r, values, axis=0, bc_type="natural", extrapolate=False)(points)
-        return ElectricResponseValues(
-            mu_z=interpolated[..., 0],
-            alpha_xx=interpolated[..., 1],
-            alpha_zz=interpolated[..., 2],
-            beta_zzz=interpolated[..., 3],
-            beta_xxz=interpolated[..., 4],
-        )
+        return ElectricResponseValues(**{name: interpolated[..., i] for i, name in enumerate(names)})
 
 
-# ----------------------------------------------------------------------------------------
-
-
-# ----------------------------------------------------------------------------------------
-def load_electric_response_csv(path: str | Path) -> ElectricResponseTable:
-    """
-    Load a fixed-schema electric-response CSV file.
-
-    The required header is
-    ``r,mu_z,alpha_xx,alpha_zz,beta_zzz,beta_xxz``. All quantities use atomic
-    units, and r is measured in bohr. Input rows may be unordered; the returned
-    table is sorted by r.
-
-    Inputs:
-        path: str | Path - CSV file path
-
-    Returns:
-        table: ElectricResponseTable - validated and bond-length-sorted response
-            table
-    """
-    csv_path = Path(path).expanduser()
-    with csv_path.open(newline="", encoding="utf-8-sig") as stream:
+def _read_tables(path: str | Path, *, resolved: bool) -> dict[int, ElectricResponseTable]:
+    """Group response columns by doubled Lambda, using key zero for scalar data."""
+    grouped: dict[int, dict[str, list[float]]] = {}
+    with Path(path).expanduser().open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
-        columns = tuple(name.strip() for name in reader.fieldnames or ())
-        if columns != ELECTRIC_RESPONSE_COLUMNS:
-            message = f"Electric-response CSV header must be {','.join(ELECTRIC_RESPONSE_COLUMNS)}, but got {','.join(columns)}"
-            logger.error(message)
-            raise ValueError(message)
-        reader.fieldnames = list(columns)
-
-        data: dict[str, list[float]] = {name: [] for name in ELECTRIC_RESPONSE_COLUMNS}
-        for line_number, row in enumerate(reader, start=2):
+        names = [name.strip() for name in reader.fieldnames or ()]
+        names = ["mu_z" if key == "mu" else key for key in names]
+        columns = [key for key in names if key != "two_lambda"]
+        if (
+            ("two_lambda" in names) != resolved
+            or len(set(names)) != len(names)
+            or not {"r", "mu_z"} <= set(columns) <= set(ELECTRIC_RESPONSE_COLUMNS)
+        ):
+            raise ValueError(
+                f"Invalid response CSV header {names}. Require r, mu_z (or mu){', two_lambda' if resolved else ''}. "
+                f"Optional columns are {ELECTRIC_RESPONSE_COLUMNS[2:]}"
+            )
+        reader.fieldnames = names
+        for number, row in enumerate(reader, 2):
             try:
-                for name in ELECTRIC_RESPONSE_COLUMNS:
-                    data[name].append(float(row[name]))
+                if None in row:
+                    raise ValueError("extra column")
+                key = int(row["two_lambda"]) if resolved else 0
+                if key % 2:
+                    raise ValueError("two_lambda must be an even integer")
+                if key not in grouped:
+                    grouped[key] = {name: [] for name in columns}
+                for name in columns:
+                    grouped[key][name].append(float(row[name]))
             except (TypeError, ValueError) as error:
-                message = f"Invalid numeric value in {csv_path} at line {line_number}"
-                logger.error(message)
-                raise ValueError(message) from error
-
-    return ElectricResponseTable(
-        r=np.asarray(data["r"], dtype=np.float64),
-        mu_z=np.asarray(data["mu_z"], dtype=np.float64),
-        alpha_xx=np.asarray(data["alpha_xx"], dtype=np.float64),
-        alpha_zz=np.asarray(data["alpha_zz"], dtype=np.float64),
-        beta_zzz=np.asarray(data["beta_zzz"], dtype=np.float64),
-        beta_xxz=np.asarray(data["beta_xxz"], dtype=np.float64),
-    )
+                raise ValueError(f"Invalid response in {path} at line {number}: {error}") from error
+    if not grouped:
+        raise ValueError(f"Electric-response CSV {path} contains no data rows")
+    return {key: ElectricResponseTable(**{k: np.asarray(v) for k, v in data.items()}) for key, data in grouped.items()}
 
 
-# ----------------------------------------------------------------------------------------
+def load_electric_response_csv(path: str | Path) -> ElectricResponseTable:
+    """Load a scalar CSV with required r and mu_z (alias mu) and optional alpha and beta components in atomic units."""
+    return _read_tables(path, resolved=False)[0]

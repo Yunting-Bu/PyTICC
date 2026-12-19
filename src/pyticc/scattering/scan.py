@@ -380,7 +380,7 @@ def scan_fields(
     r"""
     Scan electric-field strengths with window-major shared BF V^K and SF V_c contraction.
 
-    Field-free monomers, response interpolation, fixed-m permanent-dipole Stark
+    Field-free monomers, response interpolation, fixed-m Stark
     matrices, raw two- or five-dimensional PES grids, union BF V^K projections, and
     field-independent (two_J, parity) V_c blocks are shared within each field
     batch and radial window. If the propagation budget cannot keep all fields
@@ -466,7 +466,10 @@ def scan_fields(
             raise ValueError("molecule_exchange requires the same field-free monomer object for X and Y")
         if response_X_table is not response_Y_table:
             op_Y_check = prepare_dipole_operator(monomer_Y, response_Y_table)
-            if not np.allclose(op_X.unit_dipoles, op_Y_check.unit_dipoles, rtol=1e-12, atol=1e-15):
+            if any(
+                not np.allclose(op_X.radial.get(key, 0.0), op_Y_check.radial.get(key, 0.0), rtol=1e-12, atol=1e-15)
+                for key in op_X.radial.keys() | op_Y_check.radial.keys()
+            ):
                 raise ValueError("molecule_exchange requires identical electric response tables for monomer_X and monomer_Y")
         op_Y = op_X
     elif monomer_X is monomer_Y and response_X_table is response_Y_table:
