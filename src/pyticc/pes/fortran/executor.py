@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 from pyticc.pes.adiabatic import MonomerPES, PESWrapper
 from pyticc.pes.diabatic import DiabaticPESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
-from pyticc.pes.radau import CartesianInteractionPES, as_triatom_diatom_cartesian_pes
+from pyticc.pes.radau import CartesianInteractionPES, Embedding, as_triatom_diatom_cartesian_pes
 from pyticc.pes.total import TotalPES
 
 
@@ -214,6 +214,7 @@ def create_triatom_diatom_cartesian_pes(
     masses: tuple[float, ...],
     atom_order: tuple[int, ...],
     energy_scale: float,
+    embedding: Embedding = "bisector_z",
 ) -> PESWrapper:
     """Load a Cartesian five-atom extension and adapt it to ``ABC+DE`` BAST coordinates."""
     module = _load_module(module_name, extension)
@@ -229,6 +230,7 @@ def create_triatom_diatom_cartesian_pes(
         typed_interaction,
         masses,
         atom_order=atom_order,
+        embedding=embedding,
         energy_scale=energy_scale,
     )
 

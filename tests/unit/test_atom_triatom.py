@@ -9,7 +9,7 @@ from pyticc.basis.channel import Channel, ChannelBasis, ChannelSpec, build_Chann
 from pyticc.basis.monomer import AtomSpec
 from pyticc.basis.podvr import VibPODVR
 from pyticc.basis.rovib import RovibBasis
-from pyticc.basis.triatom import TriatomBasis, TriatomBlock
+from pyticc.basis.triatom import TriatomBasis, TriatomBlock, get_triatom_expansion
 from pyticc.matrix.interaction import contract
 from pyticc.pes.adiabatic import PESWrapper, get_Vgrid_atom_triatom, get_Vgrid_triatom_diatom
 from pyticc.scattering import atom_triatom, triatom_diatom
@@ -453,12 +453,142 @@ def _check_triatom_diatom_rotation_matches_fortran_convention() -> None:
     np.testing.assert_allclose(prepared.rotation[(2, 0, 1)], expected, atol=1.0e-15)
 
 
+def _check_bisector_x_rotation() -> None:
+    q = np.array([[1.8, 1.9], [1.7, 2.1], [1.9, np.pi]])
+    masses = (1.0, 16.0, 2.0)
+    z = ticc.radau_triatom_cartesian(q, masses)
+    x = ticc.radau_triatom_cartesian(q, masses, embedding="bisector_x")
+    np.testing.assert_allclose(x, np.stack((z[:, 2], z[:, 1], -z[:, 0]), axis=1), atol=1e-15)
+
+
+def _check_bisector_spectrum() -> None:
+    for exchange in (-1, 1):
+        _check_spectrum(exchange)
+
+
+def _check_spectrum(exchange: int) -> None:
+    def potential(q: np.ndarray) -> np.ndarray:
+        a, b, theta = q
+        return 0.2 * ((a - 1.8) ** 2 + (b - 1.8) ** 2) + 0.07 * (theta - 1.85) ** 2
+
+    z, x = [
+        ticc.prepare_Triatom(
+            potential,
+            r=((1.2, 2.8),) * 2,
+            n_dvr=(24, 24),
+            n_podvr=(2, 2),
+            vmax=(1, 1),
+            masses=(1837.0, 29156.0, 1837.0),
+            equilibrium=(1.8, 1.8, 1.85),
+            n_theta=35,
+            j1max=25,
+            j2max=2,
+            tmax=2,
+            exchange_parity=exchange,
+            energy_zero=0.0,
+            embedding=frame,
+        )
+        for frame in ("bisector_z", "bisector_x")
+    ]
+    np.testing.assert_allclose(x.Eint, z.Eint, rtol=0, atol=1e-8)
+    np.testing.assert_array_equal(x.K0_available, z.K0_available)
+    for j in (1, 2):
+        qn, c = get_triatom_expansion(x, j, 1, 0)
+        coeff = dict(zip(map(tuple, qn), c, strict=True))
+        partner = [exchange * (-1) ** (j + abs(m)) * coeff[l1, -m, b, a] for l1, m, a, b in qn]
+        np.testing.assert_allclose(c, partner, atol=1e-13)
+        np.testing.assert_allclose(c @ c, 1.0)
+
+
+def _check_jacobi_frame_and_spectrum() -> None:
+    q = np.array([[3.0, 2.0], [1.0, 1.3], [np.pi / 2, 1.1]])
+    a, b, c = ticc.jacobi_triatom_cartesian(q, (1.0, 16.0, 2.0))
+    np.testing.assert_allclose(a + 16 * b + 2 * c, 0.0, atol=3e-15)
+    np.testing.assert_allclose((c - a)[2], q[0])
+    np.testing.assert_allclose((c - a)[:2], 0.0, atol=1e-15)
+    np.testing.assert_allclose(b - (a + 2 * c) / 3, [q[1] * np.sin(q[2]), np.zeros(2), q[1] * np.cos(q[2])], atol=1e-15)
+
+    def potential(coords: np.ndarray) -> np.ndarray:
+        R, r, theta = coords
+        return 0.05 * ((R - 2.86) ** 2 + (r - 1.11) ** 2) + 0.02 * np.cos(theta) ** 2
+
+    full, even, odd = [
+        ticc.prepare_Triatom(
+            potential,
+            r=((1.5, 4.5), (0.3, 2.0)),
+            n_dvr=(24, 24),
+            n_podvr=(3, 2),
+            vmax=(2, 1),
+            masses=(1837.0, 29156.0, 1837.0),
+            equilibrium=(2.86, 1.11, np.pi / 2),
+            n_theta=12,
+            j1max=5,
+            j2max=2,
+            tmax=5,
+            exchange_parity=exchange,
+            energy_zero=0.0,
+            embedding="jacobi_z",
+        )
+        for exchange in (0, 1, -1)
+    ]
+    merged = np.sort(np.concatenate((even.Eint, odd.Eint), axis=1), axis=1)
+    np.testing.assert_allclose(merged[:, :6], full.Eint, atol=1e-13, rtol=0)
+    for basis in (even, odd):
+        qn, coeff = get_triatom_expansion(basis, 2, 1, 0)
+        terms = dict(zip(map(tuple, qn), coeff, strict=True))
+        np.testing.assert_allclose(coeff, [basis.exchange_parity * (-1) ** l1 * terms[l1, -m, u, v] for l1, m, u, v in qn], atol=1e-13)
+        np.testing.assert_allclose(coeff @ coeff, 1.0)
+
+
+def _check_iterative_monomer() -> None:
+    """Compare both energies and parity-resolved eigenvectors with the full solve."""
+
+    def potential(q: np.ndarray) -> np.ndarray:
+        a, b, theta = q
+        return 0.12 * ((a - 2) ** 2 + (b - 2) ** 2) + 0.015 * np.cos(theta) ** 2
+
+    for frame, exchange in (("bisector_x", -1), ("bisector_z", 1), ("jacobi_z", 1)):
+        full, low = [
+            ticc.prepare_Triatom(
+                potential,
+                r=((1.1, 2.9),) * 2,
+                n_dvr=(20, 20),
+                n_podvr=(4, 4),
+                vmax=(2, 2),
+                masses=(1837.0, 29156.0, 1837.0),
+                equilibrium=(2.0, 2.0, np.pi / 2),
+                n_theta=25,
+                j1max=14,
+                j2max=1,
+                tmax=4,
+                exchange_parity=exchange,
+                energy_zero=0.0,
+                embedding=frame,
+                Kmax=cap,
+            )
+            for cap in (None, 0)
+        ]
+        np.testing.assert_allclose(low.Eint, full.Eint, rtol=0, atol=1e-12)
+        np.testing.assert_array_equal(low.K0_available, full.K0_available)
+        assert not low.positive_K_blocks
+        for key, block in low.K0_blocks.items():
+            expected = full.K0_blocks[key]
+            np.testing.assert_array_equal(block.qn, expected.qn)
+            order = np.argsort(expected.t_indices)
+            overlaps = block.coefficients.T @ expected.coefficients[:, order]
+            np.testing.assert_allclose(abs(overlaps), np.eye(len(order)), atol=1e-8)
+
+
 def test_atom_triatom_basis_and_projection_formulas() -> None:
     _check_reduced_wigner_d_matches_reference_normalization_and_phase()
     _check_constant_potential_is_identity_for_atom_triatom_basis()
     _check_K0_grid_wavefunction_uses_fortran_adapted_positive_omega_basis()
     _check_atom_triatom_pes_grid_accepts_radial_batch()
     _check_bast_to_cartesian_matches_reference_geometry()
+    _check_bisector_x_rotation()
+    _check_bisector_spectrum()
+    _check_jacobi_frame_and_spectrum()
+    _check_iterative_monomer()
 
 
 def test_atom_triatom_preparation_and_minimal_solve() -> None:

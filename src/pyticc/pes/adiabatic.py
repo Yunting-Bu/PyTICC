@@ -163,10 +163,10 @@ def get_Vgrid_atom_triatom(
         r_2: NDArray[np.float64] - second triatomic radial grid, shape (n_r2,)
         theta_1: NDArray[np.float64] - triatomic bend grids in radians, shape
             (n_theta_1,)
-        theta_2: NDArray[np.float64] - polar grids of the corrected Radau
-            bisector-z MF axis relative to R, in radians, shape (n_theta_2,)
+        theta_2: NDArray[np.float64] - polar grids of the
+            selected MF z axis relative to R, in radians, shape (n_theta_2,)
         phi: NDArray[np.float64] - rotations of the molecular plane about the
-            corrected bisector-z MF axis, in radians, shape (n_phi,)
+            selected MF z axis, in radians, shape (n_phi,)
         processes: int - temporary Fortran worker processes for a radial batch
 
     Returns:

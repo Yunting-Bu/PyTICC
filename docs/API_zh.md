@@ -601,17 +601,23 @@ prepare_Triatom(
     energy_zero: float | None = None,
     matching_tolerance: float = 1e-8,
     Kmax: int | None = None,
+    embedding: Literal["bisector_z", "bisector_x", "jacobi_z"] = "bisector_z",
 ) -> TriatomBasis
 ```
 
+- `embedding` 同时指定内坐标和分子固连坐标系。默认 `bisector_z` 的负 z 轴指向内角平分线。`bisector_x` 的负 x 轴指向内角平分线，两者的坐标分量按 $(x,y,z)\mapsto(z,y,-x)$ 变换。这两个选项共用 Radau 内坐标与单体势。
+- `embedding="jacobi_z"` 使用 Wang 和 Carrington (2017) 式 (21) 的 Jacobi vector-z 约定。对原子顺序 A、B、C，第一根矢量 $R$ 从 A 指向 C，定义正 z 轴。第二根矢量 $r$ 从 AC 质心指向 B，位于 xz 平面且 x 分量非负。两者的夹角为 $\theta$。程序自动计算两个约化质量。直接调用低层 `build_TriatomBasis` 时，需先用相应约化质量建立 DVR。
+- 切换至 Jacobi 时，`r`、`equilibrium`、`potential(q)` 均需改用 $(R,r,\theta)$ 的定义，长度用 bohr，角度用弧度。可用 `jacobi_triatom_cartesian(q, masses)` 转换成质心系坐标。H₂O 按 H、O、H 排列，平衡构型近似为 `(2.86, 1.11, np.pi/2)`。
+- 散射计算中，给 `atom_triatom_cartesian`、`bast_to_cartesian` 或五原子 Cartesian PES 适配器传入与单体相同的 `embedding=basis.embedding`。直接接受角度的外部势需遵循所选轴约定。
+- 从仓库根目录运行 `python example/ClH2O/compare_embeddings.py`。[验证脚本](../example/ClH2O/compare_embeddings.py) 一次计算三种嵌入的振转谱和大基组纯振动谱，以相同零点按交换对称性、转动量子数和 K=0 宇称分组，组内按能量排序。[结果表](../example/ClH2O/results/comparison.csv) 中 `t` 以 bisector-z 为准，能量和差值单位为 cm⁻¹。`--monomer` 单独打印原有的正水单体能级检查（最高 j=12）。
 - `potential` 接收 `(3, n_point)` 的三原子内坐标并返回 `(n_point,)`。
 - `r` 和 `n_dvr` 分别给出两个径向 sine-DVR 的区间和格点数。用户只传入一个物理三原子 PES；`prepare_Triatom` 在 `equilibrium` 固定另两个坐标，内部自动生成两条一维参考势，不需要定义 `reference_1`/`reference_2` 回调。
 - `masses` 的顺序是原子 `(A, B, C)`；`equilibrium` 的顺序是 `(r1, r2, theta1)`。
 - `j1max` 是弯曲角动量截断，`j2max` 是三原子总转动角动量截断，`tmax` 是保留的收缩态最大编号。
 - 单体构造同时保留 $p=\pm1$ 两个 K=0 宇称适配块。通道构造根据
   $p=\epsilon(-1)^{j_X+j_Y+j_{XY}+J}$ 自动选择，不再要求单体基预先绑定某个总角动量或总宇称。
-- `exchange_parity` 对 ABC 体系取 `0`；A2B 对称体系取 `-1` 或 `1`，且两个径向基大小必须一致。
-- `Kmax=0` 只在返回对象中保留 K=0 收缩块，适合 `J=0`；内部仍求解规范 K=1 块以统一两个 K=0 宇称分支的 `t` 标签。省略时保留正 K 收缩块。
+- `exchange_parity` 对 ABC 体系取 `0`；A2B 对称体系取 `-1` 或 `1`，要求 A、C 等价。Radau 的两个径向基大小必须一致，Jacobi 的两个径向基可独立取值。
+- `Kmax=0` 只保留 K=0 收缩块，适合单体能级比较和 J=0 散射。当 `(j1max+1)*(vmax[0]+1)*(vmax[1]+1) >= max(128, 8*(tmax+1))` 时，此模式按宇称分块迭代求最低本征对，直接合并两个宇称扇区生成 `t` 标签，无需构造完整的稠密哈密顿量。省略 `Kmax` 时仍保留正 K 收缩块。
 - 返回的 `Eint[j2,t]` 和 `positive_K_available[j2,t]` 形状为 `(j2max+1,tmax+1)`；
   `K0_available[p_index,j2,t]` 形状为 `(2,j2max+1,tmax+1)`，其中 `p_index=0/1` 分别对应 $p=-1/+1$。
 
