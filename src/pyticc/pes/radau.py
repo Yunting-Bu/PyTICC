@@ -1,5 +1,6 @@
 from collections.abc import Callable, Sequence
 from numbers import Integral
+from typing import Literal
 
 import numpy as np
 from loguru import logger
@@ -7,6 +8,7 @@ from numpy.typing import NDArray
 
 from pyticc.pes.adiabatic import PESWrapper
 
+Embedding = Literal["bisector_z", "bisector_x", "jacobi_z"]
 CartesianInteractionPES = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 
 
@@ -66,12 +68,47 @@ def _rotate_zyz(
 
 
 # ----------------------------------------------------------------------------------------
+def jacobi_triatom_cartesian(coordinates: NDArray[np.float64], masses: Sequence[float]) -> NDArray[np.float64]:
+    r"""Construct a center-of-mass Jacobi vector-z frame for A-B-C.
+
+    Formula:
+        With M=m_A+m_C, R=(0,0,R_AC) from A to C and
+        r=r_B*(sin(theta),0,cos(theta)) from the AC center of mass to B,
+        d=m_B*r/(M+m_B), X_A=-m_C*R/M-d, X_B=r-d, X_C=m_A*R/M-d.
+        Thus y is along R cross r for noncollinear geometries.
+
+    Inputs:
+        coordinates: NDArray[np.float64] - (R_AC,r_B,theta), shape (3,n_grid), bohr and radians
+        masses: Sequence[float] - positive (m_A,m_B,m_C) in common units
+
+    Returns:
+        positions: NDArray[np.float64] - bohr, shape (atom,axis,grid)=(3,3,n_grid)
+    """
+    R, r, theta = _coordinates(coordinates, 3, "Jacobi coordinates")
+    a, b, c = _masses(masses)
+    if np.any((R <= 0) | (r <= 0) | (theta < 0) | (theta > np.pi)):
+        raise ValueError("Jacobi lengths must be positive and theta in [0,pi]")
+    pair = np.zeros((3, R.size))
+    pair[2] = R
+    third = np.stack((r * np.sin(theta), np.zeros_like(r), r * np.cos(theta)))
+    return np.stack((-c / (a + c) * pair, third, a / (a + c) * pair)) - b / (a + b + c) * third
+
+
+def _triatom_cartesian(q: NDArray[np.float64], masses: Sequence[float], embedding: Embedding) -> NDArray[np.float64]:
+    """Dispatch the first three BAST coordinates to their monomer frame."""
+    if embedding == "jacobi_z":
+        return jacobi_triatom_cartesian(q, masses)
+    return radau_triatom_cartesian(q, masses, embedding=embedding)
+
+
 def radau_triatom_cartesian(
     coordinates: NDArray[np.float64],
     masses: Sequence[float],
+    *,
+    embedding: Embedding = "bisector_z",
 ) -> NDArray[np.float64]:
     r"""
-    Convert triatomic Radau coordinates to the corrected bisector-z MF frame.
+    Convert triatomic Radau coordinates to the selected Radau MF frame.
 
     The returned origin is the ABC center of mass. The Radau canonical point F
     is generally not the center of mass and is not returned. Atom order is
@@ -79,7 +116,7 @@ def radau_triatom_cartesian(
 
     Formula:
         Let ``q = (r_1,r_2,theta)`` and ``M = m_A + m_B + m_C``. With F as a
-        temporary origin, define
+        temporary origin, define for bisector-z
 
         \vec r_1 = r_1 (sin(theta/2), 0, -cos(theta/2)),
         \vec r_2 = r_2 (-sin(theta/2), 0, -cos(theta/2)),
@@ -92,7 +129,8 @@ def radau_triatom_cartesian(
 
         \vec O_F = (m_A \vec A_F + m_B \vec B_F + m_C \vec C_F)/M,
 
-        and the returned coordinates are ``X_O = X_F - O_F``. This embedding
+        For bisector-x rotate (x,y,z) to (z,y,-x) before centering.
+        The returned coordinates are ``X_O = X_F - O_F``. The z embedding
         obeys the corrected 2+3 definition
 
         z_MF || -(r_1 \vec r_2 + r_2 \vec r_1),
@@ -105,6 +143,7 @@ def radau_triatom_cartesian(
     Inputs:
         coordinates: NDArray[np.float64] - Radau coordinates ordered as
             ``(r_1,r_2,theta)``, shape ``(3,n_grid)``
+        embedding: Embedding - frame matching the triatomic basis
         masses: Sequence[float] - masses ``(m_A,m_B,m_C)`` in units consistent
             with the caller
 
@@ -129,6 +168,12 @@ def radau_triatom_cartesian(
     atom_A = np.stack((r_1 * np.sin(half_theta), zeros, -r_1 * np.cos(half_theta)))
     atom_C = np.stack((-r_2 * np.sin(half_theta), zeros, -r_2 * np.cos(half_theta)))
 
+    if embedding == "bisector_x":
+        atom_A = np.stack((atom_A[2], zeros, -atom_A[0]))
+        atom_C = np.stack((atom_C[2], zeros, -atom_C[0]))
+    elif embedding != "bisector_z":
+        raise ValueError(f"Unknown Radau embedding {embedding!r}")
+
     mass_AC = mass_A + mass_C
     mass_ABC = mass_AC + mass_B
     center_AC = (mass_A * atom_A + mass_C * atom_C) / mass_AC
@@ -142,14 +187,16 @@ def atom_triatom_cartesian(
     R: float,
     coordinates: NDArray[np.float64],
     masses: Sequence[float],
+    *,
+    embedding: Embedding = "bisector_z",
 ) -> NDArray[np.float64]:
     r"""
     Convert 1+3 BAST coordinates to DF Cartesian atom positions.
 
     Formula:
         The input is ``Q = (r_1,r_2,theta_1,theta_2,phi)``. First construct
-        ``X_MF`` for atoms ABC with :func:`radau_triatom_cartesian`. The active
-        bisector-z embedding rotation is
+        ``X_MF`` for atoms ABC in the selected frame. The active
+        MF rotation is
 
         X_DF = R_y(theta_2) R_z(phi) X_MF,
 
@@ -173,6 +220,7 @@ def atom_triatom_cartesian(
         R: float - distance from the ABC center of mass to atom D
         coordinates: NDArray[np.float64] - BAST coordinates ordered as
             ``(r_1,r_2,theta_1,theta_2,phi)``, shape ``(5,n_grid)``
+        embedding: Embedding - frame matching the triatomic basis
         masses: Sequence[float] - masses ``(m_A,m_B,m_C)`` in units consistent
             with the caller
 
@@ -192,7 +240,7 @@ def atom_triatom_cartesian(
         logger.error(message)
         raise ValueError(message)
 
-    monomer = radau_triatom_cartesian(q[:3], masses)
+    monomer = _triatom_cartesian(q[:3], masses, embedding=embedding)
     triatom = _rotate_zyz(monomer, np.zeros_like(theta_2), theta_2, q[4])
 
     atom_D = np.zeros((1, 3, q.shape[1]), dtype=np.float64)
@@ -205,6 +253,8 @@ def bast_to_cartesian(
     R: float,
     coordinates: NDArray[np.float64],
     masses: Sequence[float],
+    *,
+    embedding: Embedding = "bisector_z",
 ) -> NDArray[np.float64]:
     r"""Convert full-dimensional ``ABC+DE`` BAST coordinates to the DF frame.
 
@@ -218,8 +268,8 @@ def bast_to_cartesian(
 
         ``Q=(r_1,r_2,theta,beta_X,gamma_X,r_3,alpha_Y,beta_Y)``,
 
-        first construct the corrected bisector-z ABC coordinates
-        ``X_MF`` using :func:`radau_triatom_cartesian`, then apply the active
+        first construct the selected ABC coordinates
+        ``X_MF`` in the chosen embedding, then apply the active
         Euler rotation
 
         ``X_DF = R_z(0) R_y(beta_X) R_z(gamma_X) X_MF``.
@@ -245,6 +295,7 @@ def bast_to_cartesian(
         coordinates: NDArray[np.float64] - BAST internal coordinates ordered as
             ``(r_1,r_2,theta,beta_X,gamma_X,r_3,alpha_Y,beta_Y)``,
             shape ``(8,n_grid)``
+        embedding: Embedding - frame matching the triatomic basis
         masses: Sequence[float] - atomic masses ``(m_A,m_B,m_C,m_D,m_E)``
 
     Returns:
@@ -272,7 +323,7 @@ def bast_to_cartesian(
         raise ValueError(message)
 
     mass_A, mass_B, mass_C, mass_D, mass_E = _masses(masses, 5)
-    triatom_mf = radau_triatom_cartesian(q[:3], (mass_A, mass_B, mass_C))
+    triatom_mf = _triatom_cartesian(q[:3], (mass_A, mass_B, mass_C), embedding=embedding)
     triatom_df = _rotate_zyz(triatom_mf, np.zeros_like(beta_X), beta_X, q[4])
 
     mass_DE = mass_D + mass_E
@@ -289,6 +340,7 @@ def as_triatom_diatom_cartesian_pes(
     cartesian_interaction: CartesianInteractionPES,
     masses: Sequence[float],
     *,
+    embedding: Embedding = "bisector_z",
     atom_order: Sequence[int] = (0, 1, 2, 3, 4),
     energy_scale: float = 1.0,
 ) -> PESWrapper:
@@ -316,6 +368,7 @@ def as_triatom_diatom_cartesian_pes(
 
     Inputs:
         cartesian_interaction: CartesianInteractionPES - batched Cartesian PES
+        embedding: Embedding - frame matching the triatomic basis
         masses: Sequence[float] - atomic masses ``(m_A,m_B,m_C,m_D,m_E)``
         atom_order: Sequence[int] - permutation selecting the callback's atom
             order from PyTICC order ``(A,B,C,D,E)``
@@ -344,7 +397,7 @@ def as_triatom_diatom_cartesian_pes(
 
     def interaction(R: float, coordinates: NDArray[np.float64]) -> NDArray[np.float64]:
         """Evaluate one radial separation and return shape ``(n_grid,)``."""
-        cartesian = bast_to_cartesian(R, coordinates, atomic_masses)
+        cartesian = bast_to_cartesian(R, coordinates, atomic_masses, embedding=embedding)
         callback_coordinates = np.asfortranarray(cartesian[permutation_indices])
         return scale * np.asarray(cartesian_interaction(callback_coordinates), dtype=np.float64)
 

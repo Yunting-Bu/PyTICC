@@ -1,4 +1,4 @@
-"""Triatomic Radau Hamiltonian in the corrected bisector-z embedding."""
+"""Triatomic Radau and Jacobi Hamiltonians."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -8,6 +8,7 @@ from numpy.typing import NDArray
 
 from pyticc.basis.angle import gauss_legendre_dvr, lambda_minus, lambda_plus, norm_YjK
 from pyticc.basis.podvr import VibPODVR
+from pyticc.pes.radau import Embedding
 
 TriatomPES = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 
@@ -19,8 +20,8 @@ class TriatomHamiltonianData:
     PES and quadrature data shared by all triatomic Hamiltonian blocks.
 
     Members:
-        radial_1: VibPODVR - first Radau-coordinate vibrational basis
-        radial_2: VibPODVR - second Radau-coordinate vibrational basis
+        radial_1: VibPODVR - first radial vibrational basis
+        radial_2: VibPODVR - second radial vibrational basis
         cos_theta: NDArray[np.float64] - Gauss-Legendre grids in cos(theta1), shape
             (n_theta,)
         theta_weights: NDArray[np.float64] - Gauss-Legendre weights, shape
@@ -46,6 +47,16 @@ class TriatomHamiltonianData:
 
 
 # ----------------------------------------------------------------------------------------
+def _radial_masses(masses: tuple[float, float, float], embedding: Embedding) -> tuple[float, float]:
+    """Return the masses for both radial derivatives and inverse squares."""
+    a, b, c = masses
+    if embedding == "jacobi_z":
+        return a * c / (a + c), (a + c) * b / (a + b + c)
+    if embedding not in ("bisector_z", "bisector_x"):
+        raise ValueError(f"Unknown triatomic embedding {embedding!r}")
+    return a, c
+
+
 def prepare_triatom_hamiltonian(
     potential: TriatomPES,
     radial_1: VibPODVR,
@@ -54,11 +65,12 @@ def prepare_triatom_hamiltonian(
     equilibrium: tuple[float, float, float],
     n_theta: int,
     j1max: int,
+    embedding: Embedding = "bisector_z",
 ) -> TriatomHamiltonianData:
     r"""
-    Prepare the coordinate-independent data for the Radau triatomic Hamiltonian.
+    Prepare the shared quadrature data for the triatomic Hamiltonian.
 
-    The angular kinetic-energy formulas use the bisector-z MF frame made
+    The reference angular formulas use the bisector-z MF frame made
     explicit in the 2+3 reference: ``z_MF`` is antiparallel to
     ``r1 * vector_r2 + r2 * vector_r1``. They must not be combined with the
     obsolete ABC+D Cartesian embedding that aligns ``z_MF`` with OB.
@@ -71,11 +83,12 @@ def prepare_triatom_hamiltonian(
     Inputs:
         potential: TriatomPES - vectorized monomer PES mapping coordinates with
             shape (3, n_point) to values with shape (n_point,)
-        radial_1: VibPODVR - first Radau-coordinate vibrational basis
-        radial_2: VibPODVR - second Radau-coordinate vibrational basis
+        radial_1: VibPODVR - first radial vibrational basis
+        radial_2: VibPODVR - second radial vibrational basis
         masses: tuple[float, float, float] - masses of atoms A, B, and C in atomic units
         equilibrium: tuple[float, float, float] - equilibrium (r1, r2, theta1) in atomic units and radians
         n_theta: int - number of Gauss-Legendre grids in cos(theta1)
+        embedding: Embedding - Jacobi replaces m_A,m_C by the AC and B-AC reduced masses
         j1max: int - maximum bending angular momentum
 
     Returns:
@@ -110,7 +123,7 @@ def prepare_triatom_hamiltonian(
     V_2 = np.asarray(potential(coordinates_2), dtype=np.float64)
     V_res = V_ABC - V_1[:, None, None] - V_2[None, :, None]
 
-    mass_A, _, mass_C = masses
+    mass_A, mass_C = _radial_masses(masses, embedding)
     P = radial_1.wavefunctions
     Q = radial_2.wavefunctions
     B = np.einsum("pa,p,pb->ab", P, 1.0 / (2.0 * mass_A * radial_1.grids**2), P, optimize=True)
@@ -222,6 +235,7 @@ def get_hmat_triatom_unsym(
     data: TriatomHamiltonianData,
     j2: int,
     qn: NDArray[np.int64],
+    embedding: Embedding = "bisector_z",
 ) -> NDArray[np.float64]:
     r"""
     Construct one unsymmetrized triatomic monomer Hamiltonian block.
@@ -229,13 +243,25 @@ def get_hmat_triatom_unsym(
     Formula:
         h_ABC = h1 + h2 + T_vr + V_res
 
-    The rovibrational kinetic matrix uses Eq. (20) and the residual potential uses
+    In Jacobi vector-z coordinates, at fixed l=j1, j=j2 and m=omega,
+    T_mm = (B+C)l(l+1)+B[j(j+1)-2m^2],
+    T_(m+1,m) = -B sqrt((l-m)(l+m+1)(j-m)(j+m+1)).
+    Here B,C are inverse-square energies for AC and B-AC, respectively.
+    The transpose gives the reverse coupling. All other kinetic blocks vanish.
+
+    The Radau rovibrational kinetic matrix uses Eq. (20) and the residual potential uses
     Eq. (23) of the ABC+D reference. Only Delta Omega = 0, +/-1, +/-2 kinetic
-    couplings are generated.
+    couplings are generated. For bisector-x, reversing the second Radau
+    vector maps theta to pi-theta without changing its Laplacian. A further
+    pi rotation around z gives (x,z) = (-cos(theta/2), +/-sin(theta/2))
+    with the minus sign for atom A. The Legendre phase (-1)^(j1+omega)
+    and rotation phase (-1)^omega give U=(-1)^j1. Thus the kinetic
+    matrix is U T_z U, while V stays at physical theta.
 
     Inputs:
         data: TriatomHamiltonianData - shared radial, angular, and PES data
         j2: int - total rotational angular momentum of the triatomic monomer
+        embedding: Embedding - monomer frame
         qn: NDArray[np.int64] - unsymmetrized primitive quantum numbers
             (j1, omega, v1, v2), shape (n_primitive, 4)
 
@@ -243,6 +269,8 @@ def get_hmat_triatom_unsym(
         H: NDArray[np.float64] - real symmetric Hamiltonian matrix, shape
             (n_primitive, n_primitive)
     """
+    if embedding not in ("bisector_z", "bisector_x", "jacobi_z"):
+        raise ValueError(f"Unknown triatomic embedding {embedding!r}")
     n = qn.shape[0]
     H = np.zeros((n, n), dtype=np.float64)
     lookup = {tuple(int(value) for value in state): index for index, state in enumerate(qn)}
@@ -257,6 +285,9 @@ def get_hmat_triatom_unsym(
         if key in angular_matrices:
             return angular_matrices[key]
         result = _angular_kinetic_matrix(data, j1max, kind, omega)
+        if embedding == "bisector_x":
+            phase = (-1.0) ** np.arange(j1max + 1)
+            result = phase[:, None] * result * phase[None, :]
         angular_matrices[key] = result
         return result
 
@@ -277,6 +308,25 @@ def get_hmat_triatom_unsym(
             )
             grid_basis[local] = values.reshape(-1)
         H[np.ix_(indices, indices)] += (grid_basis * V_flat[None, :]) @ grid_basis.T
+
+    if embedding == "jacobi_z":
+        # Wang & Carrington (2017), Eq. (21). Only l'=l contributes.
+        for ket, (l1, m, a, b) in enumerate(qn):
+            ll = l1 * (l1 + 1)
+            for u in range(vmax_1 + 1):
+                bra = lookup.get((l1, m, u, b))
+                if bra is not None:
+                    H[bra, ket] += data.B[u, a] * (ll + j2 * (j2 + 1) - 2 * m * m)
+                upper = lookup.get((l1, m + 1, u, b))
+                if upper is not None:
+                    coupling = -data.B[u, a] * lambda_plus(int(l1), int(m)) * lambda_plus(j2, int(m))
+                    H[upper, ket] += coupling
+                    H[ket, upper] += coupling
+            for v in range(vmax_2 + 1):
+                bra = lookup.get((l1, m, a, v))
+                if bra is not None:
+                    H[bra, ket] += data.C[v, b] * ll
+        return 0.5 * (H + H.T)
 
     for ket, (j1, omega, v1, v2) in enumerate(qn):
         for delta in (-2, -1, 0, 1, 2):

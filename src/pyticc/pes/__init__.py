@@ -19,6 +19,7 @@ from pyticc.pes.radau import (
     as_triatom_diatom_cartesian_pes,
     atom_triatom_cartesian,
     bast_to_cartesian,
+    jacobi_triatom_cartesian,
     radau_triatom_cartesian,
 )
 from pyticc.pes.spin_resolved import (
@@ -59,5 +60,6 @@ __all__ = [
     "get_lambda_grid_atom_diatom",
     "get_spin_resolved_grid",
     "orbital_product_states",
+    "jacobi_triatom_cartesian",
     "radau_triatom_cartesian",
 ]

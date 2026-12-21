@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from pyticc.basis.angle import clebsch_gordan, norm_reduced_wigner_d, norm_YjK
 from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.monomer import DiatomBasis
-from pyticc.basis.triatom import TriatomBasis
+from pyticc.basis.triatom import TriatomBasis, _grid_expansion
 
 
 @dataclass(frozen=True)
@@ -105,23 +105,15 @@ def _internal_amplitudes(
     if radial_1 is None or radial_2 is None:
         raise ValueError("Triatom-diatom projection requires radial PODVR data in TriatomBasis")
 
-    block = triatom.block(j_X, K, parity_block_sign)
-    columns = np.flatnonzero(block.t_indices == t)
-    if columns.size != 1:
-        raise ValueError(f"Triatomic state (j={j_X}, t={t}, K={K}) is not present in its contraction block")
-    coefficients = block.coefficients[:, int(columns[0])]
-    omega_values = tuple(sorted(int(value) for value in np.unique(block.qn[:, 1])))
+    qn, coefficients = _grid_expansion(triatom, j_X, K, t, parity_block_sign)
+    omega_values = tuple(sorted(int(value) for value in np.unique(qn[:, 1])))
     omega_positions = {omega: index for index, omega in enumerate(omega_values)}
     shape = (radial_1.grids.size, radial_2.grids.size, cos_theta.size)
     internal = [np.zeros(shape, dtype=np.float64) for _ in omega_values]
     sqrt_theta_weight = np.sqrt(theta_weights)
 
-    for (j_theta, omega, v_1, v_2), coefficient in zip(block.qn, coefficients, strict=True):
+    for (j_theta, omega, v_1, v_2), coefficient in zip(qn, coefficients, strict=True):
         radial = np.multiply.outer(radial_1.wavefunctions[:, v_1], radial_2.wavefunctions[:, v_2])
-        if triatom.exchange_parity != 0 and v_1 != v_2:
-            radial_parity = triatom.exchange_parity * (-1) ** int(omega)
-            radial += radial_parity * np.multiply.outer(radial_1.wavefunctions[:, v_2], radial_2.wavefunctions[:, v_1])
-            radial /= np.sqrt(2.0)
         bend = sqrt_theta_weight * np.asarray(norm_YjK(int(j_theta), int(omega), cos_theta), dtype=np.float64)
         internal[omega_positions[int(omega)]] += coefficient * radial[:, :, None] * bend[None, None, :]
 

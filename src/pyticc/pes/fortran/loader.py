@@ -21,6 +21,7 @@ from pyticc.pes.fortran.executor import (
     create_triatom_diatom_cartesian_pes,
 )
 from pyticc.pes.lambda_pes import LambdaPES
+from pyticc.pes.radau import Embedding
 from pyticc.pes.total import TotalPES
 
 
@@ -165,6 +166,7 @@ def load_fortran_triatom_diatom_cartesian_pes(
     wrapper: str | Path | None = None,
     *,
     masses: Sequence[float],
+    embedding: Embedding = "bisector_z",
     atom_order: Sequence[int] = (0, 1, 2, 3, 4),
     energy_scale: float = 1.0,
     workdir: str | Path | None = None,
@@ -181,6 +183,7 @@ def load_fortran_triatom_diatom_cartesian_pes(
         sources: Sequence[str | Path] | str | Path - Fortran sources or TOML file
         wrapper: str | Path | None - Cartesian PyTICC wrapper source
         masses: Sequence[float] - atomic masses ``(m_A,m_B,m_C,m_D,m_E)``
+        embedding: Embedding - frame matching the triatomic basis
         atom_order: Sequence[int] - callback atom order selected from ``(A,B,C,D,E)``
         energy_scale: float - native PES-energy to Hartree conversion factor
         workdir: str | Path | None - directory containing PES runtime data files
@@ -205,6 +208,7 @@ def load_fortran_triatom_diatom_cartesian_pes(
         tuple(masses),
         tuple(atom_order),
         energy_scale,
+        embedding=embedding,
     )
 
 

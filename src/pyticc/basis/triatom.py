@@ -4,11 +4,14 @@ from dataclasses import dataclass, field
 import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
-from scipy.linalg import eigh
+from scipy.linalg import block_diag, eigh
+from scipy.sparse import csr_matrix
 
 from pyticc.basis.dvr import SineDVR, build_SineDVR, phase_fix
 from pyticc.basis.podvr import VibPODVR, build_VibPODVR
-from pyticc.matrix.triatom import TriatomPES, get_hmat_triatom_unsym, prepare_triatom_hamiltonian
+from pyticc.matrix.triatom import TriatomHamiltonianData, TriatomPES, _radial_masses, get_hmat_triatom_unsym, prepare_triatom_hamiltonian
+from pyticc.matrix.triatom_iterative import _sector_eigenpairs
+from pyticc.pes.radau import Embedding
 from pyticc.system import MolInnerState, MonomerType
 
 
@@ -53,6 +56,7 @@ class TriatomBasis:
         jmax: int - maximum triatomic rotational angular momentum
         tmax: int - maximum contracted-state index
         tmin: int - minimum contracted-state index
+        embedding: Embedding - monomer frame
         exchange_parity: int - A2B exchange parity, or 0 for an ABC monomer
         K0_available: NDArray[np.bool_] | None - availability of each
             (p,j,t,K=0) state, shape (2,jmax + 1,tmax + 1); the leading index
@@ -83,6 +87,7 @@ class TriatomBasis:
     cos_theta: NDArray[np.float64] | None = None
     theta_weights: NDArray[np.float64] | None = None
     energy_shift: float = 0.0
+    embedding: Embedding = "bisector_z"
 
     def __post_init__(self) -> None:
         if self.jmax < 0 or self.tmax < 0:
@@ -230,10 +235,11 @@ def get_triatom_expansion(
     j1max = int(np.max(block.qn[:, 0]))
     vmax_1 = int(np.max(block.qn[:, 2]))
     vmax_2 = int(np.max(block.qn[:, 3]))
-    vmax = max(vmax_1, vmax_2)
-    qn = _unsym_qn(j, j1max, vmax, vmax)
+    if basis.exchange_parity and basis.embedding != "jacobi_z":
+        vmax_1 = vmax_2 = max(vmax_1, vmax_2)
+    qn = _unsym_qn(j, j1max, vmax_1, vmax_2)
     parity = 1 if K > 0 else int(parity_block_sign)
-    transform = _symmetry_transform(qn, block.qn, K, parity, basis.exchange_parity)
+    transform = _symmetry_transform(qn, block.qn, K, parity, basis.exchange_parity, basis.embedding, j)
     coefficients = transform @ block.coefficients[:, int(columns[0])]
     return qn, np.asarray(coefficients, dtype=np.float64)
 
@@ -260,6 +266,7 @@ def _adapted_qn(
     vmax_2: int,
     parity_block_sign: int,
     exchange_parity: int,
+    embedding: Embedding = "bisector_z",
 ) -> NDArray[np.int64]:
     """Enumerate symmetry-retained primitive states with shape (n_adapted, 4)."""
     states: list[tuple[int, int, int, int]] = []
@@ -268,10 +275,24 @@ def _adapted_qn(
         omega_min = 0 if parity_block_sign == 1 else 1
         omega_values = range(omega_min, omega_max + 1) if K == 0 else range(-omega_max, omega_max + 1)
         for omega in omega_values:
+            if embedding == "jacobi_z" and exchange_parity:
+                # Exchange gives Rx(pi) and theta -> pi-theta. The product
+                # of Wigner and Legendre phases is (-1)^(j2+j1).
+                sign = exchange_parity * (-1) ** (j2 + j1)
+                if K == 0 and sign != parity_block_sign:
+                    continue
+                if K > 0 and (omega < 0 or (omega == 0 and sign < 0)):
+                    continue
+                states.extend((j1, omega, a, b) for a in range(vmax_1 + 1) for b in range(vmax_2 + 1))
+                continue
             for v1 in range(vmax_1 + 1):
                 v2_max = vmax_2 if exchange_parity == 0 else min(v1, vmax_2)
                 for v2 in range(v2_max + 1):
                     radial_parity = exchange_parity * (1 if omega % 2 == 0 else -1)
+                    if embedding == "bisector_x" and exchange_parity:
+                        radial_parity *= (-1) ** j2 * parity_block_sign
+                        if K > 0 and omega != 0:
+                            radial_parity = 1 if omega > 0 else -1
                     if exchange_parity != 0 and v1 == v2 and radial_parity != 1:
                         continue
                     states.append((j1, omega, v1, v2))
@@ -279,12 +300,51 @@ def _adapted_qn(
 
 
 # ----------------------------------------------------------------------------------------
+def _exchange_terms(
+    l1: int, j: int, K: int, omega: int, v1: int, v2: int, parity: int, exchange: int, embedding: Embedding
+) -> tuple[tuple[int, int, int, float], ...]:
+    """Expand exchange partners (omega,v1,v2,weight) before K=0 parity adaptation."""
+    # Rx(pi) exchanges the x-frame ends. Including signed Legendre functions
+    # gives (-1)^(j+omega) and reverses omega, folded into parity at K=0.
+    if embedding == "jacobi_z":
+        if not exchange or K == 0 or omega == 0:
+            return ((omega, v1, v2, 1.0),)
+        return ((omega, v1, v2, 1 / np.sqrt(2)), (-omega, v1, v2, exchange * (-1) ** (j + l1) / np.sqrt(2)))
+    reverse = embedding == "bisector_x"
+    partner = -omega if reverse and K > 0 else omega
+    if not exchange or (partner == omega and v1 == v2):
+        return ((omega, v1, v2, 1.0),)
+    sign = exchange * (-1) ** (abs(omega) + (j if reverse else 0))
+    if reverse and K == 0:
+        sign *= parity
+    return ((omega, v1, v2, 1 / np.sqrt(2)), (partner, v2, v1, sign / np.sqrt(2)))
+
+
+def _grid_expansion(basis: TriatomBasis, j: int, K: int, t: int, parity: int | None) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+    """Expand both radial permutations, leaving K=0 parity to the angular grid."""
+    block = basis.block(j, K, parity)
+    columns = np.flatnonzero(block.t_indices == t)
+    if columns.size != 1:
+        raise ValueError(f"Triatomic state (j={j}, t={t}, K={K}) is not present in its contraction block")
+    coefficients = block.coefficients[:, int(columns[0])]
+    if not basis.exchange_parity:
+        return block.qn, coefficients
+    states, weights = [], []
+    for (l1, omega, a, b), c in zip(block.qn, coefficients, strict=True):
+        for m, u, v, w in _exchange_terms(int(l1), j, K, int(omega), a, b, parity or 1, basis.exchange_parity, basis.embedding):
+            states.append((l1, m, u, v))
+            weights.append(c * w)
+    return np.asarray(states, dtype=np.int64), np.asarray(weights, dtype=np.float64)
+
+
 def _symmetry_transform(
     unsym_qn: NDArray[np.int64],
     adapted_qn: NDArray[np.int64],
     K: int,
     parity_block_sign: int,
     exchange_parity: int,
+    embedding: Embedding = "bisector_z",
+    j: int = 0,
 ) -> NDArray[np.float64]:
     """
     Transform symmetry-adapted primitive states into the unsymmetrized basis.
@@ -301,26 +361,36 @@ def _symmetry_transform(
     transform = np.zeros((unsym_qn.shape[0], adapted_qn.shape[0]), dtype=np.float64)
 
     for column, (j1, omega, v1, v2) in enumerate(adapted_qn):
-        if K > 0 or omega == 0:
-            angular_terms = [(int(omega), 1.0)]
-        else:
-            angular_terms = [(int(omega), 1.0 / np.sqrt(2.0)), (-int(omega), parity_block_sign / np.sqrt(2.0))]
-
-        radial_parity = exchange_parity * (1 if omega % 2 == 0 else -1)
-        if exchange_parity == 0 or v1 == v2:
-            radial_terms = [(int(v1), int(v2), 1.0)]
-        else:
-            radial_terms = [(int(v1), int(v2), 1.0 / np.sqrt(2.0)), (int(v2), int(v1), radial_parity / np.sqrt(2.0))]
-
-        for omega_value, angular_factor in angular_terms:
-            for v1_value, v2_value, radial_factor in radial_terms:
-                row = lookup[(int(j1), omega_value, v1_value, v2_value)]
-                transform[row, column] += angular_factor * radial_factor
+        for m, a, b, weight in _exchange_terms(int(j1), j, K, int(omega), v1, v2, parity_block_sign, exchange_parity, embedding):
+            if K == 0 and m != 0:
+                weight /= np.sqrt(2.0)
+                transform[lookup[(j1, -m, a, b)], column] = parity_block_sign * weight
+            transform[lookup[(j1, m, a, b)], column] = weight
 
     return transform
 
 
 # ----------------------------------------------------------------------------------------
+def _iterative_sector(
+    data: TriatomHamiltonianData, qn: NDArray[np.int64], j: int, parity: int, exchange: int, embedding: Embedding, keep: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Separate signed angular parity from radial exchange in one K=0 block."""
+    pairs, inverse = np.unique(qn[:, :2], axis=0, return_inverse=True)
+    angular_qn = np.pad(pairs, ((0, 0), (0, 2)))
+    signed_qn = _unsym_qn(j, int(pairs[:, 0].max()), 0, 0)
+    rotation = _symmetry_transform(signed_qn, angular_qn, 0, parity, 0)
+    n1, n2 = data.B.shape[0], data.C.shape[0]
+    rows, cols, weights = [], [], []
+    for col, (l1, m, a, b) in enumerate(qn):
+        for _, r, s, w in _exchange_terms(int(l1), j, 0, int(m), a, b, parity, exchange, embedding):
+            rows.append((inverse[col] * n1 + r) * n2 + s)
+            cols.append(col)
+            weights.append(w)
+    projection = csr_matrix((weights, (rows, cols)), shape=(len(pairs) * n1 * n2, len(qn)))
+    vals, vecs = _sector_eigenpairs(data, j, embedding, angular_qn, signed_qn, rotation, projection, keep)
+    return vals, phase_fix(vecs)
+
+
 def _diagonalize(H: NDArray[np.float64], n_state: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """
     Diagonalize a symmetric Hamiltonian and retain its lowest states.
@@ -392,6 +462,7 @@ def build_TriatomBasis(
     energy_zero: float | None = None,
     matching_tolerance: float = 1.0e-8,
     Kmax: int | None = None,
+    embedding: Embedding = "bisector_z",
 ) -> TriatomBasis:
     r"""
     Solve the contracted rovibrational eigenstates of a triatomic monomer.
@@ -399,9 +470,10 @@ def build_TriatomBasis(
     Formula:
         |j2 t K> = sum_chi T_chi,t^(j2 K) |chi j2 K>
 
-    Both K=0 parity sectors are diagonalized. For j2>0, K=1 defines the global
-    t labels, including when ``Kmax=0`` is requested only to omit positive-K
-    scattering blocks. All positive K blocks reuse the K=1 eigenvectors.
+    Jacobi exchange sectors and large Kmax=0 problems merge the K=0
+    parity spectra directly. The latter use iterative low eigenpairs.
+    Otherwise K=1 defines the global t labels for j2>0.
+    All positive K blocks reuse the K=1 eigenvectors.
 
     Inputs:
         potential: TriatomPES - vectorized monomer potential mapping coordinates
@@ -416,6 +488,7 @@ def build_TriatomBasis(
         j1max: int - maximum bending angular momentum
         j2max: int - maximum triatomic rotational angular momentum
         tmax: int - maximum retained contracted-state index
+        embedding: Embedding - monomer frame
         exchange_parity: int - A2B exchange parity, or 0 for ABC
         energy_zero: float | None - energy subtracted from every level; lowest level when None
         matching_tolerance: float - maximum K=0/K=1 matching error in atomic units
@@ -440,14 +513,16 @@ def build_TriatomBasis(
         message = f"matching_tolerance must be non-negative, but got {matching_tolerance}"
         logger.error(message)
         raise ValueError(message)
-    if exchange_parity != 0 and (n_podvr[0] != n_podvr[1] or vmax[0] != vmax[1]):
+    if embedding == "jacobi_z" and exchange_parity and masses[0] != masses[2]:
+        raise ValueError("Jacobi exchange requires equal end masses")
+    if embedding != "jacobi_z" and exchange_parity != 0 and (n_podvr[0] != n_podvr[1] or vmax[0] != vmax[1]):
         message = "A2B exchange symmetry requires identical radial basis sizes"
         logger.error(message)
         raise ValueError(message)
 
     radial_1 = build_VibPODVR(dvr_1, n_podvr[0], vmax[0])
     radial_2 = build_VibPODVR(dvr_2, n_podvr[1], vmax[1])
-    data = prepare_triatom_hamiltonian(potential, radial_1, radial_2, masses, equilibrium, n_theta, j1max)
+    data = prepare_triatom_hamiltonian(potential, radial_1, radial_2, masses, equilibrium, n_theta, j1max, embedding)
     n_state = tmax + 1
     Eint = np.full((j2max + 1, n_state), np.inf, dtype=np.float64)
     K0_available = np.zeros((2, *Eint.shape), dtype=np.bool_)
@@ -456,14 +531,60 @@ def build_TriatomBasis(
     K0_blocks: dict[tuple[int, int], TriatomBlock] = {}
     ground_energy: float | None = None
 
+    iterative = Kmax == 0 and (j1max + 1) * (vmax[0] + 1) * (vmax[1] + 1) >= max(128, 8 * n_state)
     for j2 in range(j2max + 1):
+        if iterative or (embedding == "jacobi_z" and exchange_parity):
+            # Only Jacobi exchange blocks can reuse the K=0 pairs for K>0.
+            sectors = []
+            for parity in (1, -1):
+                qn = _adapted_qn(j2, 0, j1max, *vmax, parity, exchange_parity, embedding)
+                if not qn.size:
+                    continue
+                if iterative:
+                    values, vectors = _iterative_sector(data, qn, j2, parity, exchange_parity, embedding, min(n_state, len(qn)))
+                    sectors.append((parity, qn, values, vectors))
+                    continue
+                h = get_hmat_triatom_unsym(data, j2, qn, embedding)
+                # Both signed partners of |omega|=1 couple to omega=0.
+                if parity == 1:
+                    zero, one = np.flatnonzero(qn[:, 1] == 0), np.flatnonzero(qn[:, 1] == 1)
+                    h[np.ix_(zero, one)] *= np.sqrt(2)
+                    h[np.ix_(one, zero)] *= np.sqrt(2)
+                values, vectors = _diagonalize(h, n_state)
+                sectors.append((parity, qn, values, vectors))
+                del h
+            if not sectors:
+                continue
+            energies = np.concatenate([sector[2] for sector in sectors])
+            order = np.argsort(energies, kind="stable")[:n_state]
+            Eint[j2, : order.size] = energies[order]
+            if j2 == 0:
+                ground_energy = float(energies[order[0]])
+            offset = 0
+            for parity, qn, values, vectors in sectors:
+                indices = np.flatnonzero((order >= offset) & (order < offset + values.size))
+                if indices.size:
+                    K0_available[(parity + 1) // 2, j2, indices] = True
+                    K0_blocks[j2, parity] = TriatomBlock(j=j2, K=0, qn=qn, coefficients=vectors[:, order[indices] - offset], t_indices=indices)
+                offset += values.size
+            if j2 and Kmax != 0:
+                positive_K_available[j2, : order.size] = True
+                positive_K_blocks[j2] = TriatomBlock(
+                    j=j2,
+                    K=1,
+                    qn=np.vstack([s[1] for s in sectors]),
+                    coefficients=block_diag(*(s[3] for s in sectors))[:, order],
+                    t_indices=np.arange(order.size),
+                )
+            logger.info(f"Solved parity-resolved eigenstates for j={j2}")
+            continue
         unsym_qn = _unsym_qn(j2, j1max, vmax[0], vmax[1])
-        H_unsym = get_hmat_triatom_unsym(data, j2, unsym_qn)
+        H_unsym = get_hmat_triatom_unsym(data, j2, unsym_qn, embedding)
 
         if j2 == 0:
-            K0_qn = _adapted_qn(j2, 0, j1max, vmax[0], vmax[1], 1, exchange_parity)
+            K0_qn = _adapted_qn(j2, 0, j1max, vmax[0], vmax[1], 1, exchange_parity, embedding)
             if K0_qn.size:
-                K0_transform = _symmetry_transform(unsym_qn, K0_qn, 0, 1, exchange_parity)
+                K0_transform = _symmetry_transform(unsym_qn, K0_qn, 0, 1, exchange_parity, embedding, j2)
                 K0_energies, K0_coefficients = _diagonalize(K0_transform.T @ H_unsym @ K0_transform, n_state)
                 t_indices = np.arange(K0_energies.size, dtype=np.int64)
                 Eint[j2, t_indices] = K0_energies
@@ -477,8 +598,8 @@ def build_TriatomBasis(
                 )
                 ground_energy = float(K0_energies[0])
         else:
-            positive_qn = _adapted_qn(j2, 1, j1max, vmax[0], vmax[1], 1, exchange_parity)
-            positive_transform = _symmetry_transform(unsym_qn, positive_qn, 1, 1, exchange_parity)
+            positive_qn = _adapted_qn(j2, 1, j1max, vmax[0], vmax[1], 1, exchange_parity, embedding)
+            positive_transform = _symmetry_transform(unsym_qn, positive_qn, 1, 1, exchange_parity, embedding, j2)
             positive_H = positive_transform.T @ H_unsym @ positive_transform
             if Kmax == 0:
                 n_keep = min(n_state, positive_H.shape[0])
@@ -502,10 +623,10 @@ def build_TriatomBasis(
 
             parity_data: list[tuple[int, NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]] = []
             for parity in (-1, 1):
-                K0_qn = _adapted_qn(j2, 0, j1max, vmax[0], vmax[1], parity, exchange_parity)
+                K0_qn = _adapted_qn(j2, 0, j1max, vmax[0], vmax[1], parity, exchange_parity, embedding)
                 if not K0_qn.size:
                     continue
-                K0_transform = _symmetry_transform(unsym_qn, K0_qn, 0, parity, exchange_parity)
+                K0_transform = _symmetry_transform(unsym_qn, K0_qn, 0, parity, exchange_parity, embedding, j2)
                 K0_energies, K0_coefficients = _diagonalize(K0_transform.T @ H_unsym @ K0_transform, n_state)
                 parity_data.append((parity, K0_qn, K0_energies, K0_coefficients))
 
@@ -550,6 +671,7 @@ def build_TriatomBasis(
         jmax=j2max,
         tmax=tmax,
         exchange_parity=exchange_parity,
+        embedding=embedding,
         K0_available=K0_available,
         positive_K_available=positive_K_available,
         positive_K_blocks=positive_K_blocks,
@@ -580,6 +702,7 @@ def prepare_Triatom(
     energy_zero: float | None = None,
     matching_tolerance: float = 1.0e-8,
     Kmax: int | None = None,
+    embedding: Embedding = "bisector_z",
 ) -> TriatomBasis:
     r"""
     Prepare a contracted triatomic monomer basis from one physical monomer PES.
@@ -594,9 +717,12 @@ def prepare_Triatom(
         V_2(r_2) = V_ABC(r_1,eq, r_2, theta_1,eq)
 
     Here ``V_ABC`` and ``V_1``, ``V_2`` are in atomic units; ``r_1`` and
-    ``r_2`` are Radau lengths in bohr, and ``theta_1`` is in radians. The
+    ``r_2`` are radial lengths in bohr, and ``theta_1`` is in radians. The
     resulting one-dimensional Hamiltonians are
     ``h_i = -(2 m_i)^-1 d^2/dr_i^2 + V_i`` with ``m_1=m_A`` and ``m_2=m_C``.
+
+    In jacobi_z use R from A to C and r from the AC center of mass to B.
+    With M=m_A+m_C the radial masses instead are m_A*m_C/M and M*m_B/(M+m_B).
 
     Inputs:
         potential: TriatomPES | None - vectorized monomer PES mapping coordinates
@@ -614,6 +740,7 @@ def prepare_Triatom(
         j1max: int - maximum bending angular momentum
         j2max: int - maximum triatomic rotational angular momentum
         tmax: int - maximum retained contracted-state index
+        embedding: Embedding - monomer frame
         exchange_parity: int - A2B exchange parity, or 0 for ABC
         energy_zero: float | None - energy subtracted from every level; lowest
             level when None
@@ -644,8 +771,9 @@ def prepare_Triatom(
 
         return evaluate
 
-    dvr_1 = build_SineDVR(r[0][0], r[0][1], n_dvr[0], masses[0], reference_potential(0))
-    dvr_2 = build_SineDVR(r[1][0], r[1][1], n_dvr[1], masses[2], reference_potential(1))
+    mass_1, mass_2 = _radial_masses(masses, embedding)
+    dvr_1 = build_SineDVR(r[0][0], r[0][1], n_dvr[0], mass_1, reference_potential(0))
+    dvr_2 = build_SineDVR(r[1][0], r[1][1], n_dvr[1], mass_2, reference_potential(1))
     return build_TriatomBasis(
         potential=potential,
         dvr_1=dvr_1,
@@ -659,6 +787,7 @@ def prepare_Triatom(
         j2max=j2max,
         tmax=tmax,
         exchange_parity=exchange_parity,
+        embedding=embedding,
         energy_zero=energy_zero,
         matching_tolerance=matching_tolerance,
         Kmax=Kmax,

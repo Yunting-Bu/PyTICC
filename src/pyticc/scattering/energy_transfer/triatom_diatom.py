@@ -58,7 +58,7 @@ def _quadrature(
     cos_beta_X, beta_X_weights = gauss_legendre_dvr(-1.0, 1.0, n_beta_X)
     cos_beta_Y, beta_Y_weights = gauss_legendre_dvr(-1.0, 1.0, n_beta_Y)
 
-    if triatom.exchange_parity == 0:
+    if triatom.exchange_parity == 0 or triatom.embedding != "bisector_z":
         gamma_X, gamma_X_weights = _azimuth_grid(n_gamma_X, np.pi)
     else:
         gamma_X, gamma_X_weights = _azimuth_grid(n_gamma_X, 0.5 * np.pi, symmetry_factor=2.0)
