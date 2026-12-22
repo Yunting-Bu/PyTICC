@@ -1,0 +1,39 @@
+type = "A+BCD"
+atom = "Cl"
+triatom = ["H", "O", "H"]
+Jtot = 0
+system_parity = 1
+energies_cm = [300.0]
+
+[triatom_basis]
+r = [[1.2, 2.8], [1.2, 2.8]]
+n_dvr = [24, 24]
+n_podvr = [2, 2]
+vmax = [0, 0]
+equilibrium = [1.8, 1.8, 1.8325957145940461]  # bohr, bohr, radians
+embedding = "bisector_z"
+n_theta = 8
+j1max = 2
+j2max = 1
+tmax = 2
+exchange_parity = 1
+
+[pes]
+triatom_total = "../pes/h2o_pes.toml"
+path = "../pes/pes.toml"
+
+[channels]
+E_Y_cut_cm = 500.0
+
+[quadrature]
+n_theta_2 = 5
+n_phi = 6
+
+[potential_grid]
+radial_boundaries = [5.0, 7.0, 10.0]
+radial_half_steps = [0.25, 0.5]
+processes = 1
+
+[propagation]
+mode = "inelastic"
+device = "cpu"

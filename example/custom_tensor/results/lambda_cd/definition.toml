@@ -1,0 +1,5 @@
+basis = "HundCaseA"
+
+[operators]
+"p_distortion" = "-p_D/2 * anti(N**2, hc(E(-2)*T(2,N,S)[+2]))"
+"q_distortion" = "q_D/2 * anti(N**2, hc(E(-2)*T(2,N,N)[+2]))"

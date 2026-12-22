@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="117.5 0 500 500" role="img" aria-labelledby="name desc">
+  <title id="name">PyTICC</title>
+  <desc id="desc">Space-fixed and body-fixed axes for an atom and a diatom above the PyTICC wordmark. The two Cs represent scattered wavefronts, with incident plane waves on the right.</desc>
+  <g id="atom-diatom" fill="#482476">
+    <g fill="#7956AD">
+      <circle cx="498" cy="118" r="42"/>
+      <path d="M340 188A70 70 0 0 1 392.39 211.58" fill="none" stroke="#7956AD" stroke-width="9"/>
+      <path transform="translate(340 258) rotate(48.457)" d="M-5 0V-143L-14 -139L0 -166L14 -139L5 -143V0Z"/>
+    </g>
+    <path d="M334 258V68L321 73L340 36L359 73L346 68V258Z"/>
+    <path d="M258 220L422 296" stroke="#482476" stroke-width="21"/>
+    <circle cx="258" cy="220" r="42"/>
+    <circle cx="422" cy="296" r="42"/>
+  </g>
+  <g id="wordmark" transform="translate(201.225 353.3) scale(0.45)">
+    <g transform="translate(19 0)">
+    <g fill="#482476">
+      <path transform="translate(-19 0)" fill-rule="evenodd" d="M36 47H105C143 47 165 68 165 101C165 134 141 156 104 156H71V201H36ZM71 77V126H103C121 126 130 116 130 101C130 86 120 77 103 77Z"/>
+      <path d="M160 84H196L226 165L253 84H288L240 206C230 233 216 246 191 246C179 246 169 243 160 238L171 213C177 216 182 218 189 218C198 218 204 214 208 204Z"/>
+      <path d="M294 47H427V78H378V201H343V78H294Z"/>
+      <path d="M446 47H481V201H446Z"/>
+    </g>
+    <g fill="none" stroke="#7956AD" stroke-width="23">
+      <path d="M630.64 64.35A70 70 0 1 0 630.64 183.65"/>
+      <path d="M613.89 91.62A38 38 0 1 0 613.89 156.38"/>
+    </g>
+    <circle cx="594" cy="124" r="13.5" fill="#482476"/>
+    <path d="M638 92V156M659 92V156M680 92V156" fill="none" stroke="#7956AD" stroke-width="8" stroke-linecap="butt"/>
+    </g>
+  </g>
+</svg>

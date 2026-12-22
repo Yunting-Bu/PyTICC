@@ -293,7 +293,7 @@ def _check_solve_atom_triatom_completes_minimal_exact_calculation() -> None:
         return np.zeros(coordinates.shape[1])
 
     system = ticc.build_ScattSystem(
-        AtomSpec(),
+        ticc.prepare_atom(),
         triatom,
         Jtot=0,
         system_parity=1,

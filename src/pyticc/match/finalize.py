@@ -47,6 +47,7 @@ def finalize_scattering(
         asymptotic_transform=asymptotic_transform,
         L=L,
         Smat=Smat,
+        reduced_mass=float(reduced_mass),
     )
 
 
@@ -80,6 +81,10 @@ def finalize_reactive_scattering(
         surface_rho=propagation.surface_rho,
         radial_points=propagation.radial_points,
         energy_zero=float(energy_zero),
+        Jtot=int(basis.Jtot),
+        system_parity=int(basis.system_parity),
+        exchange_parity=int(basis.exchange_parity),
+        mass=(float(basis.mass[0]), float(basis.mass[1]), float(basis.mass[2])),
     )
 
 

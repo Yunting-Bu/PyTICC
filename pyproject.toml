@@ -7,20 +7,25 @@ authors = [{ name = "Yunting-Bu", email = "byt@smail.nju.edu.cn" }]
 requires-python = ">=3.11"
 dependencies = [
     "jax>=0.4.30",
-    "numpy>=1.26",
+    "numpy>=2.0",
     "loguru>=0.7",
-    "scipy>=1.13",
+    "scipy>=1.15",
+    "tomli-w>=1.0",
     "sympy>=1.14.0",
 ]
 
 [project.scripts]
-pyticc = "pyticc.__main__:main"
+pyticc = "pyticc.cli:main"
 
 [project.optional-dependencies]
 fortran = ["meson>=1.1", "ninja>=1.11"]
 examples = ["matplotlib>=3.8"]
+ui = ["pyticc-ui"]
 cuda12 = ["jax[cuda12]>=0.4.30; sys_platform == 'linux'"]
 cuda13 = ["jax[cuda13]>=0.4.30; sys_platform == 'linux'"]
+
+[tool.uv.sources]
+pyticc-ui = { path = "ui", editable = true }
 
 [tool.uv]
 conflicts = [

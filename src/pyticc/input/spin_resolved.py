@@ -30,7 +30,7 @@ from pyticc.spin import (
     HFSConstants,
     NuclearSpinSpec,
     SpinMonomerBasis,
-    prepare_atom_monomer,
+    prepare_atom,
     prepare_diatom_monomer,
 )
 from pyticc.system import ChannelSpec, ScattSystem, build_ScattSystem, element_masses_au, reduced_mass
@@ -116,7 +116,7 @@ def _terms(values: TomlTable, base: Path, *bases: str):
 
 def _build_atom(values: TomlTable, base: Path) -> SpinMonomerBasis:
     terms = _terms(values, base, "atom_fs", "atom_hfs")
-    return prepare_atom_monomer(
+    return prepare_atom(
         two_L=int(required(values, "two_L")),
         two_S=int(required(values, "two_S")),
         atom_parity=int(required(values, "atom_parity")),

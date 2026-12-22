@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from .cache import basis_key, fingerprint, load_grid, save_grid
-from .config import Project, literal, save_project, write_json
+from .cache import basis_key, fingerprint
+from .config import Project, literal, write_toml
 from .energy import summary, total_energies
 from .monomers import atomic_masses, prepare_monomer, species_name
 from .providers import load_potential
@@ -53,45 +52,46 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
     if project.system == "A+BC_Delves" and not np.isfinite(read("E_Y_cut")):
         raise ValueError("Delves requires a finite channel maximum energy in cm-1 to construct its asymptotic basis.")
 
-    if project.system == "hyperfine":
-        return ticc.build_spin_channels(
-            monomers["X"],
-            monomers["Y"],
-            twice_angular_momentum(values["J"]),
-            read("system_parity"),
-            E_X_cut=read("E_X_cut") * ticc.CM2AU,
-            E_Y_cut=read("E_Y_cut") * ticc.CM2AU,
-            two_K_cut=read("two_K_cut"),
-            molecule_exchange=read("molecule_exchange"),
-        )
+    spin = "fine_structure" in project.system or project.system in ("A+BC_both_fs", "hyperfine")
     electric = project.system == "A+BC_electric"
     channel_keys = () if electric else ("vmin_X", "vmin_Y", "exchange_parity_X", "exchange_parity_Y", "K_cut")
+    if spin:
+        channel_keys = () if project.system == "hyperfine" else ("K_cut",)
     channel_kwargs = {key: read(key) for key in channel_keys}
+    if project.system == "hyperfine" and (cut := read("two_K_cut")) is not None:
+        if not isinstance(cut, int) or cut < 0:
+            raise ValueError("2K cutoff must be a nonnegative integer")
+        # Physical K has the same integer/half-integer parity as J.
+        channel_kwargs["K_cut"] = (cut + 1) // 2 if twice_angular_momentum(values["J"]) % 2 and cut % 2 else cut // 2
     channel_kwargs.update(E_X_cut=read("E_X_cut") * ticc.CM2AU, E_Y_cut=read("E_Y_cut") * ticc.CM2AU)
-    approximation = values["approx"].strip()
+    approximation = "exact" if electric or project.system in ("A+BC_Delves", "hyperfine") else values["approx"].strip()
     if not approximation:
-        if electric or project.system == "A+BC_Delves":
-            approximation = "exact"
-        else:
-            raise ValueError("Channels: Approximation is required. Select exact, cs or nncc.")
+        raise ValueError("Channels: Approximation is required. Select exact, cs or nncc.")
     kwargs = {
         "channel": ticc.ChannelSpec(**channel_kwargs),
         "system_parity": None if electric else read("system_parity"),
         "approx": ticc.Approx(approximation),
         "K_delta": read("K_delta") if approximation == "nncc" else 1,
     }
-    if "fine_structure" in project.system or "both_fs" in project.system:
-        kwargs.update(two_J=twice_angular_momentum(values["J"]), dd_ele_ele_coeff=read("magnetic_dipole_coefficient"))
+    if spin:
+        kwargs.update(two_J=twice_angular_momentum(values["J"]))
+        if project.system != "hyperfine":
+            kwargs.update(dd_ele_ele_coeff=read("magnetic_dipole_coefficient"))
         if project.system == "A+BC_fine_structure" and isinstance(monomers["X"], ticc.AtomSpec):
             monomers = {**monomers, "X": ticc.prepare_structureless_atom()}
     elif project.system == "A+BC_electric":
-        kwargs.update(M=read("M"), lmax=read("lmax"))
+        projection = 2 * float(read("M"))
+        if not projection.is_integer():
+            raise ValueError("M must be an integer or half-integer")
+        kwargs.update(two_M=int(projection), lmax=read("lmax"))
+        if isinstance(monomers["X"], ticc.AtomSpec):
+            monomers = {**monomers, "X": ticc.prepare_atom()}
     else:
         doubled = twice_angular_momentum(values["J"])
         if doubled % 2:
             raise ValueError("This system requires integer total J")
         kwargs["Jtot"] = doubled // 2
-    if project.system.startswith("AB+CD"):
+    if project.system.startswith("AB+CD") or project.system == "hyperfine":
         kwargs["molecule_exchange"] = read("molecule_exchange")
     if project.system == "A+BC_Delves":
         kwargs.update(jmax=read("jmax"), total_potential=potential)
@@ -105,7 +105,7 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
     if not isinstance(extra, dict) or extra.keys() & kwargs.keys():
         raise ValueError("Additional system arguments must be a dictionary without duplicate dedicated fields")
     system = ticc.build_ScattSystem(monomers["X"], monomers.get("Y"), **kwargs, **extra)
-    expected_type = "spin_resolved" if ("fine_structure" in project.system or "both_fs" in project.system) else project.system
+    expected_type = "spin_resolved" if spin else project.system
     if system.scattering_type.value != expected_type:
         raise ValueError(f"Prepared monomers imply {system.scattering_type.value}, but the selected system is {project.system}")
     return system
@@ -121,11 +121,11 @@ def entrance_reference(project: Project, monomers: dict[str, Any], basis: Any) -
                 "For Delves collision energies, build channels and select an arrangement entrance state; total-energy input is also available"
             )
         return sum(lowest_level(monomer) for monomer in monomers.values())
-    selected = json.loads(project.get("energy", "entrance_key") or "{}")
-    if selected.get("basis_key") != basis_key(project):
+    selected, _, identity = project.get("energy", "entrance_key").partition(":")
+    if selected != basis_key(project):
         raise ValueError("The entrance selection belongs to another basis. Build channels and select the entrance again.")
     for record in channel_records(basis):
-        if record["key"] == selected.get("key"):
+        if record["key"] == identity:
             return record["threshold"]
     raise ValueError("The selected entrance state is absent from the current basis")
 
@@ -134,15 +134,28 @@ def run_project(project: Project, target: str, directory: Path, stage: Callable[
     """Execute explicit stages in a worker and save reviewable artifacts throughout."""
     import pyticc as ticc
 
+    if project.native is not None:
+        from .native import edited_input
+
+        stage("input", "Running PyTICC input")
+        snapshot = directory / "input.toml"
+        write_toml(snapshot, edited_input(project))
+        result = ticc.run(snapshot, base_dir=project.base_dir)
+        stage("results", "Saving core reports")
+        reports = {}
+        metadata = save_result(result, directory, reports)
+        artifacts = {"system": project.system, "reports": reports, "result": metadata}
+        write_toml(directory / "artifacts.toml", artifacts)
+        return artifacts
+
     if project.system not in SYSTEMS:
         raise ValueError(f"Unsupported system: {project.system}")
     reports: dict[str, str] = {}
     artifacts: dict[str, Any] = {"reports": reports, "system": project.system, "monomers": {}, "basis_key": basis_key(project)}
 
     def checkpoint() -> None:
-        write_json(directory / "artifacts.json", artifacts)
+        write_toml(directory / "artifacts.toml", artifacts)
 
-    save_project(project, directory / "project.toml")
     stage("pes", "Loading / compiling potential")
     bundle = load_potential(project)
     try:
@@ -165,7 +178,7 @@ def run_project(project: Project, target: str, directory: Path, stage: Callable[
             return artifacts
         stage("channels", "Constructing scattering channels")
         system = build_system(project, monomers, masses, bundle.potential)
-        basis = system if project.system == "hyperfine" else system.basis
+        basis = system.basis
         report_basis = basis
         if project.system == "A+BC_Delves":
             from pyticc.match.delves import DelvesAsymptoticBasis
@@ -178,7 +191,7 @@ def run_project(project: Project, target: str, directory: Path, stage: Callable[
         if project.system == "A+BC_Delves":
             save_text_report(directory, "Arrangement levels", "arrangements.txt", ticc.report.channels(report_basis), reports)
         checkpoint()
-        if target == "channels" or project.system == "hyperfine":
+        if target == "channels":
             return artifacts
         stage("grid", "Preparing radial and potential grids")
         boundaries = literal(project.get("grid", "boundaries"))
@@ -196,16 +209,23 @@ def run_project(project: Project, target: str, directory: Path, stage: Callable[
             stage("grid", "Checking PES and grid compatibility")
             key = fingerprint(project, monomers)
             cache_directory = project.path(project.get("grid", "directory"))
+            archive = cache_directory / f"{key}.ptg"
             if project.get("grid", "source") == "read":
                 stage("grid", "Reading compatible potential grid")
-                grid = load_grid(cache_directory, key)
+                if not archive.is_file():
+                    raise ValueError("No compatible .ptg archive found. Generate and save this grid first.")
+                grid = ticc.load_potential_grid(archive)
             else:
                 stage("grid", "Evaluating potential at radial points")
                 kwargs = {name: literal(project.get("quadrature", name)) for name in SYSTEMS[project.system].quadrature}
-                grid = ticc.prepare_potential(system, boundaries, half_steps, processes=literal(project.get("grid", "processes")), **kwargs)
-                if literal(project.get("grid", "save")):
-                    stage("grid", "Saving potential grid")
-                    save_grid(grid, cache_directory, key)
+                grid = ticc.prepare_potential(
+                    system,
+                    boundaries,
+                    half_steps,
+                    processes=literal(project.get("grid", "processes")),
+                    storage=archive if literal(project.get("grid", "save")) else None,
+                    **kwargs,
+                )
             artifacts["grid"] = {
                 "kind": "PotentialGrid",
                 "sectors": len(grid.sectors),
@@ -238,6 +258,7 @@ def run_project(project: Project, target: str, directory: Path, stage: Callable[
                 device=project.get("propagation", "device"),
                 memory_mb=literal(project.get("propagation", "memory_mb")),
                 print_verbose=True,
+                inelastic_boundary=project.get("propagation", "inelastic_boundary") or "auto",
             ),
         )
         stage("results", "Saving S matrices and core reports")

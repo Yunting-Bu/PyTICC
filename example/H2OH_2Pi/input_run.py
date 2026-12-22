@@ -1,19 +1,17 @@
 from pathlib import Path
 
-from model import h2_potential, interaction, oh_potential
-
 import pyticc as ticc
 
 
 def main() -> None:
-    """Run H2 + OH(2Pi) from the TOML system and electronic-order input."""
-    pes = ticc.SpinResolvedPES(
-        interaction=interaction,
-        monomer_X=h2_potential,
-        monomer_Y=oh_potential,
-    )
-    result = ticc.run(Path(__file__).with_name("input.toml"), pes=pes)
-    print(ticc.report.smatrix(result))
+    input_file = Path(__file__).resolve().parent / "parameter/input.toml"
+
+    # Run the calculation from the TOML input.
+    result = ticc.run(source=input_file)
+
+    # Inspect the scattering result.
+    print(ticc.report.open_closed(basis=result.basis, energies=result.Etot))
+    print(ticc.report.smatrix(result=result, energy_indices=0))
 
 
 if __name__ == "__main__":

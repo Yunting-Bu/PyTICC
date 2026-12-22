@@ -1,0 +1,20 @@
+type = "ABC"
+triatom = ["C", "C", "C"]
+
+[pes]
+model = "../pes/model.py"
+triatom = "potential"
+
+[triatom_basis]
+r = [[1.95, 3.05], [1.95, 3.05]]
+n_dvr = [100, 100]
+n_podvr = [5, 5]
+vmax = [4, 4]
+equilibrium = [2.445248913482008, 2.445248913482008, 3.141592653589793]
+embedding = "bisector_x"
+n_theta = 100
+j1max = 20
+j2max = 0
+tmax = 24
+exchange_parity = 1
+energy_zero = 0.0

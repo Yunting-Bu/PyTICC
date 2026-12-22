@@ -139,6 +139,7 @@ def solve(
             energies,
             propagation,
             timing=Timing(wall_seconds=perf_counter() - wall_start, cpu_seconds=process_time() - cpu_start),
+            reduced_mass=hamiltonian.reduced_mass,
         )
 
     if approximation is Approx.EXACT:
@@ -177,6 +178,7 @@ def solve(
             Etot=energies,
             approx=approximation,
             blocks=tuple(matched_blocks),
+            reduced_mass=float(hamiltonian.reduced_mass),
         )
 
     timing = Timing(wall_seconds=perf_counter() - wall_start, cpu_seconds=process_time() - cpu_start)
@@ -237,6 +239,7 @@ def _empty_scattering_result(
     energies: NDArray[np.float64],
     propagation: Propagation,
     timing: Timing | None = None,
+    reduced_mass: float | None = None,
 ) -> ScatteringResult:
     empty_logD = (
         np.empty((energies.size, 0, 0), dtype=np.complex128) if propagation.mode == "capture" else np.empty((energies.size, 0, 0), dtype=np.float64)
@@ -249,4 +252,5 @@ def _empty_scattering_result(
         L=np.empty(0),
         Smat=tuple(np.empty((0, 0), dtype=np.complex128) for _ in energies),
         timing=timing or Timing(wall_seconds=0.0, cpu_seconds=0.0),
+        reduced_mass=None if reduced_mass is None else float(reduced_mass),
     )

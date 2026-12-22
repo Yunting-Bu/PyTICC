@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -19,10 +18,11 @@ class Project:
 
     Members:
         name: str - user-visible calculation name.
-        system: str - PyTICC scattering type or preparation-only hyperfine mode.
+        system: str - PyTICC geometry, staged workflow or offline archive.
         workspace: Path | None - explicitly selected base directory; None in a new project.
         sections: dict - explicit text values grouped by scientific responsibility.
         source: Path | None - last saved UI project file.
+        native: dict | None - original typed PyTICC input, independent of form edits.
     """
 
     name: str
@@ -30,6 +30,7 @@ class Project:
     workspace: Path | None
     sections: dict[str, dict[str, str]] = field(default_factory=dict)
     source: Path | None = None
+    native: dict[str, Any] | None = None
 
     def get(self, section: str, key: str, default: str = "") -> str:
         """Return one editable value without implicit unit conversion."""
@@ -63,10 +64,18 @@ class Project:
 
     def to_dict(self) -> dict[str, Any]:
         """Return the versioned, serializable project representation."""
-        return {
-            "ui": {"version": 1, "name": self.name, "system": self.system, "workspace": str(self.workspace) if self.workspace else ""},
-            **self.sections,
-        }
+        ui = {"version": 1, "name": self.name, "system": self.system, "workspace": str(self.workspace) if self.workspace else ""}
+        if self.native is not None:
+            from .native import edited_input
+
+            return {
+                "ui": {**ui, "version": 2},
+                "input": edited_input(self),
+                "output": self.sections["output"],
+                "analysis": self.sections.get("analysis", {}),
+                "generator": self.sections.get("generator", {}),
+            }
+        return {"ui": ui, **self.sections}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], source: Path | None = None) -> Project:
@@ -74,13 +83,22 @@ class Project:
         from .schema import SYSTEMS, default_project, new_project
 
         ui = data["ui"]
-        if ui.get("version") != 1:
+        if not isinstance(ui, dict) or not all(isinstance(ui.get(key), str) for key in ("workspace", "system", "name")):
+            raise ValueError("Invalid UI project header")
+        if ui.get("version") not in (1, 2):
             raise ValueError("Unsupported PyTICC UI project version")
-        if ui.get("system") not in (*SYSTEMS, ""):
+        if ui["version"] == 1 and ui["system"] not in (*SYSTEMS, "", "Archive"):
             raise ValueError(f"Unsupported system: {ui.get('system')}")
         workspace = Path(ui["workspace"]).expanduser() if ui["workspace"] else None
         if workspace is not None and not workspace.is_absolute():
             workspace = ((source.parent if source else Path.cwd()) / workspace).resolve()
+        if ui["version"] == 2 or ui["system"] == "Archive":
+            from .native import system_name
+
+            native = data.get("input") if ui["version"] == 2 else None
+            system = system_name(native) if ui["version"] == 2 else "Archive"
+            sections = {name: data[name] for name in ("output", "analysis", "generator") if name in data}
+            return cls(ui["name"], system, workspace, sections, source, native)
         sections = default_project(str(ui["system"]), workspace).sections if ui["system"] else new_project().sections
         for name, values in data.items():
             if name == "ui":
@@ -91,6 +109,8 @@ class Project:
             if "two_j_values" in values and "two_jmax" not in values:
                 sections[name]["two_jmax"] = ""
         project = cls(str(ui["name"]), str(ui["system"]), workspace, sections, source)
+        if project.get("energy", "entrance_key").lstrip().startswith("{"):
+            project.set("energy", "entrance_key", "")
         _upgrade_rotational_cutoffs(project)
         return project
 
@@ -135,111 +155,50 @@ def save_project(project: Project, path: Path) -> None:
     """Atomically save an editable TOML project."""
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        temporary.write_text(tomli_w.dumps(project.to_dict()), encoding="utf-8")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_toml(path, project.to_dict())
     project.source = path
 
 
 def load_project(path: Path) -> Project:
-    """Load a UI project or import a legacy PyTICC TOML calculation."""
+    """Open a staged project, a native calculation or an offline archive."""
     path = path.expanduser().resolve()
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    if path.is_dir():
+        path = path / "parameter/input.toml" if (path / "parameter/input.toml").exists() else path / "input.toml"
+    if path.suffix.lower() == ".ptsm":
+        if not path.is_file():
+            raise ValueError(f"Missing S-matrix archive: {path}")
+        return Project(path.stem, "Archive", path.parent, {"output": {"directory": "outputs"}, "analysis": {"archive": str(path)}})
+    data = read_toml(path)
     if "ui" in data:
         return Project.from_dict(data, path)
     return import_input(data, path)
 
 
 def import_input(data: dict[str, Any], source: Path) -> Project:
-    """Translate the existing TOML front end into editable UI sections."""
-    from .schema import default_project
+    """Keep the entire input tree, including arrays of plugin tables."""
+    from .native import system_name
 
-    system = str(data.get("type", "auto"))
-    if system == "auto":
-        system = "AB+CD" if "diatom_X" in data else "A+BC"
-    fs = data.get("fine_structure", {})
-    if "atom_X" in fs:
-        system = "A+B_fine_structure"
-    elif "diatom_X" in fs:
-        system = "AB+CD_fine_structure"
-    elif "atom" in fs and "diatom" in fs:
-        system = "A+BC_both_fs"
-    elif "electric" in data:
-        system = "A+BC_electric"
-    elif fs and system in ("A+BC", "A+BC_fine_structure"):
-        system = "A+BC_fine_structure"
-    project = default_project(system, source.parent)
-    project.name = source.parent.name
-    for key in ("Jtot", "two_J", "system_parity", "M", "lmax", "jmax", "magnetic_dipole_coefficient", "molecule_exchange"):
-        if key in data:
-            if key == "two_J":
-                project.set("channels", "J", str(data[key] / 2))
-            else:
-                project.set("channels", "J" if key == "Jtot" else key, repr(data[key]))
-    for name in ("pes", "quadrature"):
-        for key, value in data.get(name, {}).items():
-            mapped = "directory" if key == "path" and name == "pes" else key
-            project.set(name, mapped, repr(value) if isinstance(value, list | bool | dict) else str(value))
-    for name, symbol in (("X", "diatom_X"), ("Y", "diatom_Y")):
-        if symbol in data:
-            project.set(f"monomer_{name}", "elements", repr(data[symbol]))
-        for key, value in data.get(f"basis_{name}", {}).items():
-            project.set(f"monomer_{name}", key, repr(value))
-    if "atom" in data and isinstance(data["atom"], str):
-        project.set("monomer_X", "elements", repr([data["atom"]]))
-    if "diatom" in data:
-        project.set("monomer_Y", "elements", repr(data["diatom"]))
-    for key, value in data.get("basis", {}).items():
-        project.set("monomer_Y", key, repr(value))
-    if "electric" in data:
-        electric = data["electric"]
-        project.set("monomer_Y", "electric_strength", str(electric.get("strength_au", 0.0)))
-        project.set("monomer_Y", "response", str(electric.get("response_csv", "response.csv")))
-        for key in ("M", "lmax"):
-            project.set("channels", key, project.get("monomer_Y", key, str(data.get(key, 0))))
-        project.set("monomer_Y", "M", str(data.get("M", 0)))
-    if "reduced_mass_amu" in data:
-        project.set("channels", "reduced_mass_amu", str(data["reduced_mass_amu"]))
-    for key, value in data.get("channels", {}).items():
-        mapped = key.replace("_cut_cm", "_cut")
-        project.set("channels", mapped, "None" if value == "none" else repr(value))
-    for key, value in data.get("propagation", {}).items():
-        project.set("propagation", "memory_mb" if key == "memory_limit_mb" else key, repr(value) if not isinstance(value, str) else value)
-    for key, value in data.get("approximation", {}).items():
-        project.set("channels", "approx" if key == "method" else key, str(value))
-    for key, value in data.get("potential_grid", {}).items():
-        project.set("grid", {"radial_boundaries": "boundaries", "radial_half_steps": "half_steps"}.get(key, key), repr(value))
-    if "energies_cm" in data:
-        value = data["energies_cm"]
-        project.set("energy", "kind", "total")
-        project.set("energy", "unit", "cm-1")
-        project.set("energy", "source", "file" if isinstance(value, str) else "values")
-        project.set("energy", "file" if isinstance(value, str) else "values", value if isinstance(value, str) else repr(value))
-    for monomer, table in (
-        ("X", fs.get("atom_X", fs.get("atom", fs.get("diatom_X", {})))),
-        ("Y", fs.get("atom_Y", fs.get("diatom", fs.get("diatom_Y", {})))),
-    ):
-        for key, value in table.items():
-            key = {"constants_csv": "constants", "energy_unit": "level_unit", "energy_zero_au": "energy_zero"}.get(key, key)
-            project.set(f"monomer_{monomer}", key, repr(value) if not isinstance(value, str) else value)
-    if system == "A+BC_fine_structure" and not any(key in fs for key in ("atom", "diatom", "diatom_X", "atom_X")):
-        for key, value in fs.items():
-            project.set("monomer_Y", "constants" if key == "constants_csv" else key, repr(value) if not isinstance(value, str) else value)
-    if system == "A+BC_diabatic":
-        project.set("monomer_Y", "n_state", project.get("pes", "n_state", "2"))
-    _upgrade_rotational_cutoffs(project)
-    return project
+    base = source.parent
+    example = base.name == "parameter"
+    name = base.parent.name if example else source.stem
+    output = "../results/pyticc-ui" if example else "outputs"
+    return Project(name, system_name(data), base, {"output": {"directory": output}}, native=data)
 
 
-def write_json(path: Path, values: Any) -> None:
-    """Atomically write a JSON status or metadata file."""
+def read_toml(path: Path) -> dict[str, Any]:
+    """Read one complete TOML document."""
+    with path.open("rb") as stream:
+        return tomllib.load(stream)
+
+
+def write_toml(path: Path, values: dict[str, Any]) -> None:
+    """Replace a TOML snapshot atomically, omitting unset status fields."""
+    if path.suffix.lower() != ".toml":
+        raise ValueError("Use a .toml filename")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        temporary.write_text(json.dumps(values, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        temporary.write_text(tomli_w.dumps({key: value for key, value in values.items() if value is not None}), encoding="utf-8")
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)

@@ -61,10 +61,9 @@ def prepare_triatom_diatom_cartesian_extension(
     wrapper: Path,
     *,
     lapack: bool = False,
-    legacy: bool = False,
 ) -> tuple[str, Path]:
     """Return a cached or newly compiled Cartesian ``ABC+DE`` PES extension."""
-    return _prepare_extension(sources, wrapper, "triatom_diatom_cartesian", lapack, legacy)
+    return _prepare_extension(sources, wrapper, "triatom_diatom_cartesian", lapack)
 
 
 # ----------------------------------------------------------------------------------------
@@ -73,16 +72,15 @@ def _prepare_extension(
     wrapper: Path,
     abi: PESABI,
     lapack: bool,
-    legacy: bool = False,
 ) -> tuple[str, Path]:
     """Compile one scalar, diabatic, or total Fortran PES ABI."""
     routines = _find_routines(wrapper, abi)
     compiler_selection = os.environ.get("FC", "auto")
-    module_name = f"pyticc_pes_{_source_digest(sources, wrapper, abi, lapack=lapack, legacy=legacy, compiler=compiler_selection)[:12]}"
+    module_name = f"pyticc_pes_{_source_digest(sources, wrapper, abi, lapack=lapack, compiler=compiler_selection)[:12]}"
     build_dir = _cache_dir() / module_name
     extension = _find_extension(build_dir, module_name)
     if extension is None:
-        extension = _compile_extension(build_dir, module_name, sources, wrapper, routines, abi, _require_build_tools(), lapack, legacy)
+        extension = _compile_extension(build_dir, module_name, sources, wrapper, routines, abi, _require_build_tools(), lapack)
     return module_name, extension
 
 
@@ -106,7 +104,6 @@ def _source_digest(
     abi: PESABI = "scalar",
     *,
     lapack: bool = False,
-    legacy: bool = False,
     compiler: str = "auto",
 ) -> str:
     """Hash PES sources and the active Python/NumPy runtime for cache invalidation."""
@@ -116,7 +113,6 @@ def _source_digest(
         digest.update(path.read_bytes())
     digest.update(abi.encode())
     digest.update(f"lapack={lapack}".encode())
-    digest.update(f"legacy={legacy}".encode())
     digest.update(f"compiler={compiler}".encode())
     digest.update(sys.version.encode())
     digest.update(np.__version__.encode())
@@ -318,7 +314,6 @@ def _compile_extension(
     abi: PESABI,
     compiler: str,
     lapack: bool,
-    legacy: bool,
 ) -> Path:
     """Compile a Fortran PES extension with f2py/Meson and return its shared library."""
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -326,8 +321,7 @@ def _compile_extension(
     signature.write_text(_f2py_signature(module_name, routines, abi))
     include_directories = tuple(dict.fromkeys(path.parent for path in (*sources, wrapper)))
     include_flags = " ".join(f"-I{directory}" for directory in include_directories)
-    legacy_flags = _legacy_fortran_flags(compiler, legacy)
-    compiler_flags = " ".join(part for part in ("-O3", legacy_flags, include_flags) if part)
+    compiler_flags = f"-O3 {include_flags}"
     command = [
         sys.executable,
         "-m",
@@ -343,12 +337,12 @@ def _compile_extension(
     ]
     dependencies, link_args = _lapack_options(compiler, lapack)
     result = _run_f2py(command, build_dir, compiler, dependencies, link_args)
-    build_attempts = [_build_configuration(compiler, lapack, legacy, dependencies, link_args) + result.stdout]
+    build_attempts = [_build_configuration(compiler, lapack, dependencies, link_args) + result.stdout]
     if result.returncode != 0 and dependencies == ("lapack",):
         dependencies = ()
         link_args = _lapack_fallback_link_args()
         result = _run_f2py(command, build_dir, compiler, dependencies, link_args)
-        build_attempts.append(_build_configuration(compiler, lapack, legacy, dependencies, link_args) + result.stdout)
+        build_attempts.append(_build_configuration(compiler, lapack, dependencies, link_args) + result.stdout)
     build_log = build_dir / "build.log"
     build_log.write_text("\n\n===== LAPACK fallback build =====\n\n".join(build_attempts))
     extension = _find_extension(build_dir, module_name)
@@ -372,6 +366,10 @@ def _run_f2py(
     for dependency in dependencies:
         build_command.extend(("--dep", dependency))
     environment = os.environ.copy()
+    executable_dir = str(Path(sys.executable).parent)
+    current_path = environment.get("PATH", "")
+    if executable_dir not in current_path.split(os.pathsep):
+        environment["PATH"] = f"{executable_dir}{os.pathsep}{current_path}" if current_path else executable_dir
     environment["FC"] = compiler
     if link_args:
         environment["LDFLAGS"] = " ".join((*environment.get("LDFLAGS", "").split(), *link_args))
@@ -390,7 +388,6 @@ def _run_f2py(
 def _build_configuration(
     compiler: str,
     lapack: bool,
-    legacy: bool,
     dependencies: tuple[str, ...],
     link_args: tuple[str, ...],
 ) -> str:
@@ -398,21 +395,9 @@ def _build_configuration(
     return (
         f"compiler={compiler}\n"
         f"lapack={str(lapack).lower()}\n"
-        f"legacy={str(legacy).lower()}\n"
         f"dependencies={','.join(dependencies) or 'none'}\n"
         f"link_args={' '.join(link_args) or 'none'}\n\n"
     )
-
-
-# ----------------------------------------------------------------------------------------
-def _legacy_fortran_flags(compiler: str, legacy: bool) -> str:
-    """Return compatibility flags for permissive legacy GNU Fortran sources."""
-    if not legacy:
-        return ""
-    compiler_name = Path(compiler).stem.lower()
-    if compiler_name == "gfortran":
-        return "-std=legacy -fallow-argument-mismatch"
-    return ""
 
 
 # ----------------------------------------------------------------------------------------

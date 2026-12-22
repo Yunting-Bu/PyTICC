@@ -14,7 +14,7 @@ class System:
     """Supported calculation and its monomer types.
 
     Members:
-        name: str - public scattering type or preparation-only identifier.
+        name: str - staged calculation identifier.
         kinds: tuple - X/Y monomer kinds; None means no separate Y object.
         labels: tuple - physical X/Y arrangement labels.
         quadrature: tuple - supported angular-grid keyword arguments.
@@ -33,13 +33,13 @@ SYSTEMS = {
         System("AB+CD", ("Diatom", "Diatom"), ("AB", "CD"), ("n_theta_X", "n_theta_Y", "n_phi")),
         System("A+BCD", ("Atom", "Triatom"), ("A", "BCD"), ("n_theta_1", "n_theta_2", "n_phi")),
         System("A+BC_diabatic", ("Atom", "Diabatic diatom"), ("A", "BC"), ("n_theta",)),
-        System("A+BC_electric", ("Atom", "Electric diatom"), ("A", "BC"), ("n_theta_r", "n_theta_R", "n_delta", "delta_symmetry")),
+        System("A+BC_electric", ("Atom", "Electric diatom"), ("A", "BC"), ("n_theta",)),
         System("A+BC_fine_structure", ("Atom", "FS diatom"), ("A", "BC"), ("n_theta",)),
         System("A+B_fine_structure", ("FS atom", "FS atom"), ("A", "B"), ()),
         System("A+BC_both_fs", ("FS atom", "FS diatom"), ("A", "BC"), ("n_theta",)),
         System("AB+CD_fine_structure", ("FS diatom", "FS diatom"), ("AB", "CD"), ("n_theta_X", "n_theta_Y", "n_phi")),
         System("A+BC_Delves", ("Delves", None), ("A,B,C", ""), ()),
-        System("hyperfine", ("HFS diatom", "HFS diatom"), ("AB", "CD"), ()),
+        System("hyperfine", ("HFS diatom", "HFS diatom"), ("AB", "CD"), ("n_theta_X", "n_theta_Y", "n_phi")),
     )
 }
 
@@ -56,6 +56,7 @@ class Field:
         directory: bool - whether the picker selects a directory.
         placeholder: str - empty-input explanation, without assigning a value.
         hint: str - persistent help displayed below the control.
+        group: str - optional TOML table heading.
     """
 
     section: str
@@ -66,6 +67,7 @@ class Field:
     directory: bool = False
     placeholder: str = ""
     hint: str = ""
+    group: str = ""
 
 
 def monomer_defaults(kind: str, side: str) -> dict[str, str]:
@@ -118,7 +120,7 @@ def monomer_defaults(kind: str, side: str) -> dict[str, str]:
         "j1max": "2",
         "j2max": "1",
         "tmax": "2",
-        "parity_block_sign": "1",
+        "embedding": "bisector_z",
         "exchange_parity": "0",
         "matching_tolerance": "1e-8",
         "Kmax": "None",
@@ -129,6 +131,8 @@ def monomer_defaults(kind: str, side: str) -> dict[str, str]:
         "two_f_values": "None",
         "nuclear_exchange": "0",
     }
+    if kind == "Electric diatom":
+        values.update(two_S="0", two_lambda_abs="0", two_jmax="4", constants="")
     if kind == "FS atom":
         values.update(two_S="2", energy_zero="0.0")
     if kind in ("FS diatom", "HFS diatom"):
@@ -249,7 +253,7 @@ def _energy_zero_field(section: str, kind: str) -> Field:
     reference = {
         "Diatom": "the v=0, j=0 level",
         "Diabatic diatom": "the v=0, j=0 level of the first electronic state",
-        "Electric diatom": "the lowest m=0 field-dressed level",
+        "Electric diatom": "the core field-dressed reference",
         "Triatom": "the J=0 ground level",
         "FS atom": "the lowest supplied atomic level",
         "FS diatom": "the lowest retained fine-structure level",
@@ -267,6 +271,16 @@ def _energy_zero_field(section: str, kind: str) -> Field:
 
 def fields(project: Project, step: int, side: str = "X") -> list[Field]:
     """Return applicable controls for one workflow step."""
+    if step == 6:
+        from .analysis import analysis_fields
+
+        return analysis_fields(project)
+    if project.system == "Archive":
+        return [Field("output", "directory", "Result directory", path=True, directory=True)]
+    if project.native is not None:
+        from .native import native_fields
+
+        return native_fields(project, step)
     result = []
     for field in _fields(project, step, side):
         placeholder, hint = field_help(field.section, field.key, project.get(field.section, "kind"), project.system)
@@ -384,12 +398,11 @@ def _fields(project: Project, step: int, side: str) -> list[Field]:
             f(section, "n_podvr", "n_podvr"),
             f(section, "vmax", "vmax"),
         ]
-        if kind == "Electric diatom":
-            values = [value for value in values if value.key != "vmax"]
         if kind == "Triatom":
-            keys = ("equilibrium", "n_theta", "j1max", "j2max", "tmax", "parity_block_sign", "exchange_parity", "matching_tolerance", "Kmax")
+            values += [f(section, "embedding", "Embedding", ("bisector_z", "bisector_x", "jacobi_z"))]
+            keys = ("equilibrium", "n_theta", "j1max", "j2max", "tmax", "exchange_parity", "matching_tolerance", "Kmax")
             values += [f(section, key, key + (" (bohr, bohr, rad)" if key == "equilibrium" else "")) for key in keys]
-        elif kind in ("FS diatom", "HFS diatom"):
+        elif kind in ("FS diatom", "HFS diatom", "Electric diatom"):
             legacy = project.get(section, "two_j_values") if not project.get(section, "two_jmax").strip() else ""
             hint = (
                 f"Saved explicit 2j selection: {legacy}. Set two_jmax to replace it with a continuous range."
@@ -415,9 +428,8 @@ def _fields(project: Project, step: int, side: str) -> list[Field]:
             values += [f(section, "jmax", "jmax")]
             if kind == "Diabatic diatom":
                 values += [f(section, "n_state", "Electronic state count")]
-            if kind == "Electric diatom":
-                values += [f(section, "response", "Electric-response CSV", path=True)]
-                values += [f(section, key, key + (" (au)" if key == "electric_strength" else "")) for key in ("electric_strength", "M", "lmax")]
+        if kind == "Electric diatom":
+            values += [f(section, "response", "Electric-response CSV", path=True), f(section, "electric_strength", "Electric field (au)")]
         return values + [_energy_zero_field(section, kind), f(section, "extra", "Additional API keyword arguments")]
     if step == 2:
         values = [
@@ -443,7 +455,7 @@ def _fields(project: Project, step: int, side: str) -> list[Field]:
             ]
         keys = ["K_cut", "vmin_X", "vmin_Y", "exchange_parity_X", "exchange_parity_Y"]
         if project.system == "hyperfine":
-            keys = ["two_K_cut", "molecule_exchange"]
+            keys = ["two_K_cut", "molecule_exchange", "reduced_mass_amu"]
         elif project.system == "A+BC_electric":
             values = [value for value in values if value.key == "E_Y_cut"]
             keys = ["M", "lmax"]
@@ -457,6 +469,7 @@ def _fields(project: Project, step: int, side: str) -> list[Field]:
             if project.system.startswith("AB+CD"):
                 keys += ["molecule_exchange"]
             if "fine_structure" in project.system or "both_fs" in project.system:
+                keys = [key for key in keys if not key.startswith(("vmin", "exchange_parity"))]
                 keys += ["magnetic_dipole_coefficient"]
         if project.system not in ("hyperfine", "A+BC_Delves"):
             keys += ["reduced_mass_amu"]
@@ -499,6 +512,7 @@ def _fields(project: Project, step: int, side: str) -> list[Field]:
             values += [f("energy", "reference", "Entrance reference", ("lowest", "selected"))]
         return values + [
             f("propagation", "mode", "Boundary", ("inelastic", "capture")),
+            f("propagation", "inelastic_boundary", "Inelastic boundary", ("auto", "diagonal", "adiabatic")),
             f("propagation", "device", "Device", ("auto", "cpu", "gpu")),
             f("propagation", "memory_mb", "Transient memory budget (MiB)"),
         ]

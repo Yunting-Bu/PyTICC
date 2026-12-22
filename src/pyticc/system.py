@@ -314,6 +314,23 @@ def build_ScattSystem(
     from pyticc.spin.channel import SpinChannelBasis, build_spin_channels
     from pyticc.spin.monomer import SpinMonomerBasis
 
+    # Ordinary channel builders use a zero-energy, even-parity AtomSpec.
+    if isinstance(monomer_X, SpinMonomerBasis) and monomer_X.is_atom and getattr(monomer_Y, "type", None) in (
+        MonomerType.DIATOM,
+        MonomerType.TRIATOM,
+    ):
+        from pyticc.basis.monomer import AtomSpec
+
+        if (
+            monomer_X.two_L != 0
+            or monomer_X.two_S != 0
+            or monomer_X.has_nuclear_spin
+            or monomer_X.blocks[0].parity != 1
+            or monomer_X.blocks[0].energies[0] != monomer_X.energy_zero
+        ):
+            raise ValueError("Ordinary molecular bases require a structureless atom at zero energy; use a spin-resolved partner for atomic structure")
+        monomer_X = AtomSpec()
+
     selected_type = _infer_scattering_type(monomer_X, monomer_Y, total_potential=total_potential)
     channel_spec = ChannelSpec() if channel is None else channel
     system = ScattSystem(

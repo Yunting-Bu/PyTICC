@@ -1,0 +1,41 @@
+atom = "Ar"
+diatom = ["N", "O"]
+two_M = 1
+lmax = 4
+energies_cm = [10.0, 30.0]
+
+[electric]
+strength_kv_cm = 50.0
+unit_dipoles_Y_au = [[0.06255542449953694]]  # 0.159 D
+
+[pes]
+loader = "lambda"
+path = "../pes/pes.toml"
+
+[basis]
+r = [1.7, 3.2]
+n_dvr = 80
+n_podvr = 5
+vmax = 0
+
+[spin.diatom]
+two_lambda_abs = 2
+two_S = 1
+two_jmax = 5
+constants_csv = "constant_2Pi_NO.csv"
+
+[channels]
+K_cut = "none"
+
+[quadrature]
+n_theta = 20
+
+[potential_grid]
+radial_boundaries = [4.0, 7.0, 12.0, 40.0]
+radial_half_steps = [0.003125, 0.00625, 0.015625]
+processes = 1
+
+[propagation]
+mode = "inelastic"
+device = "cpu"
+inelastic_boundary = "adiabatic"

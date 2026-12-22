@@ -101,24 +101,22 @@ def prepare_monomer(project: Project, bundle: PotentialBundle, side: str) -> tup
         return monomer, total_mass
     potential = monomer_potential(project, bundle, side)
     kwargs = {key: read(key) for key in ("r", "n_dvr", "n_podvr", "energy_zero")}
-    if kind != "Electric diatom":
-        kwargs["vmax"] = read("vmax")
+    kwargs["vmax"] = read("vmax")
     if kind == "Triatom":
         kwargs.update(
-            {
-                key: read(key)
-                for key in ("equilibrium", "n_theta", "j1max", "j2max", "tmax", "parity_block_sign", "exchange_parity", "matching_tolerance", "Kmax")
-            }
+            {key: read(key) for key in ("equilibrium", "n_theta", "j1max", "j2max", "tmax", "exchange_parity", "matching_tolerance", "Kmax")}
         )
-        kwargs.update(potential=potential, masses=tuple(masses))
+        kwargs.update(potential=potential, masses=tuple(masses), embedding=values.get("embedding") or "bisector_z")
         function = ticc.prepare_Triatom
     else:
         kwargs.update(potential=potential, mass=ticc.reduced_mass(*masses))
-        if kind in ("FS diatom", "HFS diatom"):
+        if kind in ("FS diatom", "HFS diatom", "Electric diatom"):
             selection = "two_j_values" if values.get("two_j_values", "").strip() and not values.get("two_jmax", "").strip() else "two_jmax"
             kwargs.update({key: read(key) for key in (selection, "two_lambda_abs", "two_S", "reflection_parity")})
             if kwargs["two_lambda_abs"] == 0 and kwargs["reflection_parity"] not in (-1, 1):
                 raise ValueError(f"Monomer {side}: reflection_parity must be +1 for Sigma+ or -1 for Sigma-.")
+            if not values["constants"].strip():
+                raise ValueError(f"Monomer {side}: specify FS constants or a constants CSV.")
             if values["constants"].lstrip().startswith("{"):
                 constants = dict(read("constants"))
                 unit = constants.pop("unit", "cm-1")
@@ -129,10 +127,6 @@ def prepare_monomer(project: Project, bundle: PotentialBundle, side: str) -> tup
         elif kind == "Diabatic diatom":
             kwargs.update(jmax=read("jmax"), n_state=read("n_state"))
             function = ticc.prepare_DiabaticDiatom
-        elif kind == "Electric diatom":
-            kwargs.update({key: read(key) for key in ("electric_strength", "jmax", "M", "lmax")})
-            kwargs["response"] = project.path(values["response"])
-            function = ticc.prepare_DiatomElectric
         else:
             kwargs["jmax"] = read("jmax")
             function = ticc.prepare_Diatom
@@ -142,6 +136,12 @@ def prepare_monomer(project: Project, bundle: PotentialBundle, side: str) -> tup
     overlap = kwargs.keys() & extra.keys()
     if overlap:
         raise ValueError(f"Monomer {side}: configure {sorted(overlap)} in their dedicated fields")
+    if kind == "Electric diatom":
+        zero = kwargs.pop("energy_zero")
+        free = ticc.build_spin_monomer(function(**kwargs, **extra))
+        return ticc.build_DiatomFSElectricBasis(
+            free, project.path(values["response"]), electric_strength=read("electric_strength"), energy_zero=zero
+        ), total_mass
     monomer = function(**kwargs, **extra)
     if kind == "FS diatom":
         monomer = ticc.build_spin_monomer(monomer)

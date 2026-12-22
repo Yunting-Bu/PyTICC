@@ -2,49 +2,73 @@
 
 from pathlib import Path
 
-from model import interaction, oh_potential, xi
+if __package__:
+    from .pes.model import interaction, oh_potential, xi
+else:
+    from pes.model import interaction, oh_potential, xi
 
 import pyticc as ticc
 from pyticc.plugins import load_plugin
 
 
-def main() -> None:
+def run() -> ticc.ScatteringResult:
     """Calculate OH fine-structure levels and one field-free He–OH scattering block."""
-    output = Path(__file__).with_name("outputs")
-    mass_he, mass_o, mass_h = ticc.element_masses_au("He", "O", "H")
+    output = Path(__file__).with_name("results")
+
+    # Load atomic masses in atomic units.
+    m_He = ticc.element_mass_au(symbol="He")
+    m_O = ticc.element_mass_au(symbol="O")
+    m_H = ticc.element_mass_au(symbol="H")
 
     # Add the Λ-doubling corrections before diagonalizing the OH Hamiltonian.
-    distortion = load_plugin(output / "lambda_cd", {"p_D": 10.0, "q_D": 2.0}, unit="kHz")
-    oh = ticc.prepare_diatom_monomer(
-        oh_potential,
+    distortion = load_plugin(path=output / "lambda_cd", parameters={"p_D": 10.0, "q_D": 2.0}, unit="kHz")
+
+    # Prepare the monomers.
+    He = ticc.prepare_atom()
+    OH = ticc.prepare_diatom_monomer(
+        potential=oh_potential,
         r=(1.2, 3.6),
         n_dvr=24,
         n_podvr=2,
         vmax=0,
-        mass=ticc.reduced_mass(mass_o, mass_h),
+        mass=ticc.reduced_mass(mass1=m_O, mass2=m_H),
         two_jmax=3,
         two_lambda_abs=2,
         two_S=1,
-        constants=ticc.FSConstants.from_unit("cm-1", A=-139.2, B=18.9),
+        constants=ticc.FSConstants.from_unit(unit="cm-1", A=-139.2, B=18.9),
         fs_terms=distortion,
     )
-    print(ticc.report.spin_levels(oh))
 
     # Build channels from the corrected OH levels and add xi(R) L · S_Y.
-    spin_orbit = load_plugin(output / "relative_so", {"xi": xi}, unit="cm-1")
+    spin_orbit = load_plugin(path=output / "relative_so", parameters={"xi": xi}, unit="cm-1")
+
+    # Build the scattering system.
     system = ticc.build_ScattSystem(
-        ticc.prepare_structureless_atom(),
-        oh,
+        monomer_X=He,
+        monomer_Y=OH,
         two_J=3,
         system_parity=1,
         potential=ticc.PESWrapper(interaction=interaction, monomer_Y=oh_potential),
-        reduced_mass=ticc.reduced_mass(mass_he, mass_o + mass_h),
+        reduced_mass=ticc.reduced_mass(mass1=m_He, mass2=m_O + m_H),
         interaction_terms=spin_orbit,
     )
-    grid = ticc.prepare_potential(system, (6.0, 7.0), (0.25,), n_theta=10)
-    result = ticc.solve(system, [250.0 * ticc.CM2AU], grid, ticc.Propagation(device="cpu"))
-    #print(ticc.report.smatrix(result))
+
+    # Evaluate the potential on the propagation grid.
+    grid = ticc.prepare_potential(system=system, boundaries=(6.0, 7.0), half_steps=(0.25,), n_theta=10)
+
+    # Propagate and match the scattering solutions.
+    result = ticc.solve(
+        problem=system,
+        Etot=[250.0 * ticc.CM2AU],
+        potential_grid=grid,
+        propagation=ticc.Propagation(device="cpu"),
+    )
+    return result
 
 
 if __name__ == "__main__":
-    main()
+    result = run()
+
+    # Inspect the monomer levels and scattering result.
+    print(ticc.report.spin_levels(basis=result.basis.monomer_Y))
+    print(ticc.report.smatrix(result=result))

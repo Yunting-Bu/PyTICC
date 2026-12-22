@@ -41,6 +41,7 @@ class ScatteringResult:
     L: NDArray[np.float64]
     Smat: tuple[NDArray[np.complex128], ...]
     timing: Timing | None = None
+    reduced_mass: float | None = None
 
     @property
     def molecule_exchange(self) -> int:
@@ -73,6 +74,19 @@ class ReactiveScatteringResult:
     radial_points: NDArray[np.float64]
     timing: Timing | None = None
     energy_zero: float = 0.0
+    Jtot: int | None = None
+    system_parity: int | None = None
+    exchange_parity: int = 0
+    mass: tuple[float, float, float] | None = None
+
+    @property
+    def arrangement_reduced_masses(self) -> tuple[float, float, float] | None:
+        """Return translational reduced masses (mu_1, mu_2, mu_3) for A+BC, B+CA, C+AB."""
+        if self.mass is None:
+            return None
+        mA, mB, mC = self.mass
+        total = mA + mB + mC
+        return (mA * (mB + mC) / total, mB * (mC + mA) / total, mC * (mA + mB) / total)
 
     @property
     def open_channel_indices(self) -> tuple[NDArray[np.int64], ...]:
@@ -114,6 +128,7 @@ class CoupledStatesResult:
     approx: Approx
     blocks: tuple[KBlockResult, ...]
     timing: Timing | None = None
+    reduced_mass: float | None = None
 
     @property
     def molecule_exchange(self) -> int:

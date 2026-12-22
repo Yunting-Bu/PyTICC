@@ -141,6 +141,16 @@ class ChannelBasis(Sequence[Channel]):
     system_parity: int
     channel_spec: ChannelSpec = field(default_factory=ChannelSpec)
     exchange: ExchangeAdaptation | None = None
+    state_parities: tuple[tuple[MolInnerState, int], ...] = ()
+
+    def state_parity(self, mis: MolInnerState) -> int:
+        """Return the intrinsic monomer parity (+1 or -1) for ``mis``."""
+        for state, parity in self.state_parities:
+            if state == mis:
+                return parity
+        if mis.t is None:
+            return -1 if mis.j % 2 else 1
+        raise ValueError(f"Missing triatomic state parity for {mis!r} in ChannelBasis")
 
     @property
     def molecule_exchange(self) -> int:
@@ -409,12 +419,34 @@ def build_ChannelBasis(system: ScattSystem, channel: ChannelSpec | None = None) 
                         )
                     )
 
+    state_parities: list[tuple[MolInnerState, int]] = []
+    if has_triatom:
+        seen_parities: dict[MolInnerState, int] = {}
+        for monomer, states in ((monomer_X, states_X), (monomer_Y, states_Y)):
+            if monomer.type is not MonomerType.TRIATOM:
+                continue
+            allows_K0 = getattr(monomer, "allows_K0", None)
+            if not callable(allows_K0):
+                raise TypeError("MonomerType.TRIATOM requires a monomer with allows_K0")
+            for mis in states:
+                if mis in seen_parities:
+                    continue
+                if allows_K0(mis, 1):
+                    p_sign = 1
+                elif allows_K0(mis, -1):
+                    p_sign = -1
+                else:
+                    raise ValueError(f"Triatomic state {mis!r} has neither K=0 parity sector")
+                seen_parities[mis] = p_sign * (-1 if mis.j % 2 else 1)
+        state_parities = list(seen_parities.items())
+
     channels.sort(key=lambda channel: channel.E_int)
     basis = ChannelBasis(
         channels=tuple(channels),
         Jtot=system.Jtot,
         system_parity=system.system_parity,
         channel_spec=channel_spec,
+        state_parities=tuple(state_parities),
     )
     return adapt_molecule_exchange(basis, system.molecule_exchange) if system.molecule_exchange else basis
 

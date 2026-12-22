@@ -11,7 +11,7 @@ from pyticc.basis.dvr import SineDVR, build_SineDVR, phase_fix
 from pyticc.basis.podvr import VibPODVR, build_VibPODVR
 from pyticc.matrix.triatom import TriatomHamiltonianData, TriatomPES, _radial_masses, get_hmat_triatom_unsym, prepare_triatom_hamiltonian
 from pyticc.matrix.triatom_iterative import _sector_eigenpairs
-from pyticc.pes.radau import Embedding
+from pyticc.pes.radau import Embedding, _grid_energies
 from pyticc.system import MolInnerState, MonomerType
 
 
@@ -476,8 +476,9 @@ def build_TriatomBasis(
     All positive K blocks reuse the K=1 eigenvectors.
 
     Inputs:
-        potential: TriatomPES - vectorized monomer potential mapping coordinates
-            with shape (3, n_point) to values with shape (n_point,)
+        potential: TriatomPES - monomer PES accepting (3, n_point) internal
+            coordinates (Radau or Jacobi as in prepare_Triatom) in bohr and radians
+            and returning (n_point,) energies in Hartree
         dvr_1: SineDVR - first one-dimensional reference calculation
         dvr_2: SineDVR - second one-dimensional reference calculation
         n_podvr: tuple[int, int] - retained PODVR sizes for r1 and r2
@@ -725,9 +726,10 @@ def prepare_Triatom(
     With M=m_A+m_C the radial masses instead are m_A*m_C/M and M*m_B/(M+m_B).
 
     Inputs:
-        potential: TriatomPES | None - vectorized monomer PES mapping coordinates
-            with shape (3, n_point) to energies with shape (n_point,); None raises
-            an error
+        potential: TriatomPES | None - monomer PES accepting internal coordinates
+            q[:, g] = (r1, r2, theta) for either Radau bisector, or (R_AC, r_B, theta)
+            for jacobi_z, in bohr and radians. Return Hartree energies of shape
+            (n_point,) for input shape (3, n_point). None raises an error.
         r: tuple[tuple[float,float],tuple[float,float]] - sine-DVR boundaries for
             r1 and r2 in bohr
         n_dvr: tuple[int,int] - primitive sine-DVR sizes for r1 and r2
@@ -767,7 +769,7 @@ def prepare_Triatom(
             radial_array = np.asarray(radial, dtype=np.float64)
             coordinates = np.broadcast_to(equilibrium_array[:, None], (3, radial_array.size)).copy()
             coordinates[radial_index] = radial_array
-            return np.asarray(potential(coordinates), dtype=np.float64)
+            return _grid_energies(potential(coordinates), radial_array.size, "Triatom potential")
 
         return evaluate
 

@@ -1,0 +1,9 @@
+version = 1
+kernel = "kernel.py"
+basis = "atom_diatom_fs"
+backend = "auto"
+
+[[terms]]
+name = "operator"
+parameter = "xi"
+kind = "radial"

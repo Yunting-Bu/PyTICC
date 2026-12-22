@@ -294,12 +294,12 @@ def test_toml_runner_h2oh_example() -> None:
     root = Path(__file__).resolve().parents[2] / "example" / "H2OH_2Pi"
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("h2oh_model", root / "model.py")
+    spec = importlib.util.spec_from_file_location("h2oh_model", root / "pes/model.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     pes = SpinResolvedPES(interaction=mod.interaction, monomer_X=mod.h2_potential, monomer_Y=mod.oh_potential)
-    result = ticc.run(root / "input.toml", pes=pes)
+    result = ticc.run(root / "parameter/input.toml", pes=pes)
     assert isinstance(result, ticc.ScatteringResult)
     for S in result.Smat:
         np.testing.assert_allclose(S.conj().T @ S, np.eye(len(S)), atol=1e-10)

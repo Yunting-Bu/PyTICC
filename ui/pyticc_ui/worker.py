@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import signal
@@ -17,9 +16,9 @@ from typing import Any
 import psutil
 from loguru import logger
 
-from .config import Project, write_json
+from .config import Project, read_toml, write_toml
 
-_PROGRESS = re.compile(r"(Potential|Propagation|Delves propagation): (\d+)/(\d+) (radial points|sectors)")
+_PROGRESS = re.compile(r"(Potential|Propagation|Delves propagation|Field scan propagation): (\d+)/(\d+) (radial points|sectors)")
 _COORDINATE = re.compile(r"(?:R|rho)=([0-9.eE+-]+)")
 
 
@@ -40,13 +39,13 @@ class Events:
             "total": None,
             "started_at": datetime.now(UTC).isoformat(),
         }
-        self.stream = (directory / "events.jsonl").open("a", encoding="utf-8", buffering=1)
+        self.stream = (directory / "events.log").open("a", encoding="utf-8", buffering=1)
         self.snapshot()
 
     def snapshot(self) -> None:
-        """Update durable status without exposing a partially written JSON file."""
+        """Update durable status without exposing a partially written TOML file."""
         self.state["elapsed_seconds"] = time.monotonic() - self.started
-        write_json(self.directory / "status.json", self.state)
+        write_toml(self.directory / "status.toml", self.state)
 
     def stage(self, phase: str, detail: str) -> None:
         """Begin a real stage without inventing a percentage."""
@@ -56,9 +55,9 @@ class Events:
 
     def emit(self, kind: str, text: str, **values: Any) -> None:
         """Append one structured event in execution order."""
-        self.stream.write(
-            json.dumps({"kind": kind, "text": text, "phase": self.state["phase"], "time": datetime.now(UTC).isoformat(), **values}) + "\n"
-        )
+        level = values.get("level", kind).upper()
+        for line in text.splitlines():
+            self.stream.write(f"{level} {line}\n")
 
     def log(self, message: Any) -> None:
         """Capture core logs and their already-synchronized progress counters."""
@@ -82,7 +81,7 @@ def main() -> None:
     """Run one saved project snapshot in an independent process."""
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--target", choices=("monomers", "channels", "grid", "all"), default="all")
+    parser.add_argument("--target", choices=("monomers", "channels", "grid", "all", "analysis"), default="all")
     args = parser.parse_args()
     directory = args.directory.resolve()
     events = Events(directory, args.target)
@@ -95,11 +94,17 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, terminate)
     try:
-        project = Project.from_dict(json.loads((directory / "project.json").read_text(encoding="utf-8")))
+        project = Project.from_dict(read_toml(directory / "project.toml"))
         os.environ.setdefault("PYTICC_CACHE_DIR", str(project.path(project.get("output", "directory")) / ".compiled-pes"))
-        from .pipeline import run_project
+        if args.target == "analysis":
+            from .analysis import analyze
 
-        run_project(project, args.target, directory, events.stage)
+            events.stage("analysis", "Computing " + project.get("analysis", "quantity"))
+            analyze(project, directory)
+        else:
+            from .pipeline import run_project
+
+            run_project(project, args.target, directory, events.stage)
     except KeyboardInterrupt:
         events.close("cancelled")
         raise SystemExit(130) from None

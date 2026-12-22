@@ -12,10 +12,18 @@ from python_run import h2o_radau_potential
 import pyticc as ticc
 
 HERE = Path(__file__).parent
-MASSES = tuple(ticc.element_masses_au("H", "O", "H"))
+
+# Load atomic masses in atomic units.
+MASSES = (
+    ticc.element_mass_au(symbol="H"),
+    ticc.element_mass_au(symbol="O"),
+    ticc.element_mass_au(symbol="H"),
+)
 
 
-def _solve(total: ticc.TotalPES, frame: str, n: int, cutoff: int, exchange: int, vibration: bool = False) -> ticc.TriatomBasis:
+def _solve(
+    total: ticc.TotalPES, frame: str, n: int, cutoff: int, exchange: int, vibration: bool = False
+) -> ticc.TriatomBasis:
     jacobi = frame == "jacobi_z"
     if jacobi:
         box = ((1.0, 5.4), (0.05, 2.5)) if vibration else ((1.4, 4.6), (0.2, 2.1))
@@ -24,12 +32,13 @@ def _solve(total: ticc.TotalPES, frame: str, n: int, cutoff: int, exchange: int,
 
     def potential(q: np.ndarray) -> np.ndarray:
         if not jacobi:
-            return h2o_radau_potential(total, MASSES, q)
-        a, b, c = ticc.jacobi_triatom_cartesian(q, MASSES)
-        return total(np.stack([np.linalg.norm(v, axis=0) for v in (a - b, b - c, c - a)]))
+            return h2o_radau_potential(total_pes=total, masses=MASSES, coordinates=q)
+        a, b, c = ticc.jacobi_triatom_cartesian(coordinates=q, masses=MASSES)
+        return total(bonds=np.stack([np.linalg.norm(v, axis=0) for v in (a - b, b - c, c - a)]))
 
+    # Prepare the triatomic rovibrational basis.
     return ticc.prepare_Triatom(
-        potential,
+        potential=potential,
         r=box,
         n_dvr=(121 if vibration else 99,) * 2,
         n_podvr=(n, n),
@@ -57,7 +66,7 @@ def _matched(basis: ticc.TriatomBasis, j: int, sign: int, rank: int) -> float:
 def _compare(total: ticc.TotalPES) -> list[tuple]:
     @cache
     def run(frame: str, n: int, cutoff: int, exchange: int, vibration: bool) -> ticc.TriatomBasis:
-        return _solve(total, frame, n, cutoff, exchange, vibration)
+        return _solve(total=total, frame=frame, n=n, cutoff=cutoff, exchange=exchange, vibration=vibration)
 
     rows = []
     # Vary one cutoff at a time against the finest reference in the other coordinates.
@@ -72,27 +81,42 @@ def _compare(total: ticc.TotalPES) -> list[tuple]:
     for series, nr, lr, nj, lj in grids:
         vibration = series == "vibration"
         for exchange in (1, -1):
-            z = run("bisector_z", nr, lr, exchange, vibration)
-            x = run("bisector_x", nr, lr, exchange, vibration)
-            jac = run("jacobi_z", nj, lj, exchange, vibration)
+            z = run(frame="bisector_z", n=nr, cutoff=lr, exchange=exchange, vibration=vibration)
+            x = run(frame="bisector_x", n=nr, cutoff=lr, exchange=exchange, vibration=vibration)
+            jac = run(frame="jacobi_z", n=nj, cutoff=lj, exchange=exchange, vibration=vibration)
             for j, t in np.ndindex(z.Eint.shape):
                 p = 1 if z.K0_available[1, j, t] else -1
                 rank = int(np.count_nonzero(z.K0_available[(p + 1) // 2, j, :t]))
                 a = float(z.Eint[j, t] * ticc.AU2CM)
-                b = _matched(x, j, p, rank)
-                c = _matched(jac, j, p, rank)
-                rows.append((series, nr, lr, nj, lj, exchange, j, t, p, *(f"{v:.10f}" for v in (a, b, c, b - a, c - a, c - b))))
+                b = _matched(basis=x, j=j, sign=p, rank=rank)
+                c = _matched(basis=jac, j=j, sign=p, rank=rank)
+                rows.append(
+                    (
+                        series,
+                        nr,
+                        lr,
+                        nj,
+                        lj,
+                        exchange,
+                        j,
+                        t,
+                        p,
+                        *(f"{v:.10f}" for v in (a, b, c, b - a, c - a, c - b)),
+                    )
+                )
     return rows
 
 
 def _monomer() -> None:
     pes_dir = Path(__file__).with_name("pes")
-    h2o_total = ticc.load_fortran_total_pes(pes_dir / "h2o_pes.toml")
+
+    # Load the potential energy surface.
+    h2o_total = ticc.load_fortran_total_pes(sources=pes_dir / "h2o_pes.toml")
 
     equilibrium_values = (1.8, 1.8, float(np.deg2rad(105.0)))
 
     def monomer_potential(coordinates: np.ndarray) -> np.ndarray:
-        return h2o_radau_potential(h2o_total, MASSES, coordinates)
+        return h2o_radau_potential(total_pes=h2o_total, masses=MASSES, coordinates=coordinates)
 
     basis = ticc.prepare_Triatom(
         potential=monomer_potential,
@@ -128,14 +152,16 @@ def _monomer() -> None:
 def main() -> None:
     """Run all comparisons or print the original ortho-H2O monomer check."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--monomer", action="store_true", help="print the standalone ortho-H2O check up to j=12")
+    parser.add_argument(
+        "--monomer", action="store_true", help="print the standalone ortho-H2O check up to j=12"
+    )
     args = parser.parse_args()
     logger.disable("pyticc.basis.triatom")
     if args.monomer:
         _monomer()
         return
-    total = ticc.load_fortran_total_pes(HERE / "pes/h2o_pes.toml")
-    rows = _compare(total)
+    total = ticc.load_fortran_total_pes(sources=HERE / "pes/h2o_pes.toml")
+    rows = _compare(total=total)
     path = HERE / "results" / "comparison.csv"
     path.parent.mkdir(exist_ok=True)
     with path.open("w", newline="") as f:

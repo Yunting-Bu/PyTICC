@@ -1,3 +1,5 @@
+![](pyticc-logo.svg)
+
 # PyTICC
 
 Time-independent quantum scattering in Python, NumPy, and JAX. PyTICC treats
@@ -34,58 +36,99 @@ Other features:
 - Radial PES batching, multiprocessing, and reusable `PotentialGrid` caches.
 - JAX 64-bit LogD propagation on CPU and NVIDIA GPU, with energy and channel blocking.
 - Channel thresholds, open/closed-channel metadata, S matrices, and text reports.
-- [Custom tensor operators and analytic derivations](docs/tensor_zh.md) for monomers and field-free atom–atom, atom–diatom and diatom–diatom FS/HFS channels.
+- Post-processing (`pyticc.postprocess`) for transition/capture probabilities, ICS, exact SF/electric/Delves DCS, collision/thermal rate coefficients, energy/field/partial-wave filtering, and pickle-free S-matrix archiving (`save_smatrix` / `load_smatrix`).
+- Custom tensor operators and analytic derivations for monomers and field-free atom–atom, atom–diatom and diatom–diatom FS/HFS channels.
 
 ## Quick start
 
-After installation, run the [Ar–HF input](example/ArHF_electric/input.toml)
-from the repository root. This example requires a Fortran compiler and the
-`fortran` extra.
+After running `./install.sh`, you can run calculations from any directory
+without manually activating `.venv`:
+
+```bash
+pyticc example/ArHF_electric/parameter/input.toml    # run a TOML input directly
+pyticc example/ArHF/python_run.py          # run a Python script in PyTICC's environment
+pyticc-python my_script.py                 # invoke PyTICC's Python interpreter directly
+pyticc ui                                  # launch the terminal interface (or `pyticc-ui`)
+pyticc info                                # check JAX devices and Fortran tools
+```
+
+Or use the Python API directly :
 
 ```python
 import pyticc as ticc
 
-result = ticc.run("example/ArHF_electric/input.toml")
-print(ticc.report.smatrix(result))
+result = ticc.run(source="example/ArHF_electric/parameter/input.toml")
+print(ticc.report.smatrix(result=result))
 ```
 
-TOML supports `A+BC`, `A+BC_diabatic`, `AB+CD`, `spin_resolved`, and both
-electric-field systems. For field-free spin-resolved inputs, supply the PES
-with `ticc.run(path, pes=pes)`. The Python workflow is
+Browse the [example index](example/README.md) for scripts, input files and notebook usage.
+
+All examples include `parameter/input.toml`, including isolated triatoms,
+atom–triatom and triatom–diatom collisions, and Delves scattering.
+Spin-resolved inputs may load a potential from `[pes]` or accept
+`ticc.run(source=path, pes=pes)`. Use trusted inputs because Python models
+and plugins execute code. The Python workflow is
 `build_ScattSystem` → `prepare_potential` → `solve`. The builder infers the
 system from the monomer bases.
 
 ## Installation
 
+### One-click installation (recommended)
+
+Run the installer from the repository root on macOS or Linux:
+
+```bash
+./install.sh
+```
+
+The installer automatically installs `uv` if needed, detects CPU vs. NVIDIA
+CUDA (`cuda12` / `cuda13`) on Linux, syncs a single unified `.venv` (with
+`fortran`, `ui`, and `examples` extras), and installs global commands
+(`pyticc`, `pyticc-python`, `pyticc-ui`) into `~/.local/bin`.
+
+Common options:
+
+```bash
+./install.sh --cpu          # force CPU-only backend
+./install.sh --cuda12       # force CUDA 12 on Linux (driver >= 525)
+./install.sh --cuda13       # force CUDA 13 on Linux (driver >= 580)
+./install.sh --no-ui        # skip the terminal interface extra
+./install.sh --uninstall    # remove global commands from ~/.local/bin
+```
+
+### Manual installation with `uv`
+
 Install the CPU backend on macOS or Linux:
 
 ```bash
-uv sync
+uv sync --extra fortran --extra ui
 ```
 
-For compiled PES examples, install a Fortran compiler such as GFortran and
-run `uv sync --extra fortran`.
-
-On Linux with an NVIDIA GPU, select one CUDA backend (CUDA 12 and CUDA 13 are
-mutually exclusive):
+For compiled PES examples, a system Fortran compiler such as GFortran is also
+required. On Linux with an NVIDIA GPU, add one CUDA extra (CUDA 12 and CUDA 13
+are mutually exclusive):
 
 ```bash
-uv sync --extra cuda12  # NVIDIA driver 525 or newer
-uv sync --extra cuda13  # NVIDIA driver 580 or newer
+uv sync --extra fortran --extra cuda12  # NVIDIA driver 525 or newer
+uv sync --extra fortran --extra cuda13  # NVIDIA driver 580 or newer
 ```
 
-Pass the same extra to `uv run`. Set `device = "gpu"` to treat a missing GPU as
-an error, or `device = "auto"` to fall back to the CPU.
+Set `device = "gpu"` to treat a missing GPU as an error, or `device = "auto"`
+to fall back to the CPU.
 
 ## Documentation
 
-The optional [terminal interface](ui/) supports mouse and keyboard
-operation locally or over SSH, with project/file selection, monomer levels,
-Python-generated energies, live calculation progress and S-matrix exports:
+The optional [terminal interface](ui/README.md) supports mouse and keyboard
+operation locally or over SSH. Open an example or native TOML input to edit
+parameters, generate energies, run the calculation and inspect reports.
+Open a `.ptsm` archive to select states and export probabilities, cross
+sections and rates as CSV.
+After `./install.sh`, launch it anywhere with:
 
 ```bash
-uv sync --project ui --python 3.11 --extra fortran
-uv run --project ui --extra fortran pyticc-ui
+pyticc ui
+# or
+pyticc-ui
 ```
 
 See the [Chinese API reference](docs/API_zh.md) for array shapes, units, and

@@ -1,8 +1,8 @@
 Screen { background: #f6f7f9; color: #242a31; }
 #headline { height: 1; background: #e6ebf0; color: #242a31; padding: 0 1; }
 #workspace { height: 1fr; }
-#navigation { width: 23; border-right: solid #c8cfd8; padding: 1 1 0 0; }
-#navigation Button { width: 100%; height: 3; border: none; background: transparent; text-align: left; padding: 0 1; }
+#navigation { width: 21; overflow-y: auto; border-right: solid #c8cfd8; padding: 1 1 0 0; }
+#navigation Button { width: 100%; height: 2; border: none; background: transparent; content-align: left middle; padding: 0 1; }
 #navigation Button.selected, #small-navigation Button.selected { background: #dbe8f2; color: #194c6b; }
 #system-context { margin: 2 1; color: #637181; height: auto; }
 #main { width: 1fr; padding: 0 1; }
@@ -21,8 +21,8 @@ Screen { background: #f6f7f9; color: #242a31; }
 .form-note { height: auto; margin: 0 0 1 0; color: #526171; }
 #report { height: 1fr; margin-top: 1; border: solid #c8cfd8; }
 #step-actions { height: 3; margin: 1 0 0 0; overflow-x: auto; }
-#step-actions Button { width: auto; min-width: 9; margin-right: 1; padding: 0 1; }
-#console { height: 8; border-top: solid #c8cfd8; padding: 0 1; }
+#step-actions Button { width: auto; min-width: 5; margin-right: 1; padding: 0; border: none; }
+#console { height: 6; border-top: solid #c8cfd8; padding: 0 1; }
 #status { height: 1; }
 #progress { height: 1; width: 100%; }
 #log { height: 1fr; background: #fafbfc; }
@@ -63,3 +63,14 @@ Screen.narrow #energy-dialog { width: 96%; height: 96%; padding: 0 1; }
 Screen.narrow #path-dialog { width: 96%; height: 96%; padding: 0 1; }
 Screen.narrow .dialog-title { height: 1; }
 Screen.narrow #energy-summary { height: 4; }
+.table-heading { height: 2; padding-bottom: 1; text-style: bold; color: #245b7b; }
+.short-dialog { height: auto; max-height: 95%; }
+#input-code { height: 1fr; border: solid #c8cfd8; }
+#step-actions Button:focus { text-style: bold underline; }
+#run-stage, #analyze { background: #245b7b; color: white; }
+#run-stage:hover, #analyze:hover { background: #194c6b; }
+Screen.narrow #step-actions Button { margin-right: 1; }
+Screen.narrow .dialog { width: 96%; padding: 0 1; }
+#console.idle { height: 2; }
+#console.idle #log, #console.idle #progress { display: none; }
+#navigation Button:focus { text-style: bold underline; }

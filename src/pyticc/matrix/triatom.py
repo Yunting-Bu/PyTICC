@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 
 from pyticc.basis.angle import gauss_legendre_dvr, lambda_minus, lambda_plus, norm_YjK
 from pyticc.basis.podvr import VibPODVR
-from pyticc.pes.radau import Embedding
+from pyticc.pes.radau import Embedding, _grid_energies
 
 TriatomPES = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 
@@ -103,7 +103,7 @@ def prepare_triatom_hamiltonian(
 
     r1_grid, r2_grid, theta_grid = np.meshgrid(radial_1.grids, radial_2.grids, theta, indexing="ij")
     coordinates = np.stack((r1_grid.reshape(-1), r2_grid.reshape(-1), theta_grid.reshape(-1)))
-    V_ABC = np.asarray(potential(coordinates), dtype=np.float64).reshape(r1_grid.shape)
+    V_ABC = _grid_energies(potential(coordinates), coordinates.shape[1], "Triatom potential").reshape(r1_grid.shape)
 
     coordinates_1 = np.stack(
         (
@@ -119,8 +119,8 @@ def prepare_triatom_hamiltonian(
             np.full(radial_2.grids.size, theta_eq),
         )
     )
-    V_1 = np.asarray(potential(coordinates_1), dtype=np.float64)
-    V_2 = np.asarray(potential(coordinates_2), dtype=np.float64)
+    V_1 = _grid_energies(potential(coordinates_1), coordinates_1.shape[1], "Triatom potential")
+    V_2 = _grid_energies(potential(coordinates_2), coordinates_2.shape[1], "Triatom potential")
     V_res = V_ABC - V_1[:, None, None] - V_2[None, :, None]
 
     mass_A, mass_C = _radial_masses(masses, embedding)

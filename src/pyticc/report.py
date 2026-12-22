@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, TypeAlias, cast
 import numpy as np
 
 from pyticc._report_channels import ReportBasis as ReportBasis
-from pyticc._report_channels import _fs_electric_atom_two_j, _fs_electric_notes, _is_atom_state, _table
+from pyticc._report_channels import _fs_electric_atom_two_j, _fs_electric_notes, _is_atom_state, _state_columns, _state_value, _table
 from pyticc._report_channels import channels as channels
 from pyticc._report_channels import k_blocks as k_blocks
 from pyticc._report_channels import open_closed as open_closed
@@ -68,8 +68,13 @@ def _energy_indices(selection: EnergySelection, size: int) -> tuple[int, ...]:
 
 
 # ----------------------------------------------------------------------------------------
+def _level(state: MolInnerState) -> int | None:
+    """Index of a triatomic contracted state or a diatomic vibrational state."""
+    return state.t if state.t is not None else state.v
+
+
 def _matches_state(state: MolInnerState, electronic: set[int] | None, v: set[int] | None, j: set[int] | None) -> bool:
-    return (electronic is None or state.electronic_state in electronic) and (v is None or state.v in v) and (j is None or state.j in j)
+    return (electronic is None or state.electronic_state in electronic) and (v is None or _level(state) in v) and (j is None or state.j in j)
 
 
 # ----------------------------------------------------------------------------------------
@@ -79,7 +84,7 @@ def _matches_state(state: MolInnerState, electronic: set[int] | None, v: set[int
 def _orbital_angular_momentum(value: float) -> str:
     rounded = round(value)
     if not np.isclose(value, rounded, rtol=0.0, atol=1.0e-8):
-        raise ValueError(f"Orbital angular momentum must be integral, but got L={value}")
+        return f"{value:.8f}"
     return str(rounded)
 
 
@@ -403,8 +408,8 @@ def _smatrix_atom_diatom(
     internal_states: list[MolInnerState] = []
     for channel in basis:
         states = tuple(state_value for state_value in (channel.mis_X, channel.mis_Y) if not _is_atom_state(state_value))
-        if len(states) != 1 or states[0].v is None:
-            raise ValueError("The atom-diatom S-matrix report requires one diatomic internal state per channel")
+        if len(states) != 1 or _level(states[0]) is None:
+            raise ValueError("The atom-diatom S-matrix report requires one molecular internal state per channel")
         internal_states.append(states[0])
 
     initial_filters = (_selection(state, "state"), _selection(v, "v"), _selection(j, "j"))
@@ -423,10 +428,11 @@ def _smatrix_atom_diatom(
     headers = ["Etot/cm-1"]
     if include_electronic_state:
         headers.append("state")
-    headers.extend(("v", "j", "L"))
+    level = "t" if any(x.t is not None for x in internal_states) else "v"
+    headers.extend((level, "j", "L"))
     if include_electronic_state:
         headers.append("state'")
-    headers.extend(("v'", "j'", "L'", "Re(S)", "Im(S)"))
+    headers.extend((level + "'", "j'", "L'", "Re(S)", "Im(S)"))
 
     rows: list[list[str]] = []
     for energy_index in _energy_indices(energy_indices, result.Etot.size):
@@ -445,12 +451,12 @@ def _smatrix_atom_diatom(
                 row = [f"{result.Etot[energy_index] * AU2CM:.8f}"]
                 if include_electronic_state:
                     row.append(str(initial.electronic_state))
-                row.extend((str(initial.v), str(initial.j), _orbital_angular_momentum(float(L_values[incoming]))))
+                row.extend((str(_level(initial)), str(initial.j), _orbital_angular_momentum(float(L_values[incoming]))))
                 if include_electronic_state:
                     row.append(str(final.electronic_state))
                 row.extend(
                     (
-                        str(final.v),
+                        str(_level(final)),
                         str(final.j),
                         _orbital_angular_momentum(float(L_values[outgoing])),
                         f"{value.real:.16E}",
@@ -486,8 +492,8 @@ def _smatrix_diatom_diatom(
     block_index: int | None,
 ) -> str:
     basis = cast(ChannelBasis, result.basis)
-    if any(channel.mis_X.v is None or channel.mis_Y.v is None for channel in basis):
-        raise ValueError("The diatom-diatom S-matrix report requires two diatomic internal states per channel")
+    if any(_level(channel.mis_X) is None or _level(channel.mis_Y) is None for channel in basis):
+        raise ValueError("The diatom-diatom S-matrix report requires two molecular internal states per channel")
     if basis.molecule_exchange and basis.n_channel == 0:
         return "No allowed channels in this molecule-exchange block."
 
@@ -519,16 +525,13 @@ def _smatrix_diatom_diatom(
         raise ValueError("The final diatom-diatom selection does not match any channel")
 
     matrices, open_indices, angular_momenta = _field_free_data(result, block_index)
-    include_state_X = any(channel.mis_X.electronic_state is not None for channel in basis)
-    include_state_Y = any(channel.mis_Y.electronic_state is not None for channel in basis)
-    initial_headers = (["state_X"] if include_state_X else []) + ["v_X", "j_X"] + (["state_Y"] if include_state_Y else []) + ["v_Y", "j_Y"]
-    final_headers = (["state_X'"] if include_state_X else []) + ["v_X'", "j_X'"] + (["state_Y'"] if include_state_Y else []) + ["v_Y'", "j_Y'"]
-    headers = ["Etot/cm-1", *initial_headers, "j_couple", "L", *final_headers, "j_couple'", "L'", "Re(S)", "Im(S)"]
+    columns_X = _state_columns([c.mis_X for c in basis], "_X")
+    columns_Y = _state_columns([c.mis_Y for c in basis], "_Y")
+    names = [name for name, _ in columns_X + columns_Y] + ["j_couple", "L"]
+    headers = ["Etot/cm-1", *names, *(name + "'" for name in names), "Re(S)", "Im(S)"]
 
-    def state_values(state_value: MolInnerState, include_electronic: bool) -> list[str]:
-        values = [str(state_value.electronic_state)] if include_electronic else []
-        values.extend((str(state_value.v), str(state_value.j)))
-        return values
+    def state_values(state: MolInnerState, columns: list[tuple[str, str]]) -> list[str]:
+        return [_state_value(state, key) for _, key in columns]
 
     rows: list[list[str]] = []
     for energy_index in _energy_indices(energy_indices, result.Etot.size):
@@ -547,12 +550,12 @@ def _smatrix_diatom_diatom(
                 rows.append(
                     [
                         f"{result.Etot[energy_index] * AU2CM:.8f}",
-                        *state_values(initial.mis_X, include_state_X),
-                        *state_values(initial.mis_Y, include_state_Y),
+                        *state_values(initial.mis_X, columns_X),
+                        *state_values(initial.mis_Y, columns_Y),
                         str(initial.j_couple),
                         _orbital_angular_momentum(float(L_values[incoming])),
-                        *state_values(final.mis_X, include_state_X),
-                        *state_values(final.mis_Y, include_state_Y),
+                        *state_values(final.mis_X, columns_X),
+                        *state_values(final.mis_Y, columns_Y),
                         str(final.j_couple),
                         _orbital_angular_momentum(float(L_values[outgoing])),
                         f"{value.real:.16E}",
@@ -595,6 +598,10 @@ def smatrix(
     result: ScatteringResult | CoupledStatesResult | ReactiveScatteringResult | FieldScanResult,
     *,
     energy_indices: EnergySelection = None,
+    t: QuantumSelection = None,
+    t_prime: QuantumSelection = None,
+    t_X: QuantumSelection = None,
+    t_X_prime: QuantumSelection = None,
     state: QuantumSelection = None,
     v: QuantumSelection = None,
     j: QuantumSelection = None,
@@ -646,6 +653,8 @@ def smatrix(
     decimal point.
 
     Inputs:
+        t, t_prime: QuantumSelection - incoming and outgoing A+BCD contracted levels
+        t_X, t_X_prime: QuantumSelection - incoming and outgoing ABC+DE contracted levels on X
         result: ScatteringResult | CoupledStatesResult |
             ReactiveScatteringResult | FieldScanResult - completed scattering
             calculation
@@ -673,6 +682,21 @@ def smatrix(
     Returns:
         output: str - formatted S-matrix table with total energies in cm-1
     """
+    # Only a triatom uses t. Keep the public v and t filters disjoint.
+    scalar = isinstance(result, (ScatteringResult, CoupledStatesResult)) and isinstance(result.basis, ChannelBasis)
+    tri_X = scalar and any(c.mis_X.t is not None for c in result.basis)
+    tri_Y = scalar and any(c.mis_Y.t is not None for c in result.basis)
+    if tri_X:
+        _reject_filters("ABC+DE", (("v_X", v_X), ("v_X_prime", v_X_prime)))
+        v_X, v_X_prime = t_X, t_X_prime
+    else:
+        _reject_filters("systems without a triatomic X", (("t_X", t_X), ("t_X_prime", t_X_prime)))
+    if tri_Y:
+        _reject_filters("A+BCD", (("v", v), ("v_prime", v_prime)))
+        v, v_prime = t, t_prime
+    else:
+        _reject_filters("systems without a triatomic Y", (("t", t), ("t_prime", t_prime)))
+
     diatom_filters = (
         ("state_X", state_X),
         ("v_X", v_X),

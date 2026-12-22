@@ -18,7 +18,6 @@ from pyticc.spin.atom import (
     AtomHFSConstants,
     atomic_reduced_element,
     build_atom_fs_basis,
-    structureless_atom_fs_basis,
 )
 from pyticc.spin.diatom import (
     SITE_CONSTANT_NAMES,
@@ -460,12 +459,12 @@ def build_spin_monomer(
     return SpinMonomerBasis(kind, fs, nuclear, tuple(blocks), zero)
 
 
-def prepare_atom_monomer(
-    two_L: int,
-    two_S: int,
-    atom_parity: int,
-    two_j_levels: Sequence[int],
-    level_energies: float | Sequence[float],
+def prepare_atom(
+    two_L: int | None = None,
+    two_S: int | None = None,
+    atom_parity: int = 1,
+    two_j_levels: Sequence[int] | None = None,
+    level_energies: float | Sequence[float] | None = None,
     *,
     unit: EnergyUnit = "cm-1",
     nuclear: NuclearSpinSpec | None = None,
@@ -475,16 +474,41 @@ def prepare_atom_monomer(
     two_f_values: Sequence[int] | None = None,
     energy_zero: float | None = None,
 ) -> SpinMonomerBasis:
-    """Convenience constructor for a fine-structure or hyperfine atomic SpinMonomerBasis."""
+    """Prepare an atomic monomer for ordinary, spin-resolved or electric-field scattering.
+
+    Inputs:
+        two_L, two_S: doubled electronic orbital and spin angular momenta
+        atom_parity: intrinsic parity (+1 or -1)
+        two_j_levels, level_energies: retained doubled j values and energies in unit
+            (a scalar assigns the same energy to every j). Omit all four level
+            arguments for a single L=S=j=0 state at zero energy.
+        unit, energy_zero: energy unit and reference (default: lowest corrected FS energy)
+        nuclear, hfs_constants: one-site nuclear spin and optional hyperfine couplings
+        fs_terms, hfs_terms: additional atomic tensor operators
+        two_f_values: retained doubled f values (default: all allowed)
+
+    Returns:
+        Atomic SpinMonomerBasis. build_ScattSystem adapts a structureless atom
+        to ordinary rovibrational channels automatically.
+    """
+    if two_L is None and two_S is None and two_j_levels is None and level_energies is None:
+        two_L, two_S, two_j_levels, level_energies = 0, 0, (0,), 0.0
+    elif two_L is None or two_S is None or two_j_levels is None or level_energies is None:
+        raise ValueError("Supply two_L, two_S, two_j_levels and level_energies together, or omit all four")
+
     fs = build_atom_fs_basis(two_L, two_S, atom_parity, two_j_levels, level_energies, unit=unit, energy_zero=energy_zero, fs_terms=fs_terms)
     return build_spin_monomer(
         fs, nuclear=nuclear, hfs_constants=hfs_constants, hfs_terms=hfs_terms, two_f_values=two_f_values, energy_zero=fs.energy_zero
     )
 
 
+# Backward-compatible name for existing spin-resolved scripts.
+prepare_atom_monomer = prepare_atom
+
+
 def prepare_structureless_atom(atom_parity: int = 1) -> SpinMonomerBasis:
     """Return a structureless (L=0, S=0, I=0, j=0, E=0) SpinMonomerBasis."""
-    return build_spin_monomer(structureless_atom_fs_basis(atom_parity))
+    return prepare_atom(atom_parity=atom_parity)
 
 
 def prepare_diatom_monomer(

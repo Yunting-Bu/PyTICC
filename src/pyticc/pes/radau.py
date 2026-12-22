@@ -13,6 +13,19 @@ CartesianInteractionPES = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 
 
 # ----------------------------------------------------------------------------------------
+def _grid_energies(values: NDArray[np.float64], n_grid: int, name: str) -> NDArray[np.float64]:
+    """Require one real, finite PES value per geometry, including single-point grids."""
+    energies = np.asarray(values)
+    if energies.shape != (n_grid,):
+        raise ValueError(f"{name} returned shape {energies.shape}, expected ({n_grid},)")
+    if np.iscomplexobj(energies):
+        raise ValueError(f"{name} must return real energies")
+    energies = np.asarray(energies, dtype=np.float64)
+    if not np.all(np.isfinite(energies)):
+        raise ValueError(f"{name} returned non-finite energies")
+    return energies
+
+
 def _coordinates(value: NDArray[np.float64], n_coordinate: int, name: str) -> NDArray[np.float64]:
     coordinates = np.asarray(value)
     if np.iscomplexobj(coordinates):
@@ -193,6 +206,10 @@ def atom_triatom_cartesian(
     r"""
     Convert 1+3 BAST coordinates to DF Cartesian atom positions.
 
+    The first three rows are Radau lengths and their angle for either bisector.
+    For jacobi_z they are (R_AC, r_B, theta). R is always the separate
+    intermolecular distance. Lengths are in bohr and angles in radians.
+
     Formula:
         The input is ``Q = (r_1,r_2,theta_1,theta_2,phi)``. First construct
         ``X_MF`` for atoms ABC in the selected frame. The active
@@ -259,6 +276,8 @@ def bast_to_cartesian(
     r"""Convert full-dimensional ``ABC+DE`` BAST coordinates to the DF frame.
 
     The redundant Euler angles are fixed as ``alpha_X=0`` and ``gamma_Y=0``.
+    The first three rows are Radau lengths and their angle for either bisector,
+    or (R_AC, r_B, theta) for jacobi_z. Lengths are in bohr and angles in radians.
     The ABC center of mass is the DF origin and the DE center of mass is
     ``(0,0,R)``. Atom and Cartesian-axis orders are respectively
     ``(A,B,C,D,E)`` and ``(x,y,z)``.
@@ -346,6 +365,8 @@ def as_triatom_diatom_cartesian_pes(
 ) -> PESWrapper:
     r"""Adapt a batched Cartesian five-atom PES to the ``ABC+DE`` BAST API.
 
+    The wrapper accepts R and an (8,n_grid) internal coordinate array.
+    For jacobi_z the first three rows are (R_AC, r_B, theta).
     The Cartesian callback is evaluated one radial separation at a time. This
     bounds its coordinate workspace by ``15*n_grid`` floating-point values and
     avoids materializing coordinates for every radial point simultaneously.
@@ -399,7 +420,7 @@ def as_triatom_diatom_cartesian_pes(
         """Evaluate one radial separation and return shape ``(n_grid,)``."""
         cartesian = bast_to_cartesian(R, coordinates, atomic_masses, embedding=embedding)
         callback_coordinates = np.asfortranarray(cartesian[permutation_indices])
-        return scale * np.asarray(cartesian_interaction(callback_coordinates), dtype=np.float64)
+        return scale * _grid_energies(cartesian_interaction(callback_coordinates), cartesian.shape[2], "Cartesian interaction")
 
     def interaction_many(R: NDArray[np.float64], coordinates: NDArray[np.float64]) -> NDArray[np.float64]:
         """Evaluate radial points sequentially with a bounded Cartesian workspace."""

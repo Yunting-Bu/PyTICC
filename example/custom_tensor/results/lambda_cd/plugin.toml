@@ -1,0 +1,14 @@
+version = 1
+kernel = "kernel.py"
+basis = "hund_a"
+backend = "auto"
+
+[[terms]]
+name = "p_distortion"
+parameter = "p_D"
+kind = "constant"
+
+[[terms]]
+name = "q_distortion"
+parameter = "q_D"
+kind = "constant"

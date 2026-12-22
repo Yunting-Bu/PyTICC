@@ -1,0 +1,51 @@
+type = "ABC+DE"
+diatom = ["H", "H"]
+triatom = ["H", "O", "H"]
+Jtot = 0
+system_parity = 1
+energies_cm = [300.0]
+
+[triatom_basis]
+r = [[1.2, 2.8], [1.2, 2.8]]
+n_dvr = [24, 24]
+n_podvr = [2, 2]
+vmax = [0, 0]
+equilibrium = [1.8, 1.8, 1.8325957145940461]  # bohr, bohr, radians
+embedding = "bisector_z"
+n_theta = 8
+j1max = 2
+j2max = 1
+tmax = 2
+exchange_parity = 1
+
+[pes]
+model = "../pes/model.py"
+triatom = "water"
+diatom = "hydrogen"
+interaction = "interaction"
+
+[basis]
+r = [0.6, 3.2]
+n_dvr = 48
+n_podvr = 2
+vmax = 0
+jmax = 2
+
+[channels]
+exchange_parity_Y = 1
+E_X_cut_cm = 500.0
+
+[quadrature]
+n_beta_X = 4
+n_gamma_X = 4
+n_alpha_Y = 4
+n_beta_Y = 4
+
+[potential_grid]
+radial_boundaries = [5.5, 8.0, 14.0]
+radial_half_steps = [0.125, 0.3]
+processes = 1
+
+[propagation]
+mode = "inelastic"
+device = "cpu"

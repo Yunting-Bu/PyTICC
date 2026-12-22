@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import csv
 import dataclasses
-import json
+import hashlib
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import tomli_w
 
-from .config import Project, write_json
+from .config import Project
 from .monomers import species_name
 from .schema import SYSTEMS
 
@@ -36,6 +37,8 @@ def relative_levels(monomer: Any, block: Any) -> np.ndarray:
         numerical offset; subtracting the physical E_zero first preserves
         the small hyperfine eigenvalues delta_E_tau.
     """
+    if hasattr(block, "two_m"):
+        return block.relative_energies
     if hasattr(block, "relative_energies"):
         return (block.reference_energy - monomer.energy_zero) + np.asarray(block.relative_energies)
     return np.asarray(block.energies) - monomer.energy_zero
@@ -43,26 +46,21 @@ def relative_levels(monomer: Any, block: Any) -> np.ndarray:
 
 def level_report(monomer: Any) -> str:
     """Use PyTICC's level formatters and explicit adapters for other monomer types."""
-    from pyticc import report
-    from pyticc.basis.monomer import AtomSpec, DiabaticDiatomBasis, DiatomBasis, DiatomElectricBasis
-    from pyticc.constants import AU2CM
+    from pyticc import AU2CM, DiatomFSElectricBasis, TriatomBasis, report
+    from pyticc.basis.monomer import AtomSpec, DiabaticDiatomBasis, DiatomBasis
     from pyticc.spin import SpinMonomerBasis
 
-    if isinstance(monomer, DiatomBasis | DiabaticDiatomBasis):
+    if isinstance(monomer, DiatomBasis | DiabaticDiatomBasis | TriatomBasis):
         return report.rovib_levels(monomer)
     if isinstance(monomer, SpinMonomerBasis):
         return report.spin_levels(monomer)
+    if isinstance(monomer, DiatomFSElectricBasis):
+        return format_table(
+            ["2m", "alpha", "E_int/cm-1"],
+            [[b.two_m, i, f"{energy * AU2CM:.8f}"] for b in monomer.blocks for i, energy in enumerate(b.relative_energies)],
+        )
     if isinstance(monomer, AtomSpec):
         return format_table(["j", "E_int/cm-1"], [[0, "0.00000000"]])
-    if isinstance(monomer, DiatomElectricBasis):
-        return format_table(
-            ["m", "alpha", "E_int/cm-1"],
-            [
-                [block.m, index, f"{energy * AU2CM:.8f}"]
-                for block in monomer.blocks
-                for index, energy in enumerate(monomer.relative_energies(block.m))
-            ],
-        )
     if hasattr(monomer, "mis_iter"):
         states = sorted(monomer.mis_iter(float("inf")), key=lambda state: state.Eint)
         keys = [key for key in ("electronic_state", "v", "t", "j") if any(getattr(state, key, None) is not None for state in states)]
@@ -96,7 +94,7 @@ def channel_records(basis: Any) -> list[dict[str, Any]]:
             data = getattr(value, item.name)
             if isinstance(data, np.generic):
                 data = data.item()
-            if data is None or isinstance(data, str | int | float | bool):
+            if isinstance(data, str | int | float | bool):
                 result[item.name] = data
             elif dataclasses.is_dataclass(data):
                 result[item.name] = scalar_fields(data)
@@ -127,7 +125,7 @@ def channel_records(basis: Any) -> list[dict[str, Any]]:
                     block = monomer.blocks[block_index]
                     angular = {"f": block.two_f / 2} if hasattr(block, "two_f") else {"j": block.two_j / 2}
                     identity[side] = {
-                        "v": block.v,
+                        **({"v": block.v} if block.v is not None else {}),
                         **angular,
                         "epsilon": block.parity,
                         "tau": getattr(channel, f"tau_{side}", getattr(channel, "tau", None)),
@@ -135,7 +133,7 @@ def channel_records(basis: Any) -> list[dict[str, Any]]:
                 elif level_index is not None and monomer is not None:
                     identity[side] = {"j": monomer.two_j_levels[level_index] / 2, "epsilon": monomer.atom_parity}
         records.append(
-            {"index": index, "threshold": float(energy), "identity": identity, "key": json.dumps(identity, sort_keys=True, separators=(",", ":"))}
+            {"index": index, "threshold": float(energy), "identity": identity, "key": hashlib.sha256(tomli_w.dumps(identity).encode()).hexdigest()}
         )
     return records
 
@@ -172,102 +170,32 @@ def save_text_report(directory: Path, label: str, filename: str, text: str, repo
 
 def save_result(result: Any, directory: Path, reports: dict[str, str]) -> dict[str, Any]:
     """Archive complex matrices by energy and approximation block and reuse core reports."""
-    from pyticc import report
+    from pyticc import FieldScanResult, TriatomBasis, postprocess, report
     from pyticc.result import CoupledStatesResult
 
-    arrays: dict[str, np.ndarray] = (
-        {"Etot": np.asarray(result.Etot), "Y_propagated": np.asarray(result.Y_propagated)}
-        if hasattr(result, "Y_propagated")
-        else {"Etot": np.asarray(result.Etot)}
-    )
-    matrices = []
-    blocks = []
+    metadata = {"result_type": type(result).__name__}
+    if isinstance(result, TriatomBasis):
+        save_text_report(directory, "Triatom levels", "levels.txt", report.rovib_levels(result), reports)
+        return metadata
+    archive = postprocess.save_smatrix(directory / "smatrix.ptsm", result)
+    metadata["archive"] = archive.name
+    if isinstance(result, FieldScanResult):
+        save_text_report(directory, "Field scan", "field_scan.txt", report.field_scan(result), reports)
+    else:
+        if "Channels" not in reports:
+            save_text_report(directory, "Channels", "channels.txt", report.channels(result.basis), reports)
+        if "Open / closed channels" not in reports:
+            save_text_report(directory, "Open / closed channels", "open_closed.txt", report.open_closed(result.basis, result.Etot), reports)
     if isinstance(result, CoupledStatesResult):
-        for block_index, block in enumerate(result.blocks):
-            blocks.append(dataclasses.asdict(block.block))
-            arrays[f"L_block_{block_index}"] = np.asarray(block.L)
-            arrays[f"B_block_{block_index}"] = np.asarray(block.Bmat)
-            arrays[f"Y_BF_block_{block_index}"] = np.asarray(block.Y_BF)
-            arrays[f"channel_indices_block_{block_index}"] = np.asarray(block.block.channel_indices, dtype=np.int64)
-            for energy_index, (matrix, indices) in enumerate(zip(block.Smat_asymptotic, block.open_channel_indices, strict=True)):
-                key = f"S_block_{block_index}_energy_{energy_index}"
-                arrays[key] = matrix
-                arrays[f"open_{key}"] = indices
-                matrices.append({"key": key, "block": block_index, "energy_index": energy_index, "shape": list(matrix.shape)})
+        save_text_report(directory, "K blocks", "k_blocks.txt", report.k_blocks(result.blocks), reports)
+        for i, block in enumerate(result.blocks):
             save_text_report(
                 directory,
-                f"S matrix / block {block_index}",
-                f"smatrix_block_{block_index}.txt",
-                scattering_report(result, block_index),
+                f"S matrix / block {i} (K={block.block.center_K:g})",
+                f"smatrix_block_{i}.txt",
+                report.smatrix(result, block_index=i),
                 reports,
             )
-        save_text_report(directory, "K blocks", "k_blocks.txt", report.k_blocks(result.blocks), reports)
     else:
-        for name in ("L", "asymptotic_transform", "radial_points"):
-            if hasattr(result, name):
-                arrays[name] = np.asarray(getattr(result, name))
-        if hasattr(result, "rho_final"):
-            arrays["Y_asymptotic"] = np.asarray(result.Y_asymptotic)
-        for energy_index, (matrix, indices) in enumerate(zip(result.Smat, result.open_channel_indices, strict=True)):
-            key = f"S_energy_{energy_index}"
-            arrays[key] = matrix
-            arrays[f"open_{key}"] = indices
-            matrices.append({"key": key, "block": None, "energy_index": energy_index, "shape": list(matrix.shape)})
-        save_text_report(directory, "S matrix", "smatrix.txt", scattering_report(result), reports)
-    np.savez(directory / "smatrix.npz", **arrays)
-    metadata = {
-        "version": 1,
-        "result_type": type(result).__name__,
-        "energy_unit": "Hartree",
-        "S_index_order": "outgoing,incoming",
-        "matrices": matrices,
-        "blocks": blocks,
-        "channels": channel_records(result.basis),
-        "reports": reports,
-    }
-    for name in ("rho_final", "surface_rho", "energy_zero"):
-        if hasattr(result, name):
-            metadata[name] = float(getattr(result, name))
-    write_json(directory / "result.json", metadata)
+        save_text_report(directory, "S matrix", "smatrix.txt", report.smatrix(result), reports)
     return metadata
-
-
-def scattering_report(result: Any, block_index: int | None = None) -> str:
-    """Reuse core S reports, with t/j columns for its unformatted triatomic case."""
-    from pyticc import report
-    from pyticc.constants import AU2CM
-    from pyticc.result import CoupledStatesResult
-
-    if result.basis.n_channel == 0:
-        return "No allowed channels in this symmetry / exchange block. S matrices have shape (0, 0)."
-    if hasattr(result.basis, "qns") or not any(getattr(getattr(channel, "mis_Y", None), "t", None) is not None for channel in result.basis):
-        return report.smatrix(result, block_index=block_index)
-    if isinstance(result, CoupledStatesResult):
-        block = result.blocks[block_index or 0]
-        matrices, indices = block.Smat_asymptotic, block.open_channel_indices
-        positions = {int(global_index): local for local, global_index in enumerate(block.block.channel_indices)}
-        momenta = tuple(np.asarray([block.L[positions[int(index)]] for index in opened]) for opened in indices)
-    else:
-        matrices, indices = result.Smat, result.open_channel_indices
-        momenta = tuple(result.L[opened] for opened in indices)
-    rows = []
-    for energy_index, (matrix, opened, angular) in enumerate(zip(matrices, indices, momenta, strict=True)):
-        for incoming, initial_index in enumerate(opened):
-            initial = result.basis[int(initial_index)].mis_Y
-            for outgoing, final_index in enumerate(opened):
-                final = result.basis[int(final_index)].mis_Y
-                value = matrix[outgoing, incoming]
-                rows.append(
-                    [
-                        f"{result.Etot[energy_index] * AU2CM:.8f}",
-                        initial.t,
-                        initial.j,
-                        f"{angular[incoming]:g}",
-                        final.t,
-                        final.j,
-                        f"{angular[outgoing]:g}",
-                        f"{value.real:.16E}",
-                        f"{value.imag:.16E}",
-                    ]
-                )
-    return format_table(["Etot/cm-1", "t", "j", "L", "t'", "j'", "L'", "Re(S)", "Im(S)"], rows)

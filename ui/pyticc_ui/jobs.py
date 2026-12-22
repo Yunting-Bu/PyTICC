@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import subprocess
@@ -15,7 +14,7 @@ from typing import Any
 
 import psutil
 
-from .config import Project, write_json
+from .config import Project, read_toml, write_toml
 
 
 @dataclass
@@ -33,29 +32,43 @@ class Job:
     offset: int = 0
     _known: dict[str, Any] = field(default_factory=dict)
 
+    def _legacy(self, name: str) -> dict[str, Any]:
+        """Read historical task summaries without converting or rewriting them."""
+        import json
+
+        path = self.directory / f"{name}.json"
+        if not path.is_file():
+            return {}
+        with path.open(encoding="utf-8") as stream:
+            return json.load(stream)
+
     def status(self) -> dict[str, Any]:
         """Read status and recover workers that exited without a final snapshot."""
-        path = self.directory / "status.json"
-        if path.is_file():
-            self._known = json.loads(path.read_text(encoding="utf-8"))
+        path = self.directory / "status.toml"
+        if not path.is_file():
+            state = self._legacy("status")
+            if state.get("status") in ("running", "queued"):
+                state["status"] = "historical"
+            return state
+        self._known = read_toml(path)
         state = dict(self._known)
         if state.get("status") in ("running", "queued"):
-            launch_file = self.directory / "process.json"
+            launch_file = self.directory / "process.toml"
             if "pid" not in state and launch_file.is_file():
-                state.update(json.loads(launch_file.read_text(encoding="utf-8")))
+                state.update(read_toml(launch_file))
             alive = self.process.poll() is None if self.process else process_matches(state)
             if not alive and (self.process is not None or "pid" in state):
                 state.update(
                     status="cancelled" if (self.directory / "cancel_requested").exists() else "failed",
                     error=state.get("error") or "Worker exited before recording completion",
                 )
-                write_json(path, state)
+                write_toml(path, state)
                 self._known = state
         return state
 
     def events(self) -> list[dict[str, Any]]:
-        """Read only new complete JSONL events."""
-        path = self.directory / "events.jsonl"
+        """Read only new complete lines from the worker log."""
+        path = self.directory / "events.log"
         if not path.is_file():
             return []
         events = []
@@ -64,14 +77,17 @@ class Job:
             while line := stream.readline():
                 if not line.endswith(b"\n"):
                     break
-                events.append(json.loads(line))
+                level, _, message = line.decode("utf-8", errors="replace").rstrip("\n").partition(" ")
+                events.append({"kind": level, "text": message})
                 self.offset = stream.tell()
         return events
 
     def artifacts(self) -> dict[str, Any]:
         """Read the latest independently saved scientific artifacts."""
-        path = self.directory / "artifacts.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        path = self.directory / "artifacts.toml"
+        if path.is_file():
+            return read_toml(path)
+        return {"reports": self._legacy("artifacts").get("reports", {})}
 
     def cancel(self, force: bool = False) -> None:
         """Terminate this verified worker and all its compiled-PES descendants."""
@@ -121,9 +137,10 @@ def start_job(project: Project, target: str = "all") -> Job:
     root = project.path(project.get("output", "directory"))
     name = datetime.now(UTC).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     directory = root / name
+    snapshot = project.to_dict()
     directory.mkdir(parents=True)
-    write_json(directory / "project.json", project.to_dict())
-    write_json(directory / "status.json", {"status": "queued", "target": target, "phase": "starting", "detail": "Starting calculation"})
+    write_toml(directory / "project.toml", snapshot)
+    write_toml(directory / "status.toml", {"status": "queued", "target": target, "phase": "starting", "detail": "Starting calculation"})
     env = dict(os.environ)
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     try:
@@ -136,12 +153,12 @@ def start_job(project: Project, target: str = "all") -> Job:
                 start_new_session=os.name == "posix",
             )
     except OSError as error:
-        write_json(directory / "status.json", {"status": "failed", "error": str(error), "target": target})
+        write_toml(directory / "status.toml", {"status": "failed", "error": str(error), "target": target})
         raise
     try:
-        write_json(directory / "process.json", {"pid": process.pid, "process_created": psutil.Process(process.pid).create_time()})
+        write_toml(directory / "process.toml", {"pid": process.pid, "process_created": psutil.Process(process.pid).create_time()})
     except psutil.NoSuchProcess:
-        write_json(directory / "status.json", {"status": "failed", "error": "Worker exited during startup", "target": target})
+        write_toml(directory / "status.toml", {"status": "failed", "error": "Worker exited during startup", "target": target})
     return Job(directory, process)
 
 
@@ -152,4 +169,5 @@ def recent_jobs(project: Project) -> list[Job]:
     root = project.path(project.get("output", "directory"))
     if not root.is_dir():
         return []
-    return [Job(path.parent) for path in sorted(root.glob("*/status.json"), reverse=True)]
+    directories = {path.parent for name in ("status.toml", "status.json") for path in root.glob(f"*/{name}")}
+    return [Job(path) for path in sorted(directories, reverse=True)]

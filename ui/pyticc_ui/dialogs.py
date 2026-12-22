@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -240,9 +239,7 @@ class EntrancePicker(ModalScreen[str | None]):
         table = self.query_one(DataTable)
         table.add_columns("Index", "Threshold / Hartree", "Quantum numbers")
         for record in self.records:
-            table.add_row(
-                str(record["index"]), f"{record['threshold']:.12E}", json.dumps(record["identity"], separators=(",", ":")), key=str(record["index"])
-            )
+            table.add_row(str(record["index"]), f"{record['threshold']:.12E}", str(record["identity"]), key=str(record["index"]))
 
     @on(DataTable.RowSelected, "#entrance-table")
     @on(Button.Pressed, "#entrance-select")
@@ -250,7 +247,7 @@ class EntrancePicker(ModalScreen[str | None]):
         """Return an identity that is rechecked against the current prepared basis."""
         row = self.query_one(DataTable).cursor_row
         if 0 <= row < len(self.records):
-            self.dismiss(json.dumps({"basis_key": self.artifacts["basis_key"], "key": self.records[row]["key"]}))
+            self.dismiss(self.artifacts["basis_key"] + ":" + self.records[row]["key"])
 
     @on(Button.Pressed, "#entrance-cancel")
     def action_cancel(self) -> None:

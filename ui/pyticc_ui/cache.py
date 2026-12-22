@@ -1,25 +1,23 @@
-"""Versioned, immutable NumPy potential-grid caches."""
+"""Content fingerprints for core potential-grid archives and entrance states."""
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
 import importlib.util
-import json
-import shutil
-import uuid
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import tomli_w
 
-from .config import Project, literal, write_json
+from .config import Project, literal
 
 
 def basis_key(project: Project) -> str:
     """Identify the configured channel basis independently of energies and propagation."""
     values = {name: section for name, section in project.sections.items() if name in ("pes", "channels", "monomer_X", "monomer_Y")}
-    return hashlib.sha256(json.dumps({"system": project.system, **values}, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(tomli_w.dumps({"system": project.system, **values}).encode()).hexdigest()
 
 
 def fingerprint(project: Project, monomers: dict[str, Any] | None = None) -> str:
@@ -27,9 +25,9 @@ def fingerprint(project: Project, monomers: dict[str, Any] | None = None) -> str
     import pyticc
 
     digest = hashlib.sha256()
-    values = {name: section for name, section in project.sections.items() if name not in ("energy", "propagation", "output")}
+    values = {name: section for name, section in project.sections.items() if name not in ("energy", "propagation", "output", "analysis")}
     values["grid"] = {key: project.get("grid", key) for key in ("boundaries", "half_steps")}
-    digest.update(json.dumps({"version": 1, "system": project.system, **values}, sort_keys=True).encode())
+    digest.update(tomli_w.dumps({"version": 1, "system": project.system, **values}).encode())
 
     def hash_basis(value: Any) -> None:
         if isinstance(value, np.ndarray):
@@ -98,104 +96,3 @@ def fingerprint(project: Project, monomers: dict[str, Any] | None = None) -> str
             while chunk := stream.read(1024 * 1024):
                 digest.update(chunk)
     return digest.hexdigest()
-
-
-def save_grid(grid: Any, directory: Path, key: str) -> Path:
-    """Save every array to a new immutable cache generation without pickle."""
-    from pyticc.matrix.interaction.diabatic_atom_diatom import DiabaticVGridBF
-
-    directory.mkdir(parents=True, exist_ok=True)
-    destination = directory / key
-    if (destination / "manifest.json").is_file():
-        return destination
-    staging = directory / f".{key}.{uuid.uuid4().hex}.tmp"
-    staging.mkdir()
-    metadata: dict[str, Any] = {
-        "version": 1,
-        "fingerprint": key,
-        "system": grid.scattering_type.value,
-        "boundaries": list(grid.boundaries),
-        "half_steps": list(grid.half_steps),
-        "coordinates": [],
-        "weights": [],
-        "arrays": {},
-    }
-
-    def save(name: str, values: Any) -> str:
-        array = np.asarray(values)
-        if array.dtype.kind == "O":
-            raise ValueError("Object arrays are not supported in potential caches")
-        np.save(staging / f"{name}.npy", array, allow_pickle=False)
-        metadata["arrays"][name] = {"shape": list(array.shape), "dtype": array.dtype.str}
-        return name
-
-    try:
-        save("radial_points", grid.radial_points)
-        for category in ("coordinates", "weights"):
-            for index, (name, values) in enumerate(getattr(grid, category)):
-                metadata[category].append([name, save(f"{category}_{index}", values)])
-        if isinstance(grid.values, DiabaticVGridBF):
-            metadata["representation"] = "diabatic"
-            metadata["diagonal"] = [save(f"diagonal_{index}", values) for index, values in enumerate(grid.values.diagonal)]
-            metadata["coupling"] = save("coupling", grid.values.coupling)
-        else:
-            metadata["representation"] = "array"
-            save("values", grid.values)
-        write_json(staging / "manifest.json", metadata)
-        try:
-            staging.replace(destination)
-        except OSError:
-            if not (destination / "manifest.json").is_file():
-                raise
-        return destination
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging)
-
-
-def load_grid(directory: Path, key: str) -> Any:
-    """Read and validate a scalar, complex or diabatic raw potential grid."""
-    from pyticc.matrix.interaction.diabatic_atom_diatom import DiabaticVGridBF
-    from pyticc.propagation.grid import build_radial_sectors
-    from pyticc.scattering import PotentialGrid
-    from pyticc.system import ScatteringType
-
-    if not (directory / "manifest.json").is_file():
-        directory = directory / key
-    manifest = directory / "manifest.json"
-    if not manifest.is_file():
-        raise ValueError("No compatible potential grid found; generate it or select a matching cache directory")
-    metadata = json.loads(manifest.read_text(encoding="utf-8"))
-    if metadata.get("version") != 1 or metadata.get("fingerprint") != key:
-        raise ValueError("Potential-grid cache is incompatible with the current PES, monomers, channels or quadrature")
-
-    def load(name: str) -> np.ndarray:
-        if not isinstance(name, str) or Path(name).name != name:
-            raise ValueError("Invalid array name in potential-grid manifest")
-        array = np.load(directory / f"{name}.npy", mmap_mode="r", allow_pickle=False)
-        expected = metadata["arrays"][name]
-        if list(array.shape) != expected["shape"] or array.dtype.str != expected["dtype"]:
-            raise ValueError(f"Potential-grid array {name} has an incompatible shape or dtype")
-        return array
-
-    boundaries, steps = tuple(metadata["boundaries"]), tuple(metadata["half_steps"])
-    sectors = build_radial_sectors(boundaries, steps)
-    radial = load("radial_points")
-    expected_points = np.asarray([sectors[0].radial_start, *[point for sector in sectors for point in (sector.radial_mid, sector.radial_end)]])
-    if not np.array_equal(radial, expected_points):
-        raise ValueError("Cached radial points do not match the saved sectors")
-    values = (
-        DiabaticVGridBF(tuple(load(name) for name in metadata["diagonal"]), load(metadata["coupling"]))
-        if metadata["representation"] == "diabatic"
-        else load("values")
-    )
-    return PotentialGrid(
-        boundaries,
-        steps,
-        sectors,
-        radial,
-        ScatteringType(metadata["system"]),
-        tuple((name, load(array)) for name, array in metadata["coordinates"]),
-        tuple((name, load(array)) for name, array in metadata["weights"]),
-        values,
-    )

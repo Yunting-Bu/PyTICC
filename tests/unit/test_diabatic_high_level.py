@@ -44,7 +44,7 @@ def _solve(
     channel: ticc.ChannelSpec | None = None,
 ) -> ticc.ScatteringResult:
     system = ticc.build_ScattSystem(
-        ticc.AtomSpec(),
+        ticc.prepare_atom(),
         diatom,
         Jtot=0,
         system_parity=1,
@@ -108,7 +108,7 @@ def test_solve_diabatic_atom_diatom_uses_half_angle_rule_when_all_states_have_ex
 def test_build_diabatic_atom_diatom_validates_electronic_state_count() -> None:
     with pytest.raises(ValueError, match="electronic states"):
         system = ticc.build_ScattSystem(
-            ticc.AtomSpec(),
+            ticc.prepare_atom(),
             _diabatic_basis(),
             Jtot=0,
             system_parity=1,

@@ -62,28 +62,11 @@ def test_get_Smat_free_single_channel_returns_identity() -> None:
     (Smat,) = get_Smat(np.array([[[-np.tan(1.0)]]]), 1.0, [0.5], 1.0, [0.0], [0.0])
     np.testing.assert_allclose(Smat, [[-1.0]], atol=2e-14)
 
-
-def test_free_single_channel_propagation_and_matching_returns_identity() -> None:
-    energy = 0.2
-    reduced_mass = 2.0
-    wave_number = np.sqrt(2.0 * reduced_mass * energy)
-    R_start = 1.1
-    Rmatch = 2.1
-    half_steps = np.full(5, 0.1)
-    W_base = np.zeros((5, 1, 1))
-    Y_initial = np.array([[[wave_number / np.tan(wave_number * R_start)]]])
-
-    Y_final = propagate_logD(
-        Y_initial,
-        np.array([energy]),
-        reduced_mass,
-        half_steps,
-        W_base,
-        W_base,
-        W_base,
-    )
-    (Smat,) = get_Smat(Y_final, Rmatch, [energy], reduced_mass, [0.0], [0.0])
-
+    # Full free single-channel propagation and matching also returns identity.
+    wave_number = np.sqrt(2.0 * 2.0 * 0.2)
+    Y_initial = np.array([[[wave_number / np.tan(wave_number * 1.1)]]])
+    Y_final = propagate_logD(Y_initial, np.array([0.2]), 2.0, np.full(5, 0.1), np.zeros((5, 1, 1)), np.zeros((5, 1, 1)), np.zeros((5, 1, 1)))
+    (Smat,) = get_Smat(Y_final, 2.1, [0.2], 2.0, [0.0], [0.0])
     np.testing.assert_allclose(Smat, np.eye(1), rtol=1.0e-12, atol=1.0e-12)
 
 
@@ -104,43 +87,24 @@ def test_get_Smat_real_open_channel_reaction_matrix_is_unitary() -> None:
     np.testing.assert_allclose(Smat, expected, rtol=1.0e-12, atol=1.0e-12)
     np.testing.assert_allclose(Smat.conj().T @ Smat, identity, rtol=1.0e-12, atol=1.0e-12)
 
-
-def test_get_Smat_transforms_each_propagated_matrix_before_matching() -> None:
     energies = np.array([0.4, 0.6])
-    Rmatch = 7.0
-    reduced_mass = 2.0
-    E_int = np.array([0.0, 0.1])
-    L = np.array([0.0, 1.0])
     angle = 0.31
     transform = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
     propagated = np.array([[[0.5, 0.03], [0.03, 0.8]], [[0.6, -0.04], [-0.04, 0.9]]])
     asymptotic = np.einsum("ia,eij,jb->eab", transform, propagated, transform)
-
-    expected = get_Smat(asymptotic, Rmatch, energies, reduced_mass, E_int, L)
-    actual = get_Smat(propagated, Rmatch, energies, reduced_mass, E_int, L, transform=transform)
-
-    for actual_matrix, expected_matrix in zip(actual, expected, strict=True):
+    expected_t = get_Smat(asymptotic, 7.0, energies, 2.0, np.array([0.0, 0.1]), np.array([0.0, 1.0]))
+    actual_t = get_Smat(propagated, 7.0, energies, 2.0, np.array([0.0, 0.1]), np.array([0.0, 1.0]), transform=transform)
+    for actual_matrix, expected_matrix in zip(actual_t, expected_t, strict=True):
         np.testing.assert_allclose(actual_matrix, expected_matrix, rtol=1.0e-13, atol=1.0e-13)
 
 
-def test_get_Smat_includes_closed_channels_before_extracting_open_block() -> None:
-    energy = 0.2
-    Rmatch = 8.0
-    reduced_mass = 3.0
-    E_int = np.array([0.0, 0.5])
-    L = np.array([0.0, 1.2])
-    reaction_matrix = np.array([[0.25, 0.08], [0.08, -0.3]])
-    J, N, J_prime, N_prime = _reference_matrices(energy, Rmatch, reduced_mass, E_int, L)
-    Ymat = _logD_from_reaction_matrix(J, N, J_prime, N_prime, reaction_matrix)
-
-    (Smat,) = get_Smat(Ymat[None, :, :], Rmatch, [energy], reduced_mass, E_int, L)
-    expected = (1.0 - 0.25j) / (1.0 + 0.25j)
-
-    assert Smat.shape == (1, 1)
-    np.testing.assert_allclose(Smat[0, 0], expected, rtol=1.0e-12, atol=1.0e-12)
-
-
 def test_closed_channel_elimination_matches_full_reaction_matrix() -> None:
+    J_c, N_c, Jp_c, Np_c = _reference_matrices(0.2, 8.0, 3.0, np.array([0.0, 0.5]), np.array([0.0, 1.2]))
+    Y_c = _logD_from_reaction_matrix(J_c, N_c, Jp_c, Np_c, np.array([[0.25, 0.08], [0.08, -0.3]]))
+    (S_c,) = get_Smat(Y_c[None, :, :], 8.0, [0.2], 3.0, np.array([0.0, 0.5]), np.array([0.0, 1.2]))
+    assert S_c.shape == (1, 1)
+    np.testing.assert_allclose(S_c[0, 0], (1.0 - 0.25j) / (1.0 + 0.25j), rtol=1.0e-12, atol=1.0e-12)
+
     energy = 0.3
     Rmatch = 9.0
     reduced_mass = 2.5

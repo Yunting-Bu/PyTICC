@@ -2,7 +2,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from pyticc.basis.monomer import AtomSpec, prepare_DiabaticDiatom
+from pyticc.basis.monomer import prepare_DiabaticDiatom
 from pyticc.constants import CM2AU
 from pyticc.input.common import (
     TomlTable,
@@ -21,6 +21,7 @@ from pyticc.pes.diabatic import DiabaticPESWrapper
 from pyticc.result import ScatteringResult
 from pyticc.scattering.potential import prepare_potential
 from pyticc.scattering.solver import solve
+from pyticc.spin.monomer import prepare_atom
 from pyticc.system import Approx, ChannelSpec, build_ScattSystem, element_masses_au, reduced_mass
 
 
@@ -57,7 +58,7 @@ def run(config: TomlTable, base: Path, pes: DiabaticPESWrapper) -> ScatteringRes
     quadrature = section(config, "quadrature")
     channels = section(config, "channels")
     system = build_ScattSystem(
-        AtomSpec(),
+        prepare_atom(),
         diatom,
         Jtot=int(required(config, "Jtot")),
         system_parity=int(required(config, "system_parity")),

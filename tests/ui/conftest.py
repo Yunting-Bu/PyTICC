@@ -29,14 +29,14 @@ def visible_inputs():
 @pytest.fixture
 def completed_job(project, tmp_path):
     """Produce a real small scattering result for UI report/export interactions."""
-    from pyticc_ui.config import write_json
+    from pyticc_ui.config import write_toml
     from pyticc_ui.jobs import Job
     from pyticc_ui.pipeline import run_project
 
     directory = tmp_path / "calculation"
     directory.mkdir()
     run_project(project, "all", directory, lambda *_: None)
-    write_json(directory / "status.json", {"status": "complete"})
+    write_toml(directory / "status.toml", {"status": "complete"})
     return Job(directory)
 
 

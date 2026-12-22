@@ -39,6 +39,8 @@ class FieldRow(Vertical):
         """Build mouse-accessible controls without importing the scientific runtime."""
         field = self.definition
         value = self.project.get(field.section, field.key)
+        if field.group:
+            yield Static(field.group, markup=False, classes="table-heading")
         with Horizontal(classes="field-input"):
             yield Label(field.label, classes="field-label", markup=False)
             if field.key == "elements":
@@ -59,7 +61,7 @@ class FieldRow(Vertical):
                 yield Select(
                     [(name, name) for name in field.choices],
                     value=value if value in field.choices else Select.NULL,
-                    allow_blank=True,
+                    allow_blank=field.section not in ("analysis", "params"),
                     prompt=field.placeholder or "Select...",
                     id=control_id(field),
                     classes="field-control",
@@ -76,7 +78,8 @@ class FieldRow(Vertical):
         """Update values and help while retaining the controls, focus and cursor."""
         if definition != self.definition:
             self.query_one(".field-label", Label).update(definition.label)
-            self.query_one(f"#hint-{definition.section}-{definition.key}", Static).update(definition.hint)
+            for hint in self.query(".field-hint").results(Static):
+                hint.update(definition.hint)
         self.definition = definition
         value = self.project.get(definition.section, definition.key)
         if definition.key == "elements":

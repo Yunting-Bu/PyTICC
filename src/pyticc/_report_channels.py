@@ -10,6 +10,7 @@ import numpy as np
 from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.kblock import KBlock
 from pyticc.basis.monomer import DiabaticDiatomBasis, DiatomBasis
+from pyticc.basis.triatom import TriatomBasis
 from pyticc.constants import AU2CM, AU2KVCM
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.match.delves import DelvesAsymptoticBasis
@@ -37,29 +38,23 @@ def _table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
 
 
 # ----------------------------------------------------------------------------------------
-def rovib_levels(basis: DiatomBasis | DiabaticDiatomBasis) -> str:
+def rovib_levels(basis: DiatomBasis | DiabaticDiatomBasis | TriatomBasis) -> str:
     """
-    Format the retained diatomic rovibrational levels as a text table.
+    Format the retained diatomic or triatomic rovibrational levels as a text table.
 
     Electronic-state labels are included for a diabatic basis. Levels are
     sorted by internal energy, and energies are converted to cm-1.
 
     Inputs:
-        basis: DiatomBasis | DiabaticDiatomBasis - diatomic basis to report
+        basis: DiatomBasis | DiabaticDiatomBasis | TriatomBasis - molecular basis to report
 
     Returns:
         output: str - formatted rovibrational-level table
     """
     states = sorted(basis.mis_iter(float("inf")), key=lambda state: state.Eint)
-    include_electronic_state = isinstance(basis, DiabaticDiatomBasis)
-    headers = ["state", "v", "j", "E_int/cm-1"] if include_electronic_state else ["v", "j", "E_int/cm-1"]
-    rows: list[list[str]] = []
-    for state in states:
-        row = []
-        if include_electronic_state:
-            row.append(str(state.electronic_state))
-        row.extend((str(state.v), str(state.j), f"{state.Eint * AU2CM:.6f}"))
-        rows.append(row)
+    columns = _state_columns(states)
+    headers = [name for name, _ in columns] + ["E_int/cm-1"]
+    rows = [[*(_state_value(state, key) for _, key in columns), f"{state.Eint * AU2CM:.6f}"] for state in states]
     return _table(headers, rows)
 
 

@@ -63,6 +63,8 @@ frequency_au = ticc.energy_to_au(1667.0, "MHz")
 
 Python 的 `build_DiatomFSElectricBasis` 接受 `electric_strength_unit="kV/cm"`（也可写 `"KV/cm"`）。省略单位时使用 `"au"`。返回基组的 `electric_strength` 统一保存为原子单位，也可直接用 `ticc.electric_field_to_au(100.0, "kV/cm")` 换算。
 
+偶极矩以原子单位（$ea_0$）传给 `unit_dipoles`。用 `ticc.dipole_to_au(0.159, "D")` 将 Debye 换算为原子单位，用 `ticc.dipole_from_au(mu_au, "D")` 换回。两者默认使用 `"D"`，也接受 `"Debye"`、`"debye"` 和 `"au"`。NumPy 数组可直接乘 `ticc.D2AU` 或 `ticc.AU2D`。
+
 数组索引和形状遵循以下约定：
 
 - 电子态编号从 `0` 开始。
@@ -95,8 +97,8 @@ run(
 ```
 
 - `source`：TOML 输入文件路径。文件内的相对路径均相对于该文件所在目录解析。
-- `pes`：可选的已构造 PES 对象。省略时，根据 TOML 的 `[pes]` 段编译或加载 Fortran PES。
-- 当前 TOML 入口支持 `A+BC`、`A+BC_electric`、`A+BC_both_fs`、`A+BC_diabatic`、`AB+CD` 和 `AB+CD_fine_structure`。精细结构输入的电子势需要通过 `pes=` 传入。
+- `pes`：可选的已构造 PES 对象。省略时，根据 TOML 的 `[pes]` 段加载 Fortran 势或 Python 模型。
+- 当前 TOML 入口支持 `A+BC`、`A+BC_electric`、`A+BC_both_fs`、`A+BC_diabatic`、`AB+CD` 和 `AB+CD_fine_structure`。另支持 `ABC`、`A+BCD`、`ABC+DE` 和 `A+BC_Delves`。精细结构输入可在 `[pes]` 中指定电子势。
 - 原子–三原子和 Delves 反应散射目前使用 Python 接口。
 
 ### 2.2 Python 组合式入口
@@ -139,7 +141,7 @@ try:
         mass=ticc.reduced_mass(mass_h, mass_f),
     )
     system = ticc.build_ScattSystem(
-        ticc.AtomSpec(),
+        ticc.prepare_atom(),
         hf,
         Jtot=0,
         system_parity=1,
@@ -196,6 +198,8 @@ PESWrapper(
 | 原子–三原子 | `(r_1, r_2, theta_1, theta_2, phi)` |
 | 双原子–双原子 | `(r_X, r_Y, theta_X, theta_Y, phi)` |
 | 三原子–双原子 | `(r_1, r_2, theta, beta_X, gamma_X, r_3, alpha_Y, beta_Y)` |
+
+三原子单体的前三行由 `embedding` 决定。`bisector_z` 和 `bisector_x` 使用 Radau 长度和夹角，`jacobi_z` 使用 `(R_AC, r_B, theta)`，即 AC 间距、AC 质心到 B 的距离及两矢量的夹角。长度用 bohr，角度用弧度。`interaction` 单独接收质心间距 `R`。原子–三原子体系可在 `interaction` 内用 `atom_triatom_cartesian` 转为 `(4, 3, n_grid)` 的笛卡尔坐标，前三个原子属于三原子分子，最后一个为碰撞原子。
 
 若五原子 PES 接收批量笛卡尔坐标，使用适配器构造标准 `PESWrapper`：
 
@@ -358,11 +362,11 @@ load_fortran_triatom_diatom_cartesian_pes(
     wrapper=None,
     *,
     masses,
+    embedding="bisector_z",
     atom_order=(0, 1, 2, 3, 4),
     energy_scale=1.0,
     workdir=None,
     lapack=False,
-    legacy=False,
 )
 ```
 
@@ -370,8 +374,6 @@ load_fortran_triatom_diatom_cartesian_pes(
 - `workdir` 是 PES 运行时数据文件所在目录。
 - `processes` 不属于加载器；它在 `prepare_potential(..., processes=N)` 中控制这一次 PES 格点计算。
 - `lapack=True` 表示 PES 编译时需要链接 LAPACK。
-- `legacy=True` 仅用于需要宽松实参检查的旧 Fortran 源；gfortran 下会加入
-  `-std=legacy -fallow-argument-mismatch`，新写 wrapper 不应依赖该选项。
 - 加载结果持有编译模块资源时，应在使用结束后调用 `close()`；重复调用是安全的。
 
 Fortran wrapper 的必需子程序为：
@@ -450,9 +452,9 @@ end subroutine pyticc_cartesian_interaction_grid
 `n_grid`、`n_coordinate` 和 `n_atom` 在生成的 f2py 签名中由数组形状推导并隐藏；Fortran 源中仍应保留这些形参。所有数组均应按上述维度声明，wrapper 负责把 PyTICC 的 bohr/radian/Hartree 契约转换为原生 PES 的坐标与能量单位。
 
 具体实现可参考 `example/ArHF/pes/pyticc_wrapper.f90`、`example/HO2_diabatic/pes/pyticc_wrapper.f90`、
-`example/HeOH_2Pi/pes/pyticc_lambda_wrapper.f90`、`example/H3_Delves/pyticc_total_wrapper.f90` 和
-`example/H2OH2_Yu/pes/pyticc_wrapper.f90`。最后一个示例使用外部 Yu H₂O–H₂ PES 源及数据；
-运行方法和所需文件见 `example/H2OH2_Yu/SOURCE.md`。
+`example/ArNO_3D_2Pi/pes/pyticc_lambda_wrapper.f90`、`example/H3_Delves/pes/pyticc_total_wrapper.f90` 和
+`example/H2_H2O/pes/pyticc_wrapper.f90`。最后一个示例使用外部 Yu H₂O–H₂ PES 源及数据；
+运行方法和所需文件见 `example/H2_H2O/README.md`。
 
 ### 3.7 Fortran PES 短 TOML
 
@@ -472,10 +474,10 @@ lapack = false
 ### 4.1 无内部结构原子
 
 ```python
-atom = ticc.AtomSpec()
+atom = ticc.prepare_atom()
 ```
 
-`AtomSpec` 表示没有内部自由度、内能为零的原子。
+`prepare_atom()` 返回只有一个零能内态的原子。保留精细结构时同时指定 `two_L`、`two_S`、`two_j_levels` 和 `level_energies`，用 `atom_parity` 指定原子宇称。超精细结构另需 `nuclear` 和相应的 `hfs_constants`。
 
 ### 4.2 绝热双原子
 
@@ -563,13 +565,13 @@ prepare_DiabaticDiatom(
 
 ### 4.4 电场修饰双原子
 
-使用 `prepare_diatom_monomer` 构造无场振转精细结构基，再调用 `build_DiatomFSElectricBasis(hf, response, electric_strength=50.0, electric_strength_unit="kV/cm")`。响应表仅使用轴向永久偶极 `mu_z`。通过 `block(two_m)` 和 `relative_energies(two_m)` 读取各投影块和相对阈值。
+使用 `prepare_diatom_monomer` 构造无场振转精细结构基，再调用 `build_DiatomFSElectricBasis(hf, response, electric_strength=50.0, electric_strength_unit="kV/cm")`。响应表必填 `r` 和 `mu_z`（别名 `mu`），可选 `alpha_xx`、`alpha_zz`、`beta_zzz`、`beta_xxz`。Π 态还可提供 `alpha_xx_off` 和 `beta_xxz_off`。缺省分量按零处理。通过 `block(two_m)` 和 `relative_energies(two_m)` 读取各投影块和相对阈值。
 
-`A+BC_electric` 的原子端使用 `prepare_structureless_atom()` 或 `prepare_atom_monomer(...)`。固定宇称原子采用单位展开，不输入原子响应。单场传入原子和场修饰双原子，多场传入无场单体。以下示意假设已准备无场 HF 基、势、碰撞约化质量和径向分段。RESPONSE 指向 example/ArHF_electric/pes/HF_ele.csv。
+`A+BC_electric` 的原子端使用 `prepare_atom(...)`。固定宇称原子采用单位展开，不输入原子响应。单场传入原子和场修饰双原子，多场传入无场单体。以下示意假设已准备无场 HF 基、势、碰撞约化质量和径向分段。RESPONSE 指向 example/ArHF_electric/parameter/HF_ele.csv。
 
 ```python
 scan = ticc.scan_fields(
-    ticc.prepare_structureless_atom(), hf, None, RESPONSE,
+    ticc.prepare_atom(), hf, None, RESPONSE,
     [0., 50.], np.array([100., 300.]) * ticc.CM2AU,
     electric_strength_unit="kV/cm", two_M=0, lmax=2,
     potential=pes, reduced_mass=mass, n_theta=16,
@@ -610,9 +612,9 @@ prepare_Triatom(
 - 切换至 Jacobi 时，`r`、`equilibrium`、`potential(q)` 均需改用 $(R,r,\theta)$ 的定义，长度用 bohr，角度用弧度。可用 `jacobi_triatom_cartesian(q, masses)` 转换成质心系坐标。H₂O 按 H、O、H 排列，平衡构型近似为 `(2.86, 1.11, np.pi/2)`。
 - 散射计算中，给 `atom_triatom_cartesian`、`bast_to_cartesian` 或五原子 Cartesian PES 适配器传入与单体相同的 `embedding=basis.embedding`。直接接受角度的外部势需遵循所选轴约定。
 - 从仓库根目录运行 `python example/ClH2O/compare_embeddings.py`。[验证脚本](../example/ClH2O/compare_embeddings.py) 一次计算三种嵌入的振转谱和大基组纯振动谱，以相同零点按交换对称性、转动量子数和 K=0 宇称分组，组内按能量排序。[结果表](../example/ClH2O/results/comparison.csv) 中 `t` 以 bisector-z 为准，能量和差值单位为 cm⁻¹。`--monomer` 单独打印原有的正水单体能级检查（最高 j=12）。
-- `potential` 接收 `(3, n_point)` 的三原子内坐标并返回 `(n_point,)`。
+- `potential(q)` 接收形状为 `(3, n_point)` 的内坐标，按列给出两个长度和一个夹角，返回形状为 `(n_point,)` 的单体势能（Hartree）。原势接收笛卡尔坐标时，在函数内按嵌入调用 `radau_triatom_cartesian` 或 `jacobi_triatom_cartesian`，得到 `(3, 3, n_point)` 的原子位置，依次按原子、分量和构型排列。原势接收核间距时，再计算 `(r_AB, r_BC, r_CA)`。
 - `r` 和 `n_dvr` 分别给出两个径向 sine-DVR 的区间和格点数。用户只传入一个物理三原子 PES；`prepare_Triatom` 在 `equilibrium` 固定另两个坐标，内部自动生成两条一维参考势，不需要定义 `reference_1`/`reference_2` 回调。
-- `masses` 的顺序是原子 `(A, B, C)`；`equilibrium` 的顺序是 `(r1, r2, theta1)`。
+- `masses` 的顺序是原子 `(A, B, C)`；`equilibrium` 与 `q` 的行顺序相同。
 - `j1max` 是弯曲角动量截断，`j2max` 是三原子总转动角动量截断，`tmax` 是保留的收缩态最大编号。
 - 单体构造同时保留 $p=\pm1$ 两个 K=0 宇称适配块。通道构造根据
   $p=\epsilon(-1)^{j_X+j_Y+j_{XY}+J}$ 自动选择，不再要求单体基预先绑定某个总角动量或总宇称。
@@ -828,7 +830,7 @@ try:
         constants=root / "constant_2Pi_OH.csv",
     )
     system = ticc.build_ScattSystem(
-        ticc.AtomSpec(),
+        ticc.prepare_atom(),
         oh,
         two_J=1,
         system_parity=1,
@@ -981,16 +983,13 @@ build_ScattSystem(
 
 | 自动识别的内部类型 | `monomer_X` | `monomer_Y` | 守恒量/附加参数 | PES 参数 |
 | --- | --- | --- | --- | --- |
-| `A+BC` | `AtomSpec` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
-| `A+BC_diabatic` | `AtomSpec` | `DiabaticDiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
+| `A+BC` | `prepare_atom()` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
+| `A+BC_diabatic` | `prepare_atom()` | `DiabaticDiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
 | `AB+CD` | `DiatomBasis` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
-| `A+BCD` | `AtomSpec` | `TriatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
+| `A+BCD` | `prepare_atom()` | `TriatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
 | `ABC+DE` | `TriatomBasis` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass`；支持九维势投影 |
 | `A+BC_electric` | 原子 `SpinMonomerBasis` | `DiatomFSElectricBasis` | `two_M`、`lmax` | `potential`、`reduced_mass` |
-| `A+BC_fine_structure` | `AtomSpec` | `FSMonomerBasis` | `two_J`、`system_parity` | `LambdaPES`、`reduced_mass` |
-| `A+BC_both_fs` | `FSAtomBasis` | `FSMonomerBasis` | `two_J`、`system_parity` | `SpinResolvedAtomDiatomPES`、`reduced_mass` |
-| `AB+CD_fine_structure` | `FSMonomerBasis` | `FSMonomerBasis` | `two_J`、`system_parity` | `PESWrapper` 或 `SpinResolvedDiatomDiatomPES`、`reduced_mass`、可选 `magnetic_dipole_coefficient` |
-| `AB+CD_hyperfine` | `HFSMonomerBasis` | `HFSMonomerBasis` | `two_J`、`system_parity`；完整 CC | `PESWrapper` 或 `SpinResolvedDiatomDiatomPES`、`reduced_mass` |
+| `spin_resolved` | `SpinMonomerBasis` | `SpinMonomerBasis` | `two_J`、`system_parity` | 按体系选用 `PESWrapper`、`LambdaPES` 或 `SpinResolvedPES`，并给出 `reduced_mass` |
 | `A+BC_Delves` | `DelvesMonomer` | 省略 | `Jtot`、`system_parity`、`jmax` | `total_potential` |
 
 近似方法为 `Approx.EXACT`、`Approx.CS` 或 `Approx.NNCC`。`K_delta` 仅控制 NNCC 中相邻 `K` 的耦合窗口。场自由精细结构体系 `A+BC_fine_structure` 和 `AB+CD_fine_structure` 也支持这三种方法；超精细、非绝热、电场和 Delves 反应散射目前只支持 exact CC。完整分子交换适配仍仅支持 exact CC。
@@ -1328,7 +1327,7 @@ CS 和 NNCC 的结果按 K 分块保存：
 
 ```python
 ticc.report.rovib_levels(diatom_basis)
-ticc.report.fine_structure_levels(fs_monomer)
+ticc.report.spin_levels(fs_monomer)
 ticc.report.channels(result.basis)
 ticc.report.open_closed(result.basis, result.Etot)
 ticc.report.k_blocks(result.blocks)
@@ -1336,6 +1335,8 @@ ticc.report.smatrix(result)
 ```
 
 `report.channels` 和 `report.open_closed` 支持普通场自由通道、Electric-SF 通道、精细结构通道和 Delves 渐近排布通道。所有报告函数只返回 `str`，由调用方决定打印、写文件或写日志。
+
+三原子单体使用 `ticc.report.rovib_levels(basis=ABC)` 查看 `t, j` 和能量。原子与三原子散射用 `t, t_prime` 选择初末态。三原子与双原子散射用 `t_X, t_X_prime` 和 `v_Y, v_Y_prime`。命令行按中心 K 分块列出 CS 和 NNCC 的 S 矩阵。
 
 `report.smatrix` 按 `S[out,in]` 输出，初态筛选矩阵列，带 `_prime` 的末态筛选矩阵行：
 
@@ -1366,7 +1367,13 @@ ticc.report.smatrix(
 
 ## 11. TOML 输入结构
 
-`ticc.run()` 覆盖常规四类非反应计算，并支持精细结构原子 + 精细结构双原子；后者的电子势当前须作为 Python 对象传入。原子–三原子和 Delves 反应散射仍使用 Python 组合式接口。
+[算例索引](../example/README.md)列出了每个体系的 `parameter/input.toml`。路径相对于输入文件解析。Python 势和插件会执行代码，请只运行来源可信的输入。
+
+- `[pes].loader = "lambda"` 通过 `path` 加载 Λ 势的短 TOML。`loader = "python"` 从指定脚本读取名为 `pes` 的对象。
+- `ABC` 返回 `TriatomBasis`。`A+BCD` 和 `ABC+DE` 还需指定散射参数。`triatom` 给出三个元素的顺序，`[triatom_basis].equilibrium` 的两个长度用 bohr，夹角用弧度。Python 单体势由 `[pes].model` 和 `[pes].triatom` 指定脚本与函数名。Cl + H₂O 通过 `triatom_total` 加载键长形式的 Fortran 总势。
+- `A+BC_Delves` 的 `energies_eV` 和 `E_Y_cut_eV` 使用 eV。`rho_max` 和 `n_sectors` 指定传播终点和区间数。
+- 无场普通 `A+BC` 可用 `collision_energies_cm`、`incident_v` 和 `incident_j` 代替 `energies_cm`。
+- 单场强计算可用 `unit_dipoles_X_au` 或 `unit_dipoles_Y_au` 指定振动态间的偶极矩阵，与同一单体的响应表互斥。OH 算例的 `response_basis = "real_pi"` 将实轨道响应转换到带符号的 Λ 基。
 
 ### 11.1 顶层字段
 
@@ -1492,7 +1499,7 @@ K_cut = "none"
 
 双原子–双原子使用相同结构的 `[basis_X]` 和 `[basis_Y]`，并在 `[channels]` 中分别提供 `E_X_cut_cm`、`E_Y_cut_cm`。求积段必须提供 `n_theta_X`、`n_theta_Y` 和 `n_phi`。
 
-电场原子–双原子输入见 [Ar–HF TOML](../example/ArHF_electric/input.toml)。省略 `[spin.atom]` 时原子无结构。需要原子精细结构时按下节提供 `[spin.atom]`，保留 `two_M` 和 `lmax`，不指定 `two_J`、总宇称或 `K_cut`。
+电场原子–双原子输入见 [Ar–HF TOML](../example/ArHF_electric/parameter/input.toml)。省略 `[spin.atom]` 时原子无结构。需要原子精细结构时按下节提供 `[spin.atom]`，保留 `two_M` 和 `lmax`，不指定 `two_J`、总宇称或 `K_cut`。
 
 双边精细结构原子–双原子由两个子段的存在自动启用：
 
@@ -1571,19 +1578,12 @@ radial_half_steps = [0.05, 0.5, 1.0]
 mode = "capture"
 ```
 
-完整的 NNCC 双原子–双原子捕获示例见 `example/K2Rb2_capture/input.toml`。
+完整的 NNCC 双原子–双原子捕获示例见 `example/K2Rb2_capture/parameter/input.toml`。
 
 ### 11.5 完整示例
 
-可运行的完整 TOML 示例位于：
+[全部 TOML 算例](../example/README.md)
 
-- `example/ArHF/input.toml`
-- `example/H2HF/input.toml`
-- `example/HO2_diabatic/input.toml`
-- `example/ArHF_electric/input.toml`
-- `example/K2Rb2_capture/input.toml`
-- `example/H2B_2P/input.toml`
-- `example/H2OH_2Pi/input.toml`
 
 ## 12. 单位、质量与辅助函数
 
@@ -1627,7 +1627,7 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 
 | 名称 | 签名/用途 |
 | --- | --- |
-| `run` | `run(source, *, pes=None)`：运行 TOML 非反应输入，包括双边精细结构 A+BC |
+| `run` | `run(source, *, pes=None)`：运行单体、非反应或 Delves 反应 TOML 输入 |
 | `build_ScattSystem` | `build_ScattSystem(monomer_X, monomer_Y=None, *, Jtot=None, two_J=None, system_parity=None, M=None, channel=None, jmax=None, lmax=None, approx=Approx.EXACT, K_delta=1, potential=None, total_potential=None, reduced_mass=None, magnetic_dipole_coefficient=0.0)` |
 | `build_fs_hamiltonian` | `build_fs_hamiltonian(system, *, n_theta=24)` |
 | `prepare_potential` | `prepare_potential(system, boundaries, half_steps, *, processes=1, storage=None, memory_mb=512.0, compression="fast", overwrite=False, reuse=True, **quadrature)` |
@@ -1666,7 +1666,7 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 
 | 名称 | 签名/用途 |
 | --- | --- |
-| `AtomSpec` | `AtomSpec()`：无内部结构原子 |
+| `prepare_atom` | 无参数时保留一个零能内态，也可指定原子精细和超精细结构 |
 | `build_SineDVR` | `build_SineDVR(a, b, n_dvr, mass, pot_func)` |
 | `prepare_Diatom` | 从标量单体势一步构造 `DiatomBasis` |
 | `build_DiatomBasis` | 从已有 `SineDVR` 构造 `DiatomBasis` |
@@ -1719,7 +1719,7 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 | `element_mass_au` | 一个内置元素质量 |
 | `element_masses_au` | 按输入顺序返回多个质量 |
 | `reduced_mass` | 两体约化质量 |
-| `report` | `rovib_levels`、`fine_structure_levels`、`channels`、`open_closed`、`k_blocks`、`smatrix` 文本报告命名空间 |
+| `report` | `rovib_levels`、`spin_levels`、`channels`、`open_closed`、`k_blocks`、`smatrix` 文本报告命名空间 |
 
 
 超精细 2+2 的完整调用、阈值能量约定和 S 矩阵列标签见 [HYPERFINE_INTERACTION_zh.md](HYPERFINE_INTERACTION_zh.md#完整-cc-散射入口)。

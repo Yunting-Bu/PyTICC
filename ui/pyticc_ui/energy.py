@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import traceback
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from .config import Project, literal, write_json
+from .config import Project, literal, read_toml, write_toml
 
 
 def generate_values(project: Project) -> np.ndarray:
@@ -96,18 +95,18 @@ def total_energies(project: Project, reference: float = 0.0) -> tuple[np.ndarray
 
 
 def main() -> None:
-    """Generate a preview in a separate process and write a small JSON response."""
+    """Generate a preview in a separate process and write a small TOML response."""
     parser = argparse.ArgumentParser()
     parser.add_argument("project", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
-        project = Project.from_dict(json.loads(args.project.read_text(encoding="utf-8")))
+        project = Project.from_dict(read_toml(args.project))
         values = generate_values(project)
         np.save(args.output.with_suffix(".npy"), values, allow_pickle=False)
-        write_json(args.output, {"status": "complete", **summary(values, project.get("energy", "unit"))})
+        write_toml(args.output, {"status": "complete", **summary(values, project.get("energy", "unit"))})
     except Exception as error:
-        write_json(args.output, {"status": "failed", "error": str(error), "traceback": traceback.format_exc()})
+        write_toml(args.output, {"status": "failed", "error": str(error), "traceback": traceback.format_exc()})
         raise SystemExit(1) from error
 
 

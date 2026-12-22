@@ -171,7 +171,6 @@ def load_fortran_triatom_diatom_cartesian_pes(
     energy_scale: float = 1.0,
     workdir: str | Path | None = None,
     lapack: bool = False,
-    legacy: bool = False,
 ) -> PESWrapper:
     """Compile a Cartesian five-atom PES and adapt it to ``ABC+DE`` coordinates.
 
@@ -188,7 +187,6 @@ def load_fortran_triatom_diatom_cartesian_pes(
         energy_scale: float - native PES-energy to Hartree conversion factor
         workdir: str | Path | None - directory containing PES runtime data files
         lapack: bool - whether the PES requires LAPACK
-        legacy: bool - enable permissive compatibility for legacy Fortran sources
 
     Returns:
         pes: PESWrapper - compiled Cartesian interaction in the PyTICC BAST API
@@ -199,7 +197,6 @@ def load_fortran_triatom_diatom_cartesian_pes(
         source_paths,
         wrapper_path,
         lapack=requested_lapack or configured_lapack,
-        legacy=_require_legacy(legacy),
     )
     return create_triatom_diatom_cartesian_pes(
         module_name,
@@ -282,16 +279,6 @@ def _require_lapack(value: object) -> bool:
     """Return a validated LAPACK switch."""
     if not isinstance(value, bool):
         message = f"lapack must be a boolean, but got {value!r}"
-        logger.error(message)
-        raise ValueError(message)
-    return value
-
-
-# ----------------------------------------------------------------------------------------
-def _require_legacy(value: object) -> bool:
-    """Return a validated legacy-Fortran compatibility switch."""
-    if not isinstance(value, bool):
-        message = f"legacy must be a boolean, but got {value!r}"
         logger.error(message)
         raise ValueError(message)
     return value

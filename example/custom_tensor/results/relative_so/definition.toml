@@ -1,0 +1,4 @@
+basis = "AtomDiatom_FS"
+
+[operators]
+"operator" = "xi(R)*dot(L,S_Y)"

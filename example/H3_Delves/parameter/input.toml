@@ -1,0 +1,25 @@
+type = "A+BC_Delves"
+triatom = ["H", "H", "H"]
+Jtot = 0
+system_parity = 1
+jmax = 0
+energies_eV = [0.45]
+energy_zero = "minimum"
+
+[pes]
+path = "../pes"
+sources = ["bkmp2.f"]
+wrapper = "pyticc_total_wrapper.f90"
+
+[channels]
+exchange_parity_Y = 1
+E_Y_cut_eV = 0.6
+K_cut = 0
+
+[potential_grid]
+rho_max = 12.0
+n_sectors = 120
+
+[propagation]
+mode = "inelastic"
+device = "auto"

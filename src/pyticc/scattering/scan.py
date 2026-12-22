@@ -97,6 +97,7 @@ class FieldScanResult(Sequence[FieldScanPoint]):
     peak_memory_mb: float = 0.0
     energy_mode: ScanEnergyMode = "total"
     timing: Timing | None = None
+    reduced_mass: float | None = None
 
     @property
     def results(self) -> tuple[ScatteringResult, ...]:
@@ -537,7 +538,7 @@ def scan_fields(
                 strength_au=strength,
                 energy_zero=float(basis.energy_zero),
                 energies=field_energies,
-                result=_empty_scattering_result(basis, field_energies, propagation_config),
+                result=_empty_scattering_result(basis, field_energies, propagation_config, reduced_mass=reduced_mass),
                 incident_channel=inc_ch,
                 incident_threshold=inc_th,
             )
@@ -555,6 +556,7 @@ def scan_fields(
             peak_memory_mb=0.0,
             energy_mode=energy_mode,
             timing=total_timing,
+            reduced_mass=float(reduced_mass),
         )
 
     if potential_grid is None:
@@ -641,7 +643,7 @@ def scan_fields(
     ):
         res = results_by_field.get(idx)
         if res is None:
-            res = _empty_scattering_result(basis, field_energies, propagation_config)
+            res = _empty_scattering_result(basis, field_energies, propagation_config, reduced_mass=reduced_mass)
         else:
             res = replace(res, timing=total_timing)
         points.append(
@@ -672,4 +674,5 @@ def scan_fields(
         peak_memory_mb=peak_memory_mb,
         energy_mode=energy_mode,
         timing=total_timing,
+        reduced_mass=float(reduced_mass),
     )

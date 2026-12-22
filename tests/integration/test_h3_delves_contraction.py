@@ -18,7 +18,7 @@ from pyticc.scattering.reactive.delves import DelvesHamiltonian, DelvesSurface
 from pyticc.scattering.solver import solve
 
 ABC_DIR = Path("/Users/byt/software/TICC/ABC_reac")
-EXAMPLE = Path(__file__).resolve().parents[2] / "example" / "H3_Delves"
+EXAMPLE = Path(__file__).resolve().parents[2] / "example" / "H3_Delves" / "pes"
 pytestmark = pytest.mark.skipif(
     not (ABC_DIR / "abc.f").is_file() or shutil.which("gfortran") is None, reason="ABC Fortran sources/compiler unavailable"
 )

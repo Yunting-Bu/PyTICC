@@ -4,10 +4,14 @@ import pyticc as ticc
 
 
 def main() -> None:
-    input_file = Path(__file__).with_name("input.toml")
-    result = ticc.run(input_file)
-    print(ticc.report.open_closed(result.basis, result.Etot))
-    print(ticc.report.smatrix(result))
+    input_file = Path(__file__).resolve().parent / "parameter/input.toml"
+
+    # Run the calculation from the TOML input.
+    result = ticc.run(source=input_file)
+
+    # Inspect the scattering result.
+    print(ticc.report.open_closed(basis=result.basis, energies=result.Etot))
+    print(ticc.report.smatrix(result=result))
 
 
 if __name__ == "__main__":

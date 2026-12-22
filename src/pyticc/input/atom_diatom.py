@@ -2,7 +2,6 @@ from pathlib import Path
 
 from loguru import logger
 
-from pyticc.basis.monomer import AtomSpec
 from pyticc.constants import CM2AU
 from pyticc.input.common import (
     TomlTable,
@@ -21,6 +20,7 @@ from pyticc.pes.adiabatic import PESWrapper
 from pyticc.result import CoupledStatesResult, ScatteringResult
 from pyticc.scattering.potential import prepare_potential
 from pyticc.scattering.solver import solve
+from pyticc.spin.monomer import prepare_atom
 from pyticc.system import ChannelSpec, build_ScattSystem, element_masses_au, reduced_mass
 
 
@@ -37,10 +37,19 @@ def run(config: TomlTable, base: Path, pes: PESWrapper) -> ScatteringResult | Co
     quadrature = section(config, "quadrature")
     channels = section(config, "channels")
     diatom, diatom_mass = build_diatom(diatom_symbols(config, "diatom"), basis_values, potential)
+    if "collision_energies_cm" in config:
+        if "energies_cm" in config:
+            raise ValueError("Specify only one of energies_cm and collision_energies_cm")
+        v, j = required(config, "incident_v"), required(config, "incident_j")
+        if not (0 <= v < diatom.Eint.shape[0] and 0 <= j < diatom.Eint.shape[1]):
+            raise ValueError("Incident state outside diatom basis")
+        total = energies(config["collision_energies_cm"], base) + diatom.Eint[v, j]
+    else:
+        total = energies(required(config, "energies_cm"), base)
     atom_mass = element_masses_au(str(required(config, "atom")))[0]
     approx, K_delta = approximation(config)
     system = build_ScattSystem(
-        AtomSpec(),
+        prepare_atom(),
         diatom,
         Jtot=int(required(config, "Jtot")),
         system_parity=int(required(config, "system_parity")),
@@ -64,7 +73,7 @@ def run(config: TomlTable, base: Path, pes: PESWrapper) -> ScatteringResult | Co
         processes=processes,
         **potential_storage_settings(config, base),
     )
-    return solve(system, energies(required(config, "energies_cm"), base), potential_grid, propagation(config))
+    return solve(system, total, potential_grid, propagation(config))
 
 
 # ----------------------------------------------------------------------------------------

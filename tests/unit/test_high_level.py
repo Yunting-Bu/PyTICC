@@ -1,6 +1,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 from loguru import logger
 from scipy.special import roots_legendre
 
@@ -45,7 +46,7 @@ def _solve_atom(
     channel: ticc.ChannelSpec | None = None,
 ) -> ticc.ScatteringResult | ticc.CoupledStatesResult:
     system = ticc.build_ScattSystem(
-        ticc.AtomSpec(),
+        ticc.prepare_atom(),
         diatom,
         Jtot=Jtot,
         system_parity=1,
@@ -61,9 +62,13 @@ def _solve_atom(
 
 
 def test_common_setup_tools_are_available_from_top_level() -> None:
+    np.testing.assert_allclose(ticc.energy_to_au(315775.02480407, "K"), 1.0, rtol=1e-13)
+    np.testing.assert_allclose(ticc.energy_to_au(-627.5094740631, "kcal/mol"), -1.0, rtol=1e-13)
     assert ticc.CM2AU * ticc.AU2CM == 1.0
     np.testing.assert_allclose(
         [
+            ticc.K2AU * ticc.AU2K,
+            ticc.KCAL2AU * ticc.AU2KCAL,
             ticc.HZ2AU * ticc.AU2HZ,
             ticc.KHZ2AU * ticc.AU2KHZ,
             ticc.MHZ2AU * ticc.AU2MHZ,
@@ -82,19 +87,31 @@ def test_common_setup_tools_are_available_from_top_level() -> None:
     assert "ScatteringType" in ticc.__all__
     assert "build_k_blocks" not in ticc.__all__
     assert "report" in ticc.__all__
+    assert "postprocess" in ticc.__all__
     assert "get_Wmat" not in ticc.__all__
     for legacy_name in ("run_atom_diatom", "run_diatom_diatom", "run_atom_triatom", "run_diabatic_atom_diatom"):
         assert not hasattr(ticc, legacy_name)
-
-
-def test_build_scatt_system_infers_atom_diatom_type() -> None:
-    system = ticc.build_ScattSystem(
-        ticc.AtomSpec(),
-        _diatom(_rovib()),
-        Jtot=0,
-        system_parity=1,
-    )
+    system = ticc.build_ScattSystem(ticc.AtomSpec(), _diatom(_rovib()), Jtot=0, system_parity=1)
     assert system.scattering_type is ticc.ScatteringType.ATOM_DIATOM
+
+
+def test_prepare_atom_selects_ordinary_channels_without_losing_structure() -> None:
+    partner = _diatom(_rovib())
+    atom = ticc.prepare_atom()
+    assert atom.is_atom and atom.blocks[0].two_f == 0
+    system = ticc.build_ScattSystem(atom, partner, Jtot=0, system_parity=1)
+    assert system.scattering_type is ticc.ScatteringType.ATOM_DIATOM
+    assert isinstance(system.monomer_X, ticc.AtomSpec)
+    with pytest.raises(ValueError, match="together"):
+        ticc.prepare_atom(two_S=2)
+    for structured in (
+        ticc.prepare_atom(2, 2, -1, (0, 2, 4), (0.0, 7.076, 27.44)),
+        ticc.prepare_atom(nuclear=ticc.NuclearSpinSpec((1,))),
+        ticc.prepare_atom(atom_parity=-1),
+        ticc.prepare_atom(energy_zero=1.0),
+    ):
+        with pytest.raises(ValueError, match="structureless atom"):
+            ticc.build_ScattSystem(structured, partner, Jtot=0, system_parity=1)
 
 
 def test_solve_atom_diatom_returns_complete_scattering_result() -> None:
@@ -227,6 +244,11 @@ def test_solve_atom_diatom_cs_returns_independent_K_blocks() -> None:
     hamiltonian = atom_diatom.build_hamiltonian(system, n_theta=6)
     assert [block.K_values for block in build_k_blocks(hamiltonian)] == [(0,), (1,), (2,)]
     assert [block.block.K_values for block in result.blocks] == [(0,), (1,), (2,)]
+    from pyticc.cli import _format_toml_report
+
+    report = _format_toml_report(result, include_summary=True, include_smatrix=True)
+    assert all(f"K = {k}\n" in report for k in range(3))
+    assert report.count("Re(S)") == 3
     for block in result.blocks:
         Smat = block.Smat_asymptotic[0]
         np.testing.assert_allclose(Smat.conj().T @ Smat, np.eye(Smat.shape[0]), atol=1.0e-12)
@@ -256,23 +278,19 @@ def test_solve_atom_diatom_nncc_reuses_one_prepared_pes_grid() -> None:
     owned_indices = sorted(index for block in result.blocks for index in block.block.owned_channel_indices)
     assert owned_indices == list(range(result.basis.n_channel))
 
-
-def test_solve_atom_diatom_nncc_shares_each_radial_window_across_blocks() -> None:
-    rovib = _rotational_rovib(4)
-    diatom = _diatom(rovib)
     evaluated_R: list[np.ndarray] = []
 
-    def interaction_many(RR: np.ndarray, coordinates: np.ndarray) -> np.ndarray:
+    def interaction_many_window(RR: np.ndarray, coordinates: np.ndarray) -> np.ndarray:
         evaluated_R.append(RR.copy())
         return np.zeros((RR.size, coordinates.shape[1]))
 
-    pes = ticc.PESWrapper(
+    pes_window = ticc.PESWrapper(
         interaction=lambda RR, coordinates: np.zeros(coordinates.shape[1]),
-        interaction_many=interaction_many,
+        interaction_many=interaction_many_window,
     )
-    result = _solve_atom(
+    result_window = _solve_atom(
         diatom,
-        pes,
+        pes_window,
         Jtot=4,
         n_theta=8,
         approx=ticc.Approx.NNCC,
@@ -280,8 +298,8 @@ def test_solve_atom_diatom_nncc_shares_each_radial_window_across_blocks() -> Non
         propagation=ticc.Propagation(memory_mb=1.0e-6),
     )
 
-    assert isinstance(result, ticc.CoupledStatesResult)
-    assert len(result.blocks) == 3
+    assert isinstance(result_window, ticc.CoupledStatesResult)
+    assert len(result_window.blocks) == 3
     assert len(evaluated_R) == 2
     np.testing.assert_allclose(evaluated_R[0], [3.0])
     np.testing.assert_allclose(evaluated_R[1], [3.1, 3.2, 3.3, 3.4])

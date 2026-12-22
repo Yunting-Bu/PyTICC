@@ -334,7 +334,7 @@ def _assert_hamiltonian_device_matches(hamiltonian: ticc.ScattHamiltonian, point
 
 def test_atom_fs_electric_stage1_blocks_channels_and_coverage() -> None:
     """Check atom blocks, independent channel enumeration, coverage, cutoffs, and field independence."""
-    structureless = ticc.prepare_structureless_atom()
+    structureless = ticc.prepare_atom()
     structureless_basis = ticc.build_AtomFSElectricBasis(structureless)
     assert structureless_basis.two_m_values == (0,)
     zero_block = structureless_basis.block(0)
@@ -438,7 +438,7 @@ def test_atom_fs_electric_stage1_blocks_channels_and_coverage() -> None:
 
 def _check_bf_projection() -> None:
     """Check orthonormality, unit/BF/SF potentials, fixed-JP kernels, matrix PES, and device parity."""
-    atom = ticc.prepare_structureless_atom()
+    atom = ticc.prepare_atom()
     atom_basis = ticc.build_AtomFSElectricBasis(atom)
     sigma_basis, _ = _dressed_sigma(strength=1.0e-3, mu=0.3, jmax=2)
     channels = ticc.build_FSElectricChannels(atom_basis, sigma_basis, two_M=0, lmax=1)
@@ -521,7 +521,7 @@ def _check_bf_projection() -> None:
 def test_atom_diatom_fs_electric_grid_system_and_ptg_validation(tmp_path: Path) -> None:
     """Check system validation, 2D grid preparation/sharing, .ptg roundtrip, and grid rejection."""
     _check_bf_projection()
-    atom = ticc.prepare_structureless_atom()
+    atom = ticc.prepare_atom()
     sigma_monomer, _ = _sigma_monomer(jmax=1)
     sigma_basis = ticc.build_DiatomFSElectricBasis(sigma_monomer, _response(mu=0.3), electric_strength=1.0e-3)
     scalar_pes = PESWrapper(interaction=_scalar_anisotropic_pes)

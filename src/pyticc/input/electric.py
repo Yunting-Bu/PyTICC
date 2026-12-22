@@ -3,10 +3,12 @@
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 from loguru import logger
 
 from pyticc.basis.monomer.diatom_electric_fs import build_DiatomFSElectricBasis
 from pyticc.constants import CM2AU
+from pyticc.electric import ElectricResponseTable, load_electronic_response_csv
 from pyticc.input.common import (
     TomlTable,
     approximation,
@@ -28,7 +30,7 @@ from pyticc.result import CoupledStatesResult, ScatteringResult
 from pyticc.scattering.potential import prepare_potential
 from pyticc.scattering.scan import FieldScanResult, scan_fields
 from pyticc.scattering.solver import solve
-from pyticc.spin.monomer import prepare_structureless_atom
+from pyticc.spin.monomer import prepare_atom
 from pyticc.system import Approx, ChannelSpec, build_ScattSystem, element_masses_au, reduced_mass
 
 
@@ -50,6 +52,21 @@ def _field_strengths(electric: TomlTable) -> tuple[tuple[float, ...], str, bool]
         unit = "au" if key.endswith("au") else "kV/cm"
         return tuple(float(value) for value in raw), unit, True
     return (electric_strength_au(electric),), "au", False
+
+
+def _real_pi_response(path: Path) -> ElectricResponseTable:
+    """Transform real Pi_x, Pi_y records into the signed Lambda basis."""
+    table = load_electronic_response_csv(path=path)
+    x, y = table.table(two_lambda=2), table.table(two_lambda=-2)
+    if not np.array_equal(x.r, y.r) or not np.allclose(x.mu_z, y.mu_z) or not np.allclose(x.alpha_zz, y.alpha_zz):
+        raise ValueError("Real Pi response records must share r, mu_z and alpha_zz")
+    return ElectricResponseTable(
+        r=x.r,
+        mu_z=x.mu_z,
+        alpha_zz=x.alpha_zz,
+        alpha_xx=(x.alpha_xx + y.alpha_xx) / 2,
+        alpha_xx_off=(x.alpha_xx - y.alpha_xx) / 2,
+    )
 
 
 def run(
@@ -80,6 +97,21 @@ def run(
     response_X = None if raw_resp_X is None else resolve_path(base, str(raw_resp_X))
     response_Y = None if raw_resp_Y is None else resolve_path(base, str(raw_resp_Y))
 
+    same_response = response_X == response_Y
+    dx, dy = electric.get("unit_dipoles_X_au"), electric.get("unit_dipoles_Y_au")
+    if (dx is not None and (atomic or response_X is not None)) or (dy is not None and response_Y is not None):
+        raise ValueError("Specify only one response or unit dipole matrix per diatom")
+    if scan and (dx is not None or dy is not None):
+        raise ValueError("Explicit unit dipoles require a single field strength")
+    if electric.get("response_basis") == "real_pi":
+        if response_Y is None or (not atomic and response_X is None):
+            raise ValueError("Real Pi conversion requires response CSV files")
+        if response_X is not None:
+            response_X = _real_pi_response(response_X)
+        response_Y = response_X if same_response else _real_pi_response(response_Y)
+    elif "response_basis" in electric:
+        raise ValueError("Unsupported response_basis")
+
     two_M = _integer(required(config, "two_M"), "two_M")
     lmax = _integer(required(config, "lmax"), "lmax")
     molecule_exchange = _integer(config.get("molecule_exchange", 0), "molecule_exchange")
@@ -91,7 +123,7 @@ def run(
             raise ValueError("A+BC_electric requires molecule_exchange=0 and uses only response_csv")
         if "M" in config or set(quadrature) - {"n_theta"}:
             raise ValueError("A+BC_electric requires two_M and n_theta")
-        free_X = _build_atom(section(spin_table, "atom"), base) if "atom" in spin_table else prepare_structureless_atom()
+        free_X = _build_atom(section(spin_table, "atom"), base) if "atom" in spin_table else prepare_atom()
         mass_X = element_masses_au(str(required(config, "atom")))[0]
         free_Y, mass_Y = _build_diatom(diatom_symbols(config, "diatom"), section(config, "basis"), section(spin_table, "diatom"), mon_pot_Y, base)
         orders = {"n_theta": _integer(required(quadrature, "n_theta"), "n_theta")}
@@ -105,7 +137,7 @@ def run(
         spin_Y_table = section(spin_table, "diatom_Y")
         free_X, mass_X = _build_diatom(symbols_X, basis_X_table, spin_X_table, mon_pot_X, base)
         if molecule_exchange:
-            if symbols_X != symbols_Y or basis_X_table != basis_Y_table or spin_X_table != spin_Y_table or response_X != response_Y:
+            if symbols_X != symbols_Y or basis_X_table != basis_Y_table or spin_X_table != spin_Y_table or not same_response or dx != dy:
                 raise ValueError("AB+CD_electric molecule_exchange requires identical diatom_X and diatom_Y configurations and response tables")
             free_Y = free_X
             mass_Y = mass_X
@@ -170,8 +202,20 @@ def run(
         )
 
     strength = strengths[0]
-    dressed_X = free_X if atomic else build_DiatomFSElectricBasis(free_X, response_X, electric_strength=strength)
-    dressed_Y = dressed_X if molecule_exchange else build_DiatomFSElectricBasis(free_Y, response_Y, electric_strength=strength)
+    dressed_X = (
+        free_X
+        if atomic
+        else build_DiatomFSElectricBasis(
+            free_X, response_X, electric_strength=strength, unit_dipoles=None if dx is None else np.asarray(dx, dtype=float)
+        )
+    )
+    dressed_Y = (
+        dressed_X
+        if molecule_exchange
+        else build_DiatomFSElectricBasis(
+            free_Y, response_Y, electric_strength=strength, unit_dipoles=None if dy is None else np.asarray(dy, dtype=float)
+        )
+    )
     system = build_ScattSystem(
         dressed_X,
         dressed_Y,

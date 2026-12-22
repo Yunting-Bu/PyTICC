@@ -110,10 +110,6 @@ HELP: dict[str, dict[str, tuple[str, str]]] = {
             "integer, e.g. 5",
             "Required largest contracted triatomic state index t. 0 retains only the lowest state; indices run from 0 to tmax.",
         ),
-        "parity_block_sign": (
-            "+1 or -1",
-            "Required triatomic basis block epsilon*(-1)^J. epsilon is the monomer inversion parity; this is not total system parity.",
-        ),
         "exchange_parity": (
             "0, +1 or -1",
             "Required triatomic end-atom exchange symmetry. 0: distinct end atoms (ABC); +/-1: selected A2B exchange block.",
@@ -214,10 +210,10 @@ HELP: dict[str, dict[str, tuple[str, str]]] = {
             "Automatic from monomer masses",
             "Optional collision reduced mass in amu, not individual atom masses. Blank or None calculates it from X/Y total masses.",
         ),
-        "M": ("integer, e.g. 0", "Required conserved projection on the space-fixed electric-field axis. Must match M used to prepare the monomer."),
+        "M": ("integer, e.g. 0", "Conserved projection on the field axis. Enter M as an integer or half-integer."),
         "lmax": (
             "integer, e.g. 5",
-            "Required maximum end-over-end orbital angular momentum l. Use the same cutoff as the electric monomer preparation.",
+            "Maximum end-over-end orbital angular momentum l.",
         ),
         "jmax": ("integer, e.g. 4", "Required largest arrangement-diatom rotational j for the Delves asymptotic basis."),
         "extra": (
@@ -244,7 +240,7 @@ HELP: dict[str, dict[str, tuple[str, str]]] = {
         ),
         "directory": (
             "grid",
-            "Required grid cache folder, relative to Workspace or absolute. For read, select the cache root or a saved generation folder.",
+            "Required grid cache folder, relative to Workspace or absolute. Select the folder containing the matching .ptg archive.",
         ),
         "save": (
             "Choose True or False",

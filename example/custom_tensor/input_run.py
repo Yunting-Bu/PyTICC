@@ -1,17 +1,17 @@
-"""Run the same model with the plugin paths and coefficients in input.toml."""
-
 from pathlib import Path
-
-from model import interaction, oh_potential
 
 import pyticc as ticc
 
 
 def main() -> None:
-    """Calculate the He–OH scattering matrix using the plugins from generate.py."""
-    pes = ticc.PESWrapper(interaction=interaction, monomer_Y=oh_potential)
-    result = ticc.run(Path(__file__).with_name("input.toml"), pes=pes)
-    print(ticc.report.smatrix(result))
+    input_file = Path(__file__).resolve().parent / "parameter/input.toml"
+
+    # Run the calculation from the TOML input.
+    result = ticc.run(source=input_file)
+
+    # Inspect the scattering result.
+    print(ticc.report.open_closed(basis=result.basis, energies=result.Etot))
+    print(ticc.report.smatrix(result=result, energy_indices=0))
 
 
 if __name__ == "__main__":

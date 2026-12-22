@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import shutil
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
+from typing import Any
 
 from textual import on
 from textual.app import App, ComposeResult
@@ -16,14 +18,16 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, ProgressBar, RichLog, Select, Static, TextArea
 
-from .config import Project, literal, load_project, save_project
+from .config import Project, literal, load_project, save_project, write_toml
 from .dialogs import EntrancePicker, JobPicker, PathPicker, TextPrompt
 from .energy_editor import EnergyEditor, EnergyGrid
 from .forms import FieldRow, control_id, element_values
+from .input_dialogs import ExamplePicker, InputEditor, StatePicker
 from .jobs import Job, recent_jobs, start_job
+from .native import edited_input, examples, system_name
 from .schema import SYSTEMS, Field, fields, new_monomer, new_project
 
-STEPS = ("Project / PES", "Monomers", "Channels", "Potential grid", "Propagation", "Results")
+STEPS = ("Project / PES", "Monomers", "Channels", "PES grid", "Propagation", "Results", "Post-process")
 RUN_STAGES = (
     ("Next: Monomers", ""),
     ("Prepare monomers", "monomers"),
@@ -55,7 +59,7 @@ class PyTICCApp(App[None]):
         super().__init__()
         self.theme = "textual-light"
         self.project = project if project is not None else new_project()
-        self.step = 0
+        self.step = 6 if self.project.system == "Archive" else 0
         self.side = "X"
         self.monoview = "parameters"
         self.job: Job | None = None
@@ -81,7 +85,7 @@ class PyTICCApp(App[None]):
         """Compose fixed navigation and a scrolling workspace above live progress."""
         yield Static("", id="headline", markup=False)
         with Horizontal(id="small-navigation"):
-            for index, name in enumerate(("PES", "Mono", "Chan", "Grid", "Run", "Result")):
+            for index, name in enumerate(("PES", "Mono", "Chan", "Grid", "Run", "Result", "Post")):
                 yield Button(f"{index + 1} {name}", id=f"small-step-{index}")
         with Horizontal(id="workspace"):
             with Vertical(id="navigation"):
@@ -95,13 +99,18 @@ class PyTICCApp(App[None]):
                 yield TextArea("", read_only=True, soft_wrap=False, show_line_numbers=False, id="report")
                 with Horizontal(id="step-actions"):
                     yield Button("New", id="new-project")
-                    yield Button("Open...", id="open-project")
+                    yield Button("Open…", id="open-project")
+                    yield Button("Examples…", id="examples")
+                    yield Button("TOML…", id="edit-input")
+                    yield Button("Input ↓", id="save-input", tooltip="Export a runnable TOML file")
+                    yield Button("States…", id="states")
+                    yield Button("Analyze", id="analyze")
                     yield Button("Run to here", id="run-stage")
                     yield Button("Python...", id="edit-energies")
                     yield Button("Entrance...", id="select-entrance")
-                    yield Button("Tasks...", id="tasks")
-                    yield Button("Export...", id="export-report")
-                    yield Button("S matrices...", id="export-matrices")
+                    yield Button("Tasks…", id="tasks")
+                    yield Button("Export…", id="export-report")
+                    yield Button("S ↓", id="export-matrices", tooltip="Export S matrices (.ptsm)")
                     yield Button("< Page", id="report-previous")
                     yield Button("Page >", id="report-next")
         with Vertical(id="console"):
@@ -133,10 +142,14 @@ class PyTICCApp(App[None]):
             self.capture_inputs()
         self._rendering = True
         try:
+            self.workspace_screen.query_one("#console").set_class(self.job is None, "idle")
             self.workspace_screen.query_one("#headline", Static).update(
                 f"PyTICC  {self.project.name or '(new project)'}  {self.project.source or '(unsaved)'}{' *' if self.dirty else ''}"
             )
-            self.workspace_screen.query_one("#section-title", Static).update(STEPS[self.step])
+            title = STEPS[self.step]
+            if self.project.native is not None and self.step == 2 and "electric" in self.project.native:
+                title = "Channels / Electric field"
+            self.workspace_screen.query_one("#section-title", Static).update(title)
             self.workspace_screen.query_one("#system-context", Static).update(
                 f"{self.project.system}\n{self.project.get('channels', 'approx')}" if self.project.system else ""
             )
@@ -144,7 +157,7 @@ class PyTICCApp(App[None]):
                 for prefix in ("step", "small-step"):
                     button = self.workspace_screen.query_one(f"#{prefix}-{index}", Button)
                     button.set_class(index == self.step, "selected")
-                    button.disabled = index > 0 and not self.project.system
+                    button.disabled = not self._available(index)
             context = self.workspace_screen.query_one("#context", Horizontal)
             form = self.workspace_screen.query_one("#form", VerticalScroll)
             show_report = self.step == 5 or self.step == 1 and self.monoview == "levels"
@@ -152,18 +165,31 @@ class PyTICCApp(App[None]):
             form.display = not show_report
             self.workspace_screen.query_one("#report", TextArea).display = show_report
             await self._update_form(show_report, force=not capture)
-            prep_only = self.project.system == "hyperfine"
-            context.display = self.step in (1, 5)
+            native = self.project.native is not None
+            for identifier, visible in {
+                "examples": self.step == 0 and bool(examples()),
+                "edit-input": native and self.step < 5,
+                "save-input": native and self.step == 0,
+                "states": self.step == 6,
+                "analyze": self.step == 6,
+            }.items():
+                self.workspace_screen.query_one(f"#{identifier}").display = visible
+            context.display = self.step == 5 or self.step == 1 and not native
             self.workspace_screen.query_one("#new-project").display = self.step == 0
             self.workspace_screen.query_one("#open-project").display = self.step == 0
-            self.workspace_screen.query_one("#edit-energies").display = self.step == 4 and not prep_only
+            self.workspace_screen.query_one("#edit-energies").display = self.step == 4 and (not native or self._energy_field() is not None)
             self.workspace_screen.query_one("#select-entrance").display = self.step == 4 and self.project.get("energy", "kind") == "collision"
             for identifier in ("export-report", "export-matrices", "report-previous", "report-next"):
                 self.workspace_screen.query_one(f"#{identifier}").display = show_report
             run = self.workspace_screen.query_one("#run-stage", Button)
-            run.display = self.step < 5
+            run.display = self.step < 5 and self.project.system != "Archive"
             run.label = RUN_STAGES[min(self.step, 4)][0]
-            run.disabled = not self.project.system or prep_only and self.step in (3, 4)
+            if native:
+                run.label = "Run (F5)"
+            run.disabled = not self.project.system
+            self.workspace_screen.query_one("#export-matrices").display = show_report and bool(
+                self.job and (self.job.directory / "smatrix.ptsm").is_file()
+            )
             if show_report:
                 self.show_report()
         finally:
@@ -172,7 +198,7 @@ class PyTICCApp(App[None]):
     async def _update_context(self, *, force: bool) -> None:
         """Retain view selectors and update only their labels or options."""
         definitions = []
-        if self.step == 1:
+        if self.step == 1 and self.project.native is None:
             options = [(self.monomer_label(side), side) for side, kind in zip(("X", "Y"), SYSTEMS[self.project.system].kinds, strict=True) if kind]
             if self.side not in [side for _, side in options]:
                 self.side = "X"
@@ -184,7 +210,9 @@ class PyTICCApp(App[None]):
             reports = self.job.artifacts().get("reports", {}) if self.job else {}
             options = [(label, label) for label in reports] or [("No computed reports yet", "")]
             if self._report_label not in reports:
-                self._report_label = next((label for label in reports if label.startswith("S matrix")), options[0][1])
+                self._report_label = (
+                    "Field scan" if "Field scan" in reports else next((label for label in reports if label.startswith("S matrix")), options[0][1])
+                )
             definitions = [("report-choice", options, self._report_label)]
         context = self.workspace_screen.query_one("#context", Horizontal)
         if force or tuple(child.id for child in context.children) != tuple(identifier for identifier, *_ in definitions):
@@ -210,7 +238,12 @@ class PyTICCApp(App[None]):
             if not show_report:
                 await form.mount(Static("", id="form-notes", classes="form-note", markup=False))
         definitions = [] if show_report else fields(self.project, self.step, self.side)
-        self._fields = {control_id(definition): definition for definition in definitions}
+        self._fields = {}
+        group = ""
+        for definition in definitions:
+            heading = definition.group if definition.group != group else ""
+            group = definition.group
+            self._fields[control_id(definition)] = replace(definition, group=heading)
         if show_report:
             return
         notes = form.query_one("#form-notes", Static)
@@ -235,11 +268,22 @@ class PyTICCApp(App[None]):
 
     def _form_notes(self) -> Iterator[str]:
         """Return explanatory text for the current parameters."""
-        if self.step == 0:
+        if self.step == 6:
+            yield "Choose a .ptsm archive, pick States… and Analyze. Open Results to view or export the CSV."
+        elif self.project.system == "Archive":
+            yield "Offline archive. Open another input or use Post-process to compute observables."
+        elif self.project.native is not None:
+            if self.step == 0:
+                yield f"{self.project.system}  /  Native input. F5 runs the complete calculation. Only run trusted models and plugins."
+            elif not self._fields:
+                yield "No parameters in this section. Use TOML… to add optional settings."
+            else:
+                yield "Edit arrays in TOML syntax. Use TOML… for additional settings."
+        elif self.step == 0:
             if not self.project.system:
-                yield "Select a system to enter parameters, or open a saved project."
+                yield "Open an input or choose Examples… for current PyTICC systems. Select a system below for staged preparation."
             elif self.project.system == "hyperfine":
-                yield "Hyperfine monomer and channel preparation only; propagation is not implemented in the core."
+                yield "Hyperfine scattering uses the spin-resolved solver. Configure nuclear spins and constants for both monomers."
         elif self.step == 1:
             yield f"{self.monomer_label(self.side)} / {self.project.get(f'monomer_{self.side}', 'kind')}"
         elif self.step == 3 and self.project.system == "A+BC_Delves":
@@ -258,11 +302,24 @@ class PyTICCApp(App[None]):
         name = values.get("label") or species
         return f"{side}: {name} ({SYSTEMS[self.project.system].labels[0 if side == 'X' else 1]})"
 
+    def _available(self, step: int) -> bool:
+        if self.project.system == "Archive":
+            return step in (0, 5, 6)
+        if self.project.system == "ABC":
+            return step in (0, 1, 5, 6)
+        return step == 0 or bool(self.project.system)
+
     async def action_step(self, step: int) -> None:
         """Navigate without discarding either monomer's parameter values."""
-        if step > 0 and not self.project.system:
-            self.notify("Select a system in Project / PES first.", severity="warning")
+        if not self._available(step):
+            self.notify("This step is unavailable for the current project.", severity="warning")
             return
+        if step == 6 and self.step != 6 and self.job and self.project.system != "Archive":
+            archive = self.job.directory / "smatrix.ptsm"
+            if archive.is_file():
+                self.project.set("analysis", "archive", str(archive))
+            elif not self.project.get("analysis", "archive"):
+                self.project.set("analysis", "archive", self.job.artifacts().get("archive", ""))
         self.step = step
         self._report_page = 0
         await self.render_workspace()
@@ -280,15 +337,29 @@ class PyTICCApp(App[None]):
         elif identifier.startswith("browse-"):
             key = "field-" + identifier.removeprefix("browse-")
             self.browse_field(self._fields[key])
+        elif identifier == "examples":
+            self.push_screen(ExamplePicker(), self._open_path)
+        elif identifier in ("edit-input", "save-input"):
+            self._native_input(identifier == "save-input")
+        elif identifier == "states":
+            self.capture_inputs()
+            path = self.project.path(self.project.get("analysis", "archive"))
+            final = self.project.get("analysis", "final") if "field-analysis-final" in self._fields else None
+            self.push_screen(StatePicker(path, self.project.get("analysis", "initial"), final), self._apply_states)
+        elif identifier == "analyze":
+            self.start("analysis")
         elif identifier == "run-stage":
-            if self.step == 0:
+            if self.project.native is not None:
+                self.start("all")
+            elif self.step == 0:
                 self.capture_inputs()
                 if self._project_ready():
                     await self.action_step(1)
             else:
                 self.start(RUN_STAGES[self.step][1])
         elif identifier == "edit-energies":
-            self.push_screen(EnergyEditor(self.project), self.apply_energy_grid)
+            field = self._energy_field()
+            self.push_screen(EnergyEditor(self.project, energy_key=field.label if field else ""), self.apply_energy_grid)
         elif identifier == "select-entrance":
             artifacts = self.job.artifacts() if self.job else {}
             if not artifacts.get("channels"):
@@ -393,6 +464,8 @@ class PyTICCApp(App[None]):
                 set_element(value)
         elif identifier in self._fields:
             value = "" if event.value is Select.NULL else str(event.value)
+            if self._fields[identifier].section in ("params", "analysis") and not value:
+                return
             if self._set_field(self._fields[identifier], value):
                 await self.render_workspace()
 
@@ -457,11 +530,22 @@ class PyTICCApp(App[None]):
 
         self.push_screen(PathPicker(initial, directory=field.directory, title=field.label, base=base), selected)
 
+    def _energy_field(self) -> Field | None:
+        keys = ("energies_cm", "collision_energies_cm", "energies_eV")
+        return next((f for f in self._fields.values() if f.section == "params" and f.label in keys), None)
+
     def apply_energy_grid(self, grid: EnergyGrid | None) -> None:
         """Persist Python source and the exact applied generated array."""
         if grid:
-            for key, value in (("code", grid.code), ("source", "python"), ("frozen_file", str(grid.file)), ("frozen_code_hash", grid.code_hash)):
-                self.project.set("energy", key, value)
+            if grid.values is not None:
+                field = self._energy_field()
+                if field is None:
+                    return
+                self.project.set("generator", field.label, grid.code)
+                self.workspace_screen.query_one(f"#{control_id(field)}", Input).value = repr(grid.values)
+            else:
+                for key, value in (("code", grid.code), ("source", "python"), ("frozen_file", str(grid.file)), ("frozen_code_hash", grid.code_hash)):
+                    self.project.set("energy", key, value)
             self.dirty = True
             self.notify(f"Applied {grid.count} energies.")
             self.run_worker(self.render_workspace())
@@ -478,7 +562,10 @@ class PyTICCApp(App[None]):
     def _project_ready(self) -> bool:
         """Require shared setup before leaving the first page or launching work."""
         for valid, message in (
-            (self.project.system in SYSTEMS, "Select a system in Project / PES first."),
+            (
+                self.project.system in SYSTEMS or self.project.native is not None or self.project.system == "Archive",
+                "Select a system in Project / PES first.",
+            ),
             (self.project.workspace is not None, "Choose a workspace in Project / PES first."),
             (bool(self.project.get("output", "directory").strip()), "Choose a result directory in Project / PES first."),
         ):
@@ -499,10 +586,17 @@ class PyTICCApp(App[None]):
             self.job = active
             self.notify("A task is running. Stop it or wait for completion.", severity="warning")
             return
-        if self.project.system == "hyperfine":
-            target = "monomers" if target == "monomers" else "channels"
+        if target == "analysis":
+            if not self.project.get("analysis", "archive").strip() or not self.project.get("analysis", "initial").strip():
+                self.notify("Choose an archive and an initial state first.", severity="warning")
+                return
         try:
             self.job = start_job(self.project, target)
+            self.workspace_screen.query_one("#console").remove_class("idle")
+            self._report_page = 0
+            self._report_label = ""
+            if self.step == 5:
+                self.run_worker(self.render_workspace())
             self._active_job = self.job
             self._last_artifacts = ""
             self._last_status = ""
@@ -513,7 +607,7 @@ class PyTICCApp(App[None]):
 
     def action_run_all(self) -> None:
         """Run the full selected workflow with the current configuration snapshot."""
-        self.start("all")
+        self.start("analysis" if self.step == 6 or self.project.system == "Archive" else "all")
 
     def action_stop(self) -> None:
         """Request cleanup, then force-stop a worker if it has not exited."""
@@ -542,7 +636,7 @@ class PyTICCApp(App[None]):
         progress = self.workspace_screen.query_one("#progress", ProgressBar)
         progress.total = total if total else (1 if status in ("complete", "failed", "cancelled") else None)
         progress.progress = completed or (1 if status == "complete" else 0)
-        artifact_path = self.job.directory / "artifacts.json"
+        artifact_path = self.job.directory / "artifacts.toml"
         stamp = str(artifact_path.stat().st_mtime_ns) if artifact_path.exists() else ""
         if stamp != self._last_artifacts:
             self._last_artifacts = stamp
@@ -553,6 +647,8 @@ class PyTICCApp(App[None]):
             if status == "failed":
                 self.notify(state.get("error") or "Calculation failed; see run.log and error.txt.", severity="error", timeout=12)
             elif status == "complete":
+                if self.job is self._active_job and self.step == 6 and state.get("target") == "analysis" and self.screen is self.workspace_screen:
+                    await self.action_step(5)
                 self.notify(f"Completed / {self.job.directory}")
 
     def select_job(self, job: Job | None) -> None:
@@ -563,7 +659,7 @@ class PyTICCApp(App[None]):
             self._last_status = ""
             self._report_page = 0
             self.workspace_screen.query_one("#log", RichLog).clear()
-            self.run_worker(self.render_workspace())
+            self.run_worker(self.action_step(5))
 
     def show_report(self) -> None:
         """Show original report text with paging for large scattering tables."""
@@ -596,23 +692,17 @@ class PyTICCApp(App[None]):
         if not self.job:
             self.notify("No computed result to export.")
             return
-        source = self.job.directory / "smatrix.npz" if matrices else self._report_file
+        source = self.job.directory / "smatrix.ptsm" if matrices else self._report_file
         if not source or not source.is_file():
             self.notify("This artifact is not available yet.")
-            return
-        metadata = self.job.directory / "result.json" if matrices else None
-        if metadata and not metadata.is_file():
-            self.notify("S matrix metadata is missing: result.json. Export requires both the archive and its channel metadata.", severity="error")
             return
 
         def selected(path: Path | None) -> None:
             if path:
                 try:
-                    copies = [(source, path)] + ([(metadata, path.with_suffix(".json"))] if metadata else [])
-                    for origin, destination in copies:
-                        if not destination.exists() or not origin.samefile(destination):
-                            shutil.copyfile(origin, destination)
-                    self.notify("Saved " + " and ".join(str(destination) for _, destination in copies))
+                    if not path.exists() or not source.samefile(path):
+                        shutil.copyfile(source, path)
+                    self.notify(f"Saved {path}")
                 except OSError as error:
                     self.notify(str(error), severity="error")
 
@@ -620,10 +710,9 @@ class PyTICCApp(App[None]):
             PathPicker(
                 self.project.base_dir / source.name,
                 save=True,
-                title="Export S matrices (.npz + .json)" if matrices else "Export report",
+                title="Export S matrices (.ptsm)" if matrices else "Export report",
                 base=self.project.base_dir,
-                suffix=".npz" if matrices else source.suffix,
-                hint=("Complex S arrays (.npz) + channels (.json). Readable text: use Export... on an S matrix report." if matrices else ""),
+                suffix=source.suffix,
             ),
             selected,
         )
@@ -647,11 +736,22 @@ class PyTICCApp(App[None]):
 
         def selected(path: Path | None) -> None:
             if path:
-                self.project.source = path
-                self.action_save()
+                try:
+                    save_project(self.project, path)
+                    self.dirty = False
+                    self.notify(f"Saved {path}")
+                    self.run_worker(self.render_workspace())
+                except (OSError, ValueError) as error:
+                    self.notify(str(error), severity="error")
 
         self.push_screen(
-            PathPicker(self.project.source or self.project.base_dir / "pyticc-ui.toml", save=True, title="Save project", base=self.project.base_dir),
+            PathPicker(
+                self.project.source or self.project.base_dir / "pyticc-ui.toml",
+                save=True,
+                title="Save project",
+                base=self.project.base_dir,
+                suffix=".toml",
+            ),
             selected,
         )
 
@@ -661,7 +761,7 @@ class PyTICCApp(App[None]):
             self._fields = {}
             self.project = project
             self.dirty = False
-            self.step, self.side, self.monoview = 0, "X", "parameters"
+            self.step, self.side, self.monoview = (6 if project.system == "Archive" else 0), "X", "parameters"
             self.job = next(iter(recent_jobs(project)), None)
             self._last_artifacts = self._last_status = self._report_label = ""
             self._report_page = 0
@@ -676,23 +776,72 @@ class PyTICCApp(App[None]):
         """Start a new project with every calculation input unset."""
         await self.replace_project(new_project())
 
-    def action_open(self) -> None:
-        """Load a UI project or an existing PyTICC input.toml."""
+    def _open_path(self, path: Path | None) -> None:
+        if path:
+            try:
+                self.run_worker(self.replace_project(load_project(path)))
+            except Exception as error:
+                self.notify(str(error), severity="error")
 
-        def selected(path: Path | None) -> None:
+    def action_open(self) -> None:
+        """Open a saved project, calculation or offline S-matrix archive."""
+        self.push_screen(PathPicker(self.project.base_dir, title="Open project / input.toml / .ptsm", base=self.project.base_dir), self._open_path)
+
+    def _apply_states(self, states: tuple[str, str] | None) -> None:
+        if states:
+            for key, value in zip(("initial", "final"), states, strict=True):
+                self.project.set("analysis", key, value)
+                for control in self.workspace_screen.query(f"#field-analysis-{key}").results(Input):
+                    control.value = value
+            self.dirty = True
+
+    def _native_input(self, export: bool) -> None:
+        self.capture_inputs()
+        try:
+            data = edited_input(self.project)
+        except ValueError as error:
+            self.notify(str(error), severity="error")
+            return
+
+        def save(path: Path | None) -> None:
             if path:
                 try:
-                    project = load_project(path)
-                    self.run_worker(self.replace_project(project))
-                except Exception as error:
+                    write_toml(path, data)
+                    self.notify(f"Saved {path}")
+                except (OSError, ValueError) as error:
                     self.notify(str(error), severity="error")
 
-        self.push_screen(PathPicker(self.project.base_dir, title="Open project / input.toml", base=self.project.base_dir), selected)
+        def apply(data: dict[str, Any] | None) -> None:
+            if data is not None:
+                self.project.native = data
+                self.project.system = system_name(data)
+                self.project.sections.pop("params", None)
+                self._fields = {}
+                self._form_key = None
+                if not self._available(self.step):
+                    self.step = 0
+                self.dirty = True
+                self.run_worker(self.render_workspace())
+
+        if export:
+            self.push_screen(
+                PathPicker(
+                    self.project.base_dir / "input-copy.toml",
+                    save=True,
+                    suffix=".toml",
+                    title="Export PyTICC input",
+                    base=self.project.base_dir,
+                    hint="Relative paths are unchanged. Save in the input base directory to preserve them.",
+                ),
+                save,
+            )
+        else:
+            self.push_screen(InputEditor(data), apply)
 
     def action_help(self) -> None:
         """Explain supported terminal interactions and the configured workflow."""
         self.notify(
-            "Mouse: select, edit, browse and scroll. Ctrl+N: new. Ctrl+O: open. Ctrl+S: save. Alt+1..6: steps. F5: run. F6: stop.",
+            "Mouse: select, edit, browse and scroll. Ctrl+N: new. Ctrl+O: open. Ctrl+S: save. Alt+1..7: steps. F5: run or analyze. F6: stop.",
             title="PyTICC",
             timeout=15,
         )
