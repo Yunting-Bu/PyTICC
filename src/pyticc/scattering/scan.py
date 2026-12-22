@@ -440,8 +440,6 @@ def scan_fields(
         raise ValueError("Diatom-diatom scans use n_theta_X, n_theta_Y and n_phi")
     if n_theta is not None and (isinstance(n_theta, bool) or not isinstance(n_theta, (int, np.integer)) or n_theta < 1):
         raise ValueError("n_theta must be a positive integer")
-    if monomer_X.nuclear is not None or monomer_Y.nuclear is not None:
-        raise ValueError("scan_fields currently requires nuclear spin to be omitted")
     if not np.isfinite(reduced_mass) or reduced_mass <= 0.0:
         raise ValueError("scan_fields requires a positive finite collision reduced mass")
 

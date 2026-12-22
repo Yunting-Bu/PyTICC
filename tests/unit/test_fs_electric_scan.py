@@ -17,7 +17,13 @@ def _monomer_potential(r: np.ndarray) -> np.ndarray:
     return 0.1 * (r - 1.4) ** 2
 
 
-def test_scan_matches_per_field_runs_and_reuses_bf_contractions() -> None:
+def test_field_scan_projection_and_batching() -> None:
+    _check_scan_matches_per_field_runs_and_reuses_bf_contractions()
+    _check_scan_field_batches_respect_workspace_target_and_reject_invalid_channels()
+    _check_scan_symmetry_multiwindow_collision_and_device_matrix_pes()
+
+
+def _check_scan_matches_per_field_runs_and_reuses_bf_contractions() -> None:
     """Scan results match per-field solves and BF contractions do not grow with the field count."""
     mass = 1000.0
     grid = 2.0
@@ -222,7 +228,7 @@ device = "cpu"
         ticc.run(sym_toml, pes=reused_pes)
 
 
-def test_scan_field_batches_respect_workspace_target_and_reject_invalid_channels() -> None:
+def _check_scan_field_batches_respect_workspace_target_and_reject_invalid_channels() -> None:
     """Limit simultaneous field state storage and validate supplied grids and collision energies."""
     monomer = _single_grid_sigma_monomer(2.0, 1000.0, jmax=1)
     response = _response(2.0, mu=0.3)
@@ -270,7 +276,7 @@ def test_scan_field_batches_respect_workspace_target_and_reject_invalid_channels
         ticc.build_DiatomFSElectricBasis(monomer, electric_strength=1e-4, unit_dipoles=op.unit_dipoles, dipole_operator=op)
 
 
-def test_scan_symmetry_multiwindow_collision_and_device_matrix_pes() -> None:
+def _check_scan_symmetry_multiwindow_collision_and_device_matrix_pes() -> None:
     """Verify symmetry blocking, multi-window invariance, collision energies, and GPU/matrix-PES parity."""
     mass = 1000.0
     grid = 2.0

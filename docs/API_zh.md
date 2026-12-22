@@ -1373,7 +1373,7 @@ ticc.report.smatrix(
 - `ABC` 返回 `TriatomBasis`。`A+BCD` 和 `ABC+DE` 还需指定散射参数。`triatom` 给出三个元素的顺序，`[triatom_basis].equilibrium` 的两个长度用 bohr，夹角用弧度。Python 单体势由 `[pes].model` 和 `[pes].triatom` 指定脚本与函数名。Cl + H₂O 通过 `triatom_total` 加载键长形式的 Fortran 总势。
 - `A+BC_Delves` 的 `energies_eV` 和 `E_Y_cut_eV` 使用 eV。`rho_max` 和 `n_sectors` 指定传播终点和区间数。
 - 无场普通 `A+BC` 可用 `collision_energies_cm`、`incident_v` 和 `incident_j` 代替 `energies_cm`。
-- 单场强计算可用 `unit_dipoles_X_au` 或 `unit_dipoles_Y_au` 指定振动态间的偶极矩阵，与同一单体的响应表互斥。OH 算例的 `response_basis = "real_pi"` 将实轨道响应转换到带符号的 Λ 基。
+- 单场强计算可用 `unit_dipoles_X_au` 或 `unit_dipoles_Y_au` 指定振动态间的偶极矩阵，与同一单体的响应表互斥。可选的 `response_basis = "real_pi"` 将实轨道响应转换到带符号的 Λ 基。
 
 ### 11.1 顶层字段
 
@@ -1469,6 +1469,8 @@ print_verbose = false
 
 `A+BC_electric` 和 `AB+CD_electric` 的 `[electric]` 段均可用 `strength_kv_cm = 100.0` 输入 kV/cm，或用 `strength_au` 输入原子单位。单场时两者选一。
 
+电场计算可在 `[spin.atom]`、`[spin.diatom]` 或 `[spin.diatom_X]`、`[spin.diatom_Y]` 中设置 `nuclear_two_spins` 和 `hfs_constants`。例如 $^{16}$OH 使用 `nuclear_two_spins = [0, 1]`，常数按 O、H 排列。Python 接口使用相同的 `NuclearSpinSpec` 和无场 HFS 常数。此时 `two_m` 表示 $2m_f$，带核自旋的原子用 `alpha_X` 选择固定投影块内的态。单体 Stark 算符保持核自旋不变，场修饰态可以混合不同的 $f$。
+
 两种电场体系均可使用`strengths_au = [...]` 或 `strengths_kv_cm = [...]` 进行多场强批量扫描（与单场字段四选一），此时 `ticc.run(...)` 返回 `FieldScanResult`。仅 2+2 允许单体交换。扫描支持 `reflection_symmetry` 与 `[potential_grid]` 的 `.ptg` 缓存设置；若按指定入射通道的碰撞能量扫描，可用 `collision_energies_cm` 搭配 `incident_channel`（与 `energies_cm` 互斥）。Python 端对应接口为 `ticc.scan_fields(...)`，支持 `electric_strength_unit="au" | "kV/cm"`、`reflection_symmetry`、`incident_channel`（整数或 `Callable[[FSElectricChannelBasis], int]`），跨场共享无场单体、固定 $m$ 偶极算符、二维或五维 PES 格点、BF $V^K$ 与 SF $(J,P)$ 耦合块 $V_{\rm c}$，并支持 `ticc.report.field_scan(scan)` 与 `ticc.report.smatrix(scan)` 输出摘要。
 
 复用扫描格点时，径向边界、半步长及显式指定的角求积必须和格点一致。碰撞能量须为正，且指定入射通道须在每个场点存在。传播内存较紧时会将场点拆批，原始 PES 格点跨批共享，BF $V^K$ 与 SF $V_{\rm c}$ 每批重新收缩。`peak_memory_mb` 估算径向数组和当前批的传播状态，最终返回的结果另占内存。
@@ -1563,7 +1565,7 @@ result = ticc.run("input.toml", pes=pes)
 
 2+2 精细结构使用同样的 `[fine_structure.pes]`，但每个轨道标签写成 `{ two_lambda_X = ..., two_lambda_Y = ... }`；两个单体分别由 `[fine_structure.diatom_X]` 和 `[fine_structure.diatom_Y]` 定义。`SpinResolvedDiatomDiatomPES` 只需额外提供 `monomer_X`、`monomer_Y`。完整可运行写法见 `example/H2OH_2Pi/`。
 
-`AB+CD_electric` 使用 `[electric]` 与 `[spin]` 或 `[fine_structure]` 定义外场和两个精细结构单体。精细结构与静电场的联合通道基目前适用于双原子–双原子体系。
+`AB+CD_electric` 使用 `[electric]` 与 `[spin]` 或 `[fine_structure]` 定义外场和两个精细结构单体。两种电场体系的单体都可加入超精细结构。
 
 ### 11.4 捕获边界
 

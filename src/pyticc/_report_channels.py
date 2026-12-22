@@ -159,11 +159,11 @@ def channels(basis: ReportBasis) -> str:
         return _table(("n", "a", "v", "j", "K", "E_int/cm-1"), rows)
 
     if isinstance(basis, FSElectricChannelBasis):
-        is_atom_diatom = basis.is_atom_diatom
+        show_atom_j = basis.is_atom_diatom and not basis.monomer_X.monomer.has_nuclear_spin
         rows = [
             [
                 str(index),
-                f"{_fs_electric_atom_two_j(basis, channel) / 2:g}" if is_atom_diatom else str(channel.alpha_X),
+                f"{_fs_electric_atom_two_j(basis, channel) / 2:g}" if show_atom_j else str(channel.alpha_X),
                 f"{channel.m_X:g}",
                 str(channel.alpha_Y),
                 f"{channel.m_Y:g}",
@@ -175,7 +175,7 @@ def channels(basis: ReportBasis) -> str:
         ]
         headers = (
             ("n", "j_X", "m_X", "alpha_Y", "m_Y", "l", "m_l", "E_int/cm-1")
-            if is_atom_diatom
+            if show_atom_j
             else ("n", "alpha_X", "m_X", "alpha_Y", "m_Y", "l", "m_l", "E_int/cm-1")
         )
         prefix = "\n".join(_fs_electric_notes(basis)) + "\n"

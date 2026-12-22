@@ -1,4 +1,4 @@
-"""Field-free atom fine-structure blocks for the mixed A+BC electric-field representation."""
+"""Field-free atomic fine/hyperfine blocks for the mixed A+BC electric-field representation."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -30,7 +30,7 @@ class AtomFSElectricBlock:
 
         |beta_X m_X> = |beta_X m_X>,    E_{beta_X m_X} = E_{beta_X}.
 
-        Only levels with |m_X| <= j_X and matching projection parity are kept.
+        Only levels with |m_X| <= f_X and matching projection parity are kept.
         The expansion in field-free atom levels is the identity.
 
     Members:
@@ -97,8 +97,6 @@ class AtomFSElectricBasis:
     def __post_init__(self) -> None:
         if not isinstance(self.monomer, SpinMonomerBasis) or self.monomer.kind != "atom":
             raise TypeError("AtomFSElectricBasis requires an atomic SpinMonomerBasis")
-        if self.monomer.nuclear is not None:
-            raise ValueError("AtomFSElectricBasis currently requires nuclear spin to be omitted")
         if not isfinite(self.energy_zero):
             raise ValueError("energy_zero must be finite")
         block_map = {block.two_m: block for block in self.blocks}
@@ -155,7 +153,7 @@ def build_AtomFSElectricBasis(
 
     Inputs:
         monomer: SpinMonomerBasis - field-free atomic fine-structure basis
-            without nuclear spin
+            with optional nuclear spin
         two_m_values: Sequence[int] | None - doubled projections to build;
             None builds every projection admitted by the field-free levels
         energy_zero: float | None - atom energy zero; None keeps monomer.energy_zero
@@ -165,8 +163,6 @@ def build_AtomFSElectricBasis(
     """
     if not isinstance(monomer, SpinMonomerBasis) or monomer.kind != "atom":
         raise TypeError("build_AtomFSElectricBasis requires an atomic SpinMonomerBasis")
-    if monomer.nuclear is not None:
-        raise ValueError("AtomFSElectricBasis currently requires nuclear spin to be omitted")
     available = available_atom_two_m_values(monomer)
     if two_m_values is None:
         requested = available

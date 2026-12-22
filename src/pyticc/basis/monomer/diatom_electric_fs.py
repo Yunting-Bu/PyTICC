@@ -1,4 +1,4 @@
-"""Axial electric-field-dressed diatomic fine-structure monomer basis."""
+"""Electric-field-dressed diatomic fine/hyperfine monomer basis."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -14,7 +14,7 @@ from pyticc.basis.dvr import phase_fix
 from pyticc.constants import ElectricFieldUnit, electric_field_to_au
 from pyticc.electric import ElectricResponseTable, ElectronicElectricResponseTable, load_response_csv
 from pyticc.spin.monomer import SpinMonomerBasis
-from pyticc.spin.nuclear import w3
+from pyticc.spin.nuclear import w3, w6
 
 
 # ----------------------------------------------------------------------------------------
@@ -46,7 +46,7 @@ class DiatomFSElectricBlock:
 
     Formula:
         H_S = sum_{kq} U_{kq}(r) D^{k*}_{0q}, k = 0,...,3 and q = 0 or ±2.
-        For normalized field-free levels L = (block, tau) with |m| <= j_L,
+        For I=0 and normalized field-free levels L = (block, tau) with |m| <= j_L,
         the matrix element of each term in Hartree is
 
         (-1)^(j'-m) (j' k j; -m 0 m) <v'|U_{kq}|v> sqrt[(2j'+1)(2j+1)]
@@ -55,14 +55,15 @@ class DiatomFSElectricBlock:
         where xi labels signed Hund (a) components with equal spin projection,
         Omega' - Omega = Lambda' - Lambda = q,
         parentheses denote Wigner 3-j symbols and epsilon' epsilon = (-1)^k.
-        Diagonalization gives
+        For nuclear spin I, recouple the reduced tensor to f before applying
+        the space-fixed 3-j symbol with projection m_f. Diagonalization gives
 
         |alpha two_m> = sum_L d_{L alpha}^{(m)} |L two_m>,
 
         with alpha in ascending dressed-energy order. For two_m < 0, the
         eigenvectors follow the exact xz-mirror relation
 
-        d_{L alpha}^{(-m)} = epsilon_L (-1)^(j_L - |m|) d_{L alpha}^{(+|m|)}.
+        d_{L alpha}^{(-m)} = epsilon_L (-1)^(f_L - |m|) d_{L alpha}^{(+|m|)}.
 
     Members:
         two_m: int - twice the conserved SF projection
@@ -137,7 +138,7 @@ class DiatomFSElectricBasis:
     @property
     def two_j_max(self) -> int:
         """Return the largest doubled field-free angular momentum j."""
-        return max(block.two_f for block in self.monomer.blocks)
+        return max(prim.fs_state.two_j for block in self.monomer.blocks for prim in block.primitive_states)
 
     def block(self, two_m: int) -> DiatomFSElectricBlock:
         """Get one fixed-two_m dressed block."""
@@ -191,7 +192,14 @@ def _reduced_matrix(
     rank: int,
     abs_q: int,
 ) -> tuple[dict[FSElectricLevelRef, int], NDArray[np.float64]]:
-    """Precompute the m-independent reduced rank-k matrix <L'||T^(k)||L>."""
+    r"""Recouple a rovibronic tensor to the field-free hyperfine eigenbasis.
+
+    Formula:
+        <(j' I') f'||T^k||(j I) f> = delta(I',I) (-1)^(j'+I+f+k)
+        sqrt((2f'+1)(2f+1)) {j' f' I; f j k} <j'||T^k||j>.
+        Braces denote a Wigner 6-j symbol. For I=0, f=j and the factor is unity.
+        The outer block prefactor supplies the f multiplicities in either case.
+    """
     level_index: dict[FSElectricLevelRef, int] = {}
     block_slices: list[slice] = []
     pos = 0
@@ -207,19 +215,18 @@ def _reduced_matrix(
         reduced.setflags(write=False)
         return level_index, reduced
 
-    # Index signed electronic primitive rows by (two_lambda, two_sigma, two_omega) per block.
-    elec_by_block: list[dict[tuple[int, int, int], NDArray[np.float64]]] = []
+    # A coupled f block can contain several j and I values for the same electronic state.
+    primitives = []
     for block in monomer.blocks:
-        coeffs = block.primitive_coefficients
-        elec_by_block.append(
-            {
-                (prim.fs_state.two_lambda, prim.fs_state.two_sigma, prim.fs_state.two_omega): coeffs[row]
-                for row, prim in enumerate(block.primitive_states)
-            }
-        )
+        groups = {}
+        for prim, coeff in zip(block.primitive_states, block.primitive_coefficients, strict=True):
+            state = prim.fs_state
+            key = (state.two_lambda, state.two_sigma, prim.two_I)
+            groups.setdefault(key, []).append((state.two_j, coeff))
+        primitives.append(groups)
 
     for bi, b_bra in enumerate(monomer.blocks):
-        eb = elec_by_block[bi]
+        eb = primitives[bi]
         sb = block_slices[bi]
         for bj in range(bi, len(monomer.blocks)):
             b_ket = monomer.blocks[bj]
@@ -230,18 +237,25 @@ def _reduced_matrix(
             rad = float(radial[b_bra.v, b_ket.v])
             if rad == 0.0:
                 continue
-            ek = elec_by_block[bj]
+            ek = primitives[bj]
             prefactor = rad * sqrt((b_bra.two_f + 1) * (b_ket.two_f + 1))
             acc = np.zeros((b_bra.energies.size, b_ket.energies.size), dtype=np.float64)
-            for (lam, sigma, omega), bra in eb.items():
-                # All projections here are doubled. For a Pi doublet, q = 2 Lambda_bra.
+            for (lam, sigma, two_I), rows in eb.items():
                 two_q = 2 * lam if abs_q else 0
-                ket = ek.get((lam - two_q, sigma, omega - two_q))
-                if ket is None:
-                    continue
-                ang = (-1.0) ** ((b_bra.two_f - omega) // 2) * w3(b_bra.two_f, 2 * rank, b_ket.two_f, -omega, two_q, omega - two_q)
-                if ang != 0.0:
-                    acc += ang * np.outer(bra, ket)
+                omega = lam + sigma
+                partners = ek.get((lam - two_q, sigma, two_I), ())
+                for jp, bra in rows:
+                    for j, ket in partners:
+                        ang = (-1.0) ** ((jp - omega) // 2) * w3(jp, 2 * rank, j, -omega, two_q, omega - two_q)
+                        if not ang:
+                            continue
+                        if two_I:
+                            ang *= (
+                                (-1.0) ** ((jp + two_I + b_ket.two_f) // 2 + rank)
+                                * sqrt((jp + 1) * (j + 1))
+                                * w6(jp, b_bra.two_f, two_I, b_ket.two_f, j, 2 * rank)
+                            )
+                        acc += ang * np.outer(bra, ket)
             block_val = prefactor * acc
             sk = block_slices[bj]
             reduced[sb, sk] = block_val
@@ -395,8 +409,6 @@ def prepare_dipole_operator(
     """Precompute Stark matrices through cubic field order for all projections."""
     if not isinstance(monomer, SpinMonomerBasis) or not monomer.is_diatom:
         raise TypeError("prepare_dipole_operator requires a diatomic SpinMonomerBasis")
-    if monomer.nuclear is not None:
-        raise ValueError("Fine-structure electric monomer construction currently requires nuclear spin to be omitted")
     table = _resolve_response_table(response)
     return _prepare_operator(monomer, table, _radial_terms(monomer, table), available_two_m_values(monomer))
 
@@ -477,11 +489,11 @@ def build_DiatomFSElectricBasis(
         D^2_{0,±2} = sqrt(3/8)(1-x^2), D^3_{0,±2} = sqrt(15/8)x(1-x^2)
         in this plane. Missing components contribute zero.
 
-        For every requested two_m, all field-free levels with |m| <= j and
-        matching projection parity are retained. Because the fixed-m
+        For every requested two_m, all field-free levels with |m| <= f and
+        matching projection parity are retained (f=j without nuclear spin). Because the fixed-m
         Hamiltonian satisfies the exact xz-mirror relation
 
-        H^(-m) = D H^(+m) D,    D_L = epsilon_L (-1)^(j_L - |m|),
+        H^(-m) = D H^(+m) D,    D_L = epsilon_L (-1)^(f_L - |m|),
 
         only non-negative |two_m| blocks are diagonalized; negative two_m
         blocks reuse the same eigenvalues and mirror-signed eigenvectors.
@@ -495,7 +507,7 @@ def build_DiatomFSElectricBasis(
 
     Inputs:
         monomer: SpinMonomerBasis - field-free diatomic fine-structure basis
-            without nuclear spin
+            with optional nuclear spin
         response: ElectricResponseTable | ElectronicElectricResponseTable |
             str | Path | None - response table, state-resolved table,
             scalar/resolved CSV path, or None for a zero response
@@ -517,10 +529,6 @@ def build_DiatomFSElectricBasis(
         message = "Fine-structure electric monomer construction requires a diatomic SpinMonomerBasis"
         logger.error(message)
         raise TypeError(message)
-    if monomer.nuclear is not None:
-        message = "Fine-structure electric monomer construction currently requires nuclear spin to be omitted"
-        logger.error(message)
-        raise ValueError(message)
     strength = electric_field_to_au(electric_strength, electric_strength_unit)
 
     if sum(value is not None for value in (response, unit_dipoles, dipole_operator)) > 1:

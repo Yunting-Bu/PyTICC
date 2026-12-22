@@ -113,7 +113,13 @@ def test_system_build_hamiltonian_solve_flow() -> None:
     np.testing.assert_allclose(np.abs(result.Smat[0]), 1.0, atol=1.0e-13)
 
 
-def test_build_hamiltonian_electric_assembles_threshold_centrifugal_and_interaction_terms() -> None:
+def test_electric_hamiltonian_and_propagation() -> None:
+    _check_build_hamiltonian_electric_assembles_threshold_centrifugal_and_interaction_terms()
+    _check_hamiltonian_electric_accepts_radial_batches_and_selected_channel_order()
+    _check_solve_electric_propagates_and_matches_in_the_same_basis()
+
+
+def _check_build_hamiltonian_electric_assembles_threshold_centrifugal_and_interaction_terms() -> None:
     pes = ticc.PESWrapper(interaction=lambda R, coordinates: np.full(coordinates.shape[1], 0.05))
 
     hamiltonian = build_electric_hamiltonian(_electric_system(pes), n_theta=4)
@@ -129,7 +135,7 @@ def test_build_hamiltonian_electric_assembles_threshold_centrifugal_and_interact
     np.testing.assert_allclose(hamiltonian.W(2.0, 0.04), np.diag([0.08, 0.58]), atol=1.0e-13)
 
 
-def test_hamiltonian_electric_accepts_radial_batches_and_selected_channel_order() -> None:
+def _check_hamiltonian_electric_accepts_radial_batches_and_selected_channel_order() -> None:
     pes = ticc.PESWrapper(interaction=lambda R, coordinates: np.full(coordinates.shape[1], R))
     hamiltonian = build_electric_hamiltonian(_electric_system(pes), n_theta=4)
 
@@ -142,7 +148,7 @@ def test_hamiltonian_electric_accepts_radial_batches_and_selected_channel_order(
     np.testing.assert_allclose(selected, np.diag([2.135, 2.01]), atol=1.0e-13)
 
 
-def test_solve_electric_propagates_and_matches_in_the_same_basis() -> None:
+def _check_solve_electric_propagates_and_matches_in_the_same_basis() -> None:
     pes = ticc.PESWrapper(interaction=lambda R, coordinates: np.zeros(coordinates.shape[1]))
     system = _electric_system(pes)
     potential_grid = ticc.prepare_potential(

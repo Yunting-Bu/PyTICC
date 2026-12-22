@@ -281,6 +281,40 @@ def _check_zero_field_matches_spin_resolved_bf() -> None:
     np.testing.assert_allclose(res_otf.Smat[0], res_own.Smat[0], atol=1e-14, rtol=0.0)
     _assert_zero_field_jp_blocks_match(atom_s, sigma, scalar_pes, two_M=0, lmax=2, target_two_J=0, energies=E_sigma)
 
+    # Nuclear spins on both partners, with a nonzero diatom spin-rotation coupling.
+    nucleus = ticc.NuclearSpinSpec
+    atom_hfs = build_spin_monomer(atom_s.fs, nuclear=nucleus((1,)))
+    diatom_hfs = build_spin_monomer(
+        _sigma_monomer(1).fs, nuclear=nucleus((0, 1)), hfs_constants=ticc.HFSConstants.from_unit("MHz", spin_rotation=(0, 50))
+    )
+    _assert_zero_field_jp_blocks_match(atom_hfs, diatom_hfs, scalar_pes, two_M=0, lmax=2, target_two_J=0, energies=E_sigma)
+    dressed = ticc.build_DiatomFSElectricBasis(diatom_hfs, _response(), electric_strength=1e-4)
+    system = ticc.build_ScattSystem(atom_hfs, dressed, two_M=0, lmax=1, potential=scalar_pes, reduced_mass=2000.0)
+    grid = ticc.prepare_potential(system, (4.0, 8.0), (0.05,), n_theta=8)
+    prop = ticc.Propagation(device="cpu")
+    reference = ticc.solve(system, E_sigma, grid, prop)
+    assert "alpha_X" in ticc.report.channels(system.basis)
+    assert "alpha_X" in ticc.report.smatrix(reference)
+    with pytest.raises(ValueError):
+        ticc.report.smatrix(reference, two_j_X=0)
+    scan = ticc.scan_fields(
+        atom_hfs,
+        diatom_hfs,
+        None,
+        _response(),
+        [0.0, 1e-4],
+        E_sigma,
+        two_M=0,
+        lmax=1,
+        potential=scalar_pes,
+        reduced_mass=2000.0,
+        boundaries=(4.0, 8.0),
+        half_steps=(0.05,),
+        potential_grid=grid,
+        propagation=prop,
+    )
+    np.testing.assert_allclose(scan[1].result.Smat[0], reference.Smat[0], atol=1e-11, rtol=0)
+
     # 2. Half-integer M=1/2: 1S + 2Pi with A'/A'' LambdaPES, both partially open (closed channels!) and all-open.
     pi = _pi_monomer(two_js=(1, 3))
     pi_thresholds = sorted({float(energy - pi.energy_zero) for block in pi.blocks for energy in block.energies})

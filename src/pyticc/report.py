@@ -200,7 +200,7 @@ def _smatrix_fs_electric(
     m_l_prime: QuantumSelection = None,
 ) -> str:
     basis = cast(FSElectricChannelBasis, result.basis)
-    is_atom_diatom = basis.is_atom_diatom
+    show_atom_j = basis.is_atom_diatom and not basis.monomer_X.monomer.has_nuclear_spin
     if basis.reflection_symmetry and any(x is not None for x in (two_m_X, two_m_Y, m_l, two_m_X_prime, two_m_Y_prime, m_l_prime)):
         raise ValueError("Signed projection filters require unadapted channels. Reconstruct both reflection sectors first.")
     initial_filters = (
@@ -243,13 +243,13 @@ def _smatrix_fs_electric(
                 rows.append(
                     [
                         f"{result.Etot[energy_index] * AU2CM:.8f}",
-                        f"{_fs_electric_atom_two_j(basis, initial) / 2:g}" if is_atom_diatom else str(initial.alpha_X),
+                        f"{_fs_electric_atom_two_j(basis, initial) / 2:g}" if show_atom_j else str(initial.alpha_X),
                         f"{initial.m_X:g}",
                         str(initial.alpha_Y),
                         f"{initial.m_Y:g}",
                         str(initial.l),
                         str(initial.m_l),
-                        f"{_fs_electric_atom_two_j(basis, final) / 2:g}" if is_atom_diatom else str(final.alpha_X),
+                        f"{_fs_electric_atom_two_j(basis, final) / 2:g}" if show_atom_j else str(final.alpha_X),
                         f"{final.m_X:g}",
                         str(final.alpha_Y),
                         f"{final.m_Y:g}",
@@ -259,7 +259,7 @@ def _smatrix_fs_electric(
                         f"{value.imag:.16E}",
                     ]
                 )
-    x_label = "j_X" if is_atom_diatom else "alpha_X"
+    x_label = "j_X" if show_atom_j else "alpha_X"
     table = _table(
         (
             "Etot/cm-1",
@@ -670,7 +670,7 @@ def smatrix(
             j_Y_prime, j_couple_prime: QuantumSelection - diatom-diatom
             final-state filters
         two_j_X, two_m_X, alpha_X, two_m_Y, alpha_Y, l, m_l: QuantumSelection -
-            electric-field initial-channel filters (two_j_X applies to A+BC_electric)
+            electric-field initial-channel filters (two_j_X applies to A+BC_electric without atomic nuclear spin)
         two_j_X_prime, two_m_X_prime, alpha_X_prime, two_m_Y_prime,
             alpha_Y_prime, l_prime, m_l_prime: QuantumSelection - electric-field
             final-channel filters
@@ -758,7 +758,9 @@ def smatrix(
     if isinstance(result, ScatteringResult) and isinstance(result.basis, FSElectricChannelBasis):
         is_atom_diatom = result.basis.is_atom_diatom
         context = "A+BC_electric" if is_atom_diatom else "AB+CD_electric"
-        disallowed_electric = () if is_atom_diatom else (("two_j_X", two_j_X), ("two_j_X_prime", two_j_X_prime))
+        disallowed_electric = (
+            () if is_atom_diatom and not result.basis.monomer_X.monomer.has_nuclear_spin else (("two_j_X", two_j_X), ("two_j_X_prime", two_j_X_prime))
+        )
         _reject_filters(
             context,
             (

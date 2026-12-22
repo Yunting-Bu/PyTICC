@@ -191,6 +191,17 @@ def test_fs_electric_monomer_stark_spectra_and_selection_rules(tmp_path) -> None
     with pytest.raises(ValueError, match="mu_z"):
         ticc.build_DiatomFSElectricBasis(pi, bad_resolved, electric_strength=1.0e-3)
 
+    # Independent uncoupled limit: zero HFS constants leave a copy of each
+    # fixed-m_j Stark spectrum for each compatible nuclear spin projection.
+    response = replace(with_higher_orders, alpha_xx_off=plus.mu_z, beta_xxz_off=minus.mu_z)
+    fs_only = ticc.build_DiatomFSElectricBasis(pi, response, electric_strength=1e-3)
+    spectator = build_spin_monomer(pi.fs, nuclear=ticc.NuclearSpinSpec((1, 1)))
+    dressed_hfs = ticc.build_DiatomFSElectricBasis(spectator, response, electric_strength=1e-3)
+    assert dressed_hfs.two_j_max == fs_only.two_j_max
+    for block in dressed_hfs.blocks:
+        expected = np.concatenate([fs_only.block(block.two_m - mi).energies for mi in (-2, 0, 0, 2) if block.two_m - mi in fs_only.two_m_values])
+        np.testing.assert_allclose(block.energies, np.sort(expected), atol=1e-15, rtol=0)
+
     _check_pi_response_quadrature(tmp_path, pi, monomer)
     _check_fs_electric_monomer_matches_direct_signed_hund_a_across_spin_classes()
     _check_fs_electric_monomer_multivib_podvr_integrals()

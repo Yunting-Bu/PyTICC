@@ -435,9 +435,8 @@ def build_electric_hamiltonian(
 
     transform = build_electric_transform(channels.monomer_X.monomer, channels.monomer_Y.monomer, channels)
     bf_vbasis = prepare_electric_bf_vbasis(transform, potential, quadrature=quadrature)
-    is_real_pes = (
-        isinstance(system.potential, PESWrapper | LambdaPES)
-        or (potential_grid is not None and not np.issubdtype(potential_grid.values.dtype, np.complexfloating))
+    is_real_pes = isinstance(system.potential, PESWrapper | LambdaPES) or (
+        potential_grid is not None and not np.issubdtype(potential_grid.values.dtype, np.complexfloating)
     )
     grid_size, interaction_itemsize = electric_vbasis_grid_metrics(bf_vbasis, is_real_pes=is_real_pes)
     vbasis_handles: dict[tuple[str, int], SpinVBasisByKDevice] = {}

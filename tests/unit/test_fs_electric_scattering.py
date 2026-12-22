@@ -378,7 +378,14 @@ def _symmetric_open_shell_pes(pi: ticc.SpinMonomerBasis) -> SpinResolvedPES:
     return SpinResolvedPES(interaction=interaction, two_total_spins=spins, orbital_states=orbitals)
 
 
-def test_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Path) -> None:
+def test_electric_symmetry_and_propagation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path)
+    _check_scalar_exchange_validates_archived_pes_in_radial_chunks(tmp_path, monkeypatch)
+    _check_stage4_jax_device_path_and_multi_energy_logd_init()
+    _check_stage4_toml_symmetry_and_optional_zero_response(tmp_path)
+
+
+def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Path) -> None:
     """Verify M=0 reflection, identical-molecule exchange, combined 4-block, +/-M, and empty blocks."""
     r0 = 2.0
     mass = 1000.0
@@ -569,7 +576,7 @@ def test_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Path
         ticc.build_ScattSystem(dressed_sigma, dressed_pi, two_M=1, lmax=1, reflection_symmetry=1, potential=aniso_pes, reduced_mass=reduced_mass)
 
 
-def test_scalar_exchange_validates_archived_pes_in_radial_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _check_scalar_exchange_validates_archived_pes_in_radial_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check scalar exchange symmetry across all chunks without materializing the archive."""
     monomer = _single_grid_monomer(2.0, (0, 2), 0, 0, FSConstants(B=1.25e-4))
     dressed = ticc.build_DiatomFSElectricBasis(monomer, electric_strength=0.0)
@@ -597,7 +604,7 @@ def test_scalar_exchange_validates_archived_pes_in_radial_chunks(tmp_path: Path,
     np.testing.assert_allclose(hamiltonian.V(5.5), expected, atol=1e-14, rtol=0.0)
 
 
-def test_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
+def _check_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
     """Verify CPU vs JAX device_block_interaction equivalence and single-eigh multi-energy LogD init."""
     r0 = 2.0
     mass = 1000.0
@@ -700,7 +707,7 @@ def test_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
     )
 
 
-def test_stage4_toml_symmetry_and_optional_zero_response(tmp_path: Path) -> None:
+def _check_stage4_toml_symmetry_and_optional_zero_response(tmp_path: Path) -> None:
     """TOML runner supports omitted zero-dipole CSVs, molecule_exchange, reflection_symmetry, and reports."""
     input_toml = tmp_path / "input.toml"
     input_toml.write_text(

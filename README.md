@@ -14,8 +14,8 @@ systems.
 | `A+BC` | Full-dimensional single-surface inelastic scattering; exact CC, CS, and NNCC |
 | `A+BC_diabatic` | Coupled electronic, vibrational, and rotational motion on real symmetric diabatic surfaces; exact CC |
 | `spin_resolved` | Field-free atom–atom, atom–diatom, and diatom–diatom scattering with fine or hyperfine structure, scalar or matrix potentials, and magnetic dipole interactions |
-| `A+BC_electric` | Atom–diatom scattering with a structureless or fine-structure atom and a Stark-dressed diatom. Two-dimensional BF potential projection, exact CC |
-| `AB+CD_electric` | Two Stark-dressed diatoms with optional identical-molecule exchange symmetry. Five-dimensional BF potential projection, exact CC |
+| `A+BC_electric` | Atom–diatom scattering with a structureless, fine-structure or hyperfine-resolved atom and a Stark-dressed diatom. Two-dimensional BF potential projection, exact CC |
+| `AB+CD_electric` | Two Stark-dressed diatoms with optional hyperfine structure and identical-molecule exchange symmetry. Five-dimensional BF potential projection, exact CC |
 | `A+BC_Delves` | Three-arrangement reactive scattering in Delves hyperspherical coordinates |
 | `AB+CD` | Full-dimensional rovibrational scattering of two diatoms; exact CC, CS, and NNCC; identical-molecule exchange with exact CC |
 | `A+BCD` | Full-dimensional atom--triatom scattering in Radau coordinates with contracted triatom rovibrational states |

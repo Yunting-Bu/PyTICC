@@ -13,7 +13,7 @@ Every directory has a [TOML input](ArHF/parameter/input.toml). Run a short repor
 
 Each directory keeps the potential in `pes/`. Additional inputs belong in `parameter/` and saved calculations in `results/`. Some scripts only print a summary. The Python and TOML examples can use different basis sizes and radial grids.
 
-Six Python scripts also demonstrate `pyticc.postprocess`: `ArHD_approx` (probability, filtered ICS, exact CC DCS, collision/thermal rates), `CaHe_3P` (probability, ICS, DCS integration check, `.ptsm` archive), `H2OH_2Pi` (half-integer $J$ ICS, energy filtering, DCS, collision rate), `ArHF_electric` (electric-field probability/ICS/DCS, `.ptsm` archive, multi-field scan with field filtering), `H3_Delves` (reactive probability/ICS/DCS in the product frame, collision rate), and `OHOH_2Pi_electric` (capture probability/ICS/rate and energy filtering).
+Six Python scripts also demonstrate `pyticc.postprocess`: `ArHD_approx` (probability, filtered ICS, exact CC DCS, collision/thermal rates), `CaHe_3P` (probability, ICS, DCS integration check, `.ptsm` archive), `H2OH_2Pi` (half-integer $J$ ICS, energy filtering, DCS, collision rate), `ArHF_electric` (electric-field probability/ICS/DCS, `.ptsm` archive, multi-field scan with field filtering), `H3_Delves` (reactive probability/ICS/DCS in the product frame, collision rate), and `OHOH_2Pi_electric` (OH–OH elastic ICS versus electric field for M=4 with a capture boundary).
 
 | Calculation | Python | TOML |
 | --- | --- | --- |
@@ -33,5 +33,5 @@ Six Python scripts also demonstrate `pyticc.postprocess`: `ArHD_approx` (probabi
 | [Reactive H + H₂ scattering](H3_Delves/README.md) | [Script](H3_Delves/python_run.py) | [Input](H3_Delves/parameter/input.toml) |
 | [H + O₂ diabatic scattering](HO2_diabatic/README.md) | [Script](HO2_diabatic/python_run.py) | [Input](HO2_diabatic/parameter/input.toml) |
 | [KRb + KRb capture](K2Rb2_capture/README.md) | [Script](K2Rb2_capture/python_run.py) | [Input](K2Rb2_capture/parameter/input.toml) |
-| [OH (²Π) + OH (²Π) capture](OHOH_2Pi_electric/README.md) | [Script](OHOH_2Pi_electric/python_run.py) | [Input](OHOH_2Pi_electric/parameter/input.toml) |
+| [OH (²Π) + OH (²Π) electric-field scan](OHOH_2Pi_electric/README.md) | [Script](OHOH_2Pi_electric/python_run.py) | [Input](OHOH_2Pi_electric/parameter/input.toml) |
 | [Custom operators for He + OH (²Π)](custom_tensor/README.md) | [Script](custom_tensor/python_run.py) | [Input](custom_tensor/parameter/input.toml) |

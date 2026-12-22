@@ -10,8 +10,7 @@ def main() -> None:
     result = ticc.run(source=input_file)
 
     # Inspect the scattering result.
-    print(ticc.report.open_closed(basis=result.basis, energies=result.Etot))
-    print(ticc.report.smatrix(result=result, energy_indices=0))
+    print(ticc.report.field_scan(result))
 
 
 if __name__ == "__main__":
