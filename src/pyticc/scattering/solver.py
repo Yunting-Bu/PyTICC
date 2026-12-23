@@ -23,6 +23,7 @@ from pyticc.scattering.potential import PotentialGrid
 from pyticc.scattering.reactive.delves import DelvesHamiltonian
 from pyticc.spin.channel import SpinChannelBasis
 from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
 from pyticc.system import Approx, ScatteringType, ScattSystem
 
 
@@ -116,10 +117,15 @@ def solve(
         return replace(reactive_result, timing=timing)
 
     basis = hamiltonian.basis
-    electric_sf = isinstance(basis, FSElectricChannelBasis)
-    approximation = Approx.EXACT if electric_sf else hamiltonian.approx
-    block_label = f"M={basis.M}" if electric_sf else f"Jtot={basis.Jtot}, system_parity={basis.system_parity:+d}"
-    if isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis) and basis.molecule_exchange:
+    field_sf = isinstance(basis, FSElectricChannelBasis | SpinMagneticChannelBasis)
+    approximation = Approx.EXACT if field_sf else hamiltonian.approx
+    if isinstance(basis, SpinMagneticChannelBasis):
+        block_label = f"M={basis.M:g}, P={basis.system_parity:+d}"
+    elif isinstance(basis, FSElectricChannelBasis):
+        block_label = f"M={basis.M:g}"
+    else:
+        block_label = f"Jtot={basis.Jtot}, system_parity={basis.system_parity:+d}"
+    if isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis) and basis.molecule_exchange:
         block_label += f", molecule_exchange={basis.molecule_exchange:+d}"
     if isinstance(basis, FSElectricChannelBasis) and basis.reflection_symmetry:
         block_label += f", reflection_symmetry={basis.reflection_symmetry:+d}"
@@ -128,7 +134,7 @@ def solve(
     logger.info(f"Solving {block_label}, approx={approximation.value}, channels={basis.n_channel}, energies={energies.size}")
 
     empty_symmetry_block = (
-        isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis)
+        isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis)
         and (basis.molecule_exchange != 0 or (isinstance(basis, FSElectricChannelBasis) and basis.reflection_symmetry != 0))
         and basis.n_channel == 0
     )
@@ -190,8 +196,20 @@ def solve(
 
 
 # ----------------------------------------------------------------------------------------
-_SHARED_FIVE_D_GRID_TYPES = frozenset((ScatteringType.SPIN_RESOLVED, ScatteringType.DIATOM_DIATOM_ELECTRIC))
-_SHARED_TWO_D_GRID_TYPES = frozenset((ScatteringType.SPIN_RESOLVED, ScatteringType.ATOM_DIATOM_ELECTRIC))
+_SHARED_FIVE_D_GRID_TYPES = frozenset(
+    (
+        ScatteringType.SPIN_RESOLVED,
+        ScatteringType.DIATOM_DIATOM_ELECTRIC,
+        ScatteringType.DIATOM_DIATOM_MAGNETIC,
+    )
+)
+_SHARED_TWO_D_GRID_TYPES = frozenset(
+    (
+        ScatteringType.SPIN_RESOLVED,
+        ScatteringType.ATOM_DIATOM_ELECTRIC,
+        ScatteringType.ATOM_DIATOM_MAGNETIC,
+    )
+)
 
 
 def _build_hamiltonian(system: ScattSystem, potential_grid: PotentialGrid) -> ScattHamiltonian:
@@ -235,7 +253,7 @@ def build_k_blocks(hamiltonian: ScattHamiltonian) -> tuple[KBlock, ...]:
 
 
 def _empty_scattering_result(
-    basis: ChannelBasis | SpinChannelBasis | FSElectricChannelBasis,
+    basis: ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis,
     energies: NDArray[np.float64],
     propagation: Propagation,
     timing: Timing | None = None,

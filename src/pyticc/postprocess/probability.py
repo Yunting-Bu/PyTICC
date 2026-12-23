@@ -8,7 +8,7 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from pyticc.constants import ElectricFieldUnit, EnergyUnit
+from pyticc.constants import EnergyUnit, FieldUnit
 from pyticc.postprocess.adapters import (
     NormalizedBlock,
     NormalizedChannel,
@@ -159,7 +159,7 @@ def _prepare_dataset(
     field_indices: IndexSelector | None,
     field_range: tuple[float | None, float | None] | None,
     fields: float | Sequence[float] | NDArray[np.float64] | None,
-    field_unit: ElectricFieldUnit,
+    field_unit: FieldUnit,
     J_max: float | None,
     J_values: Sequence[float] | None,
     M_max: float | None,
@@ -172,6 +172,7 @@ def _prepare_dataset(
             field_range=field_range,
             fields=fields,
             field_unit=field_unit,
+            field_kind="magnetic" if dataset.representation == "magnetic_sf" else "electric",
         )
         assert dataset.strengths_au is not None and selected_f is not None
         strengths = dataset.strengths_au[selected_f]
@@ -208,7 +209,7 @@ def probability(
     field_indices: IndexSelector | None = None,
     field_range: tuple[float | None, float | None] | None = None,
     fields: float | Sequence[float] | NDArray[np.float64] | None = None,
-    field_unit: ElectricFieldUnit = "au",
+    field_unit: FieldUnit = "au",
     J_max: float | None = None,
     J_values: Sequence[float] | None = None,
     M_max: float | None = None,

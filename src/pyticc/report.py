@@ -6,16 +6,24 @@ from typing import TYPE_CHECKING, TypeAlias, cast
 import numpy as np
 
 from pyticc._report_channels import ReportBasis as ReportBasis
-from pyticc._report_channels import _fs_electric_atom_two_j, _fs_electric_notes, _is_atom_state, _state_columns, _state_value, _table
+from pyticc._report_channels import (
+    _fs_electric_atom_two_j,
+    _fs_electric_notes,
+    _fs_magnetic_notes,
+    _is_atom_state,
+    _state_columns,
+    _state_value,
+    _table,
+)
 from pyticc._report_channels import channels as channels
 from pyticc._report_channels import k_blocks as k_blocks
 from pyticc._report_channels import open_closed as open_closed
 from pyticc._report_channels import rovib_levels as rovib_levels
 from pyticc._report_channels import spin_levels as spin_levels
 from pyticc.basis.channel import Channel, ChannelBasis
-from pyticc.constants import AU2CM, AU2KVCM
+from pyticc.constants import AU2CM, AU2KVCM, magnetic_field_from_au
 from pyticc.result import CoupledStatesResult, ReactiveScatteringResult, ScatteringResult
-from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis
+from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis, SpinMagneticChannelBasis
 from pyticc.system import MolInnerState
 
 if TYPE_CHECKING:
@@ -281,6 +289,104 @@ def _smatrix_fs_electric(
         rows,
     )
     return "\n".join(_fs_electric_notes(basis)) + "\n" + table
+
+
+def _matches_fs_magnetic(
+    channel,
+    two_m_X: set[int] | None,
+    alpha_X: set[int] | None,
+    two_m_Y: set[int] | None,
+    alpha_Y: set[int] | None,
+    l: set[int] | None,  # noqa: E741
+    m_l: set[int] | None,
+) -> bool:
+    return (
+        (two_m_X is None or channel.two_m_X in two_m_X)
+        and (alpha_X is None or channel.alpha_X in alpha_X)
+        and (two_m_Y is None or channel.two_m_Y in two_m_Y)
+        and (alpha_Y is None or channel.alpha_Y in alpha_Y)
+        and (l is None or channel.l in l)
+        and (m_l is None or channel.m_l in m_l)
+    )
+
+
+def _smatrix_fs_magnetic(
+    result: ScatteringResult,
+    energy_indices: EnergySelection,
+    *,
+    two_m_X: QuantumSelection = None,
+    alpha_X: QuantumSelection = None,
+    two_m_Y: QuantumSelection = None,
+    alpha_Y: QuantumSelection = None,
+    l: QuantumSelection = None,  # noqa: E741
+    m_l: QuantumSelection = None,
+    two_m_X_prime: QuantumSelection = None,
+    alpha_X_prime: QuantumSelection = None,
+    two_m_Y_prime: QuantumSelection = None,
+    alpha_Y_prime: QuantumSelection = None,
+    l_prime: QuantumSelection = None,
+    m_l_prime: QuantumSelection = None,
+) -> str:
+    basis = cast(SpinMagneticChannelBasis, result.basis)
+    initial_filters = (
+        _selection(two_m_X, "two_m_X"),
+        _selection(alpha_X, "alpha_X"),
+        _selection(two_m_Y, "two_m_Y"),
+        _selection(alpha_Y, "alpha_Y"),
+        _selection(l, "l"),
+        _selection(m_l, "m_l"),
+    )
+    final_filters = (
+        _selection(two_m_X_prime, "two_m_X_prime"),
+        _selection(alpha_X_prime, "alpha_X_prime"),
+        _selection(two_m_Y_prime, "two_m_Y_prime"),
+        _selection(alpha_Y_prime, "alpha_Y_prime"),
+        _selection(l_prime, "l_prime"),
+        _selection(m_l_prime, "m_l_prime"),
+    )
+    if basis.n_channel > 0:
+        if any(item is not None for item in initial_filters) and not any(_matches_fs_magnetic(ch, *initial_filters) for ch in basis):
+            raise ValueError("The initial magnetic-field selection does not match any channel")
+        if any(item is not None for item in final_filters) and not any(_matches_fs_magnetic(ch, *final_filters) for ch in basis):
+            raise ValueError("The final magnetic-field selection does not match any channel")
+
+    def side_values(channel) -> list[str]:
+        return [
+            f"{channel.m_X:g}",
+            str(channel.parity_X),
+            str(channel.alpha_X),
+            f"{channel.m_Y:g}",
+            str(channel.parity_Y),
+            str(channel.alpha_Y),
+            str(channel.l),
+            str(channel.m_l),
+        ]
+
+    base_headers = ("m_X", "eps_X", "alpha_X", "m_Y", "eps_Y", "alpha_Y", "l", "m_l")
+    headers = ("Etot/cm-1", *base_headers, *(f"{name}'" for name in base_headers), "Re(S)", "Im(S)")
+    rows: list[list[str]] = []
+    for energy_index in _energy_indices(energy_indices, result.Etot.size):
+        indices = result.open_channel_indices[energy_index]
+        matrix = result.Smat[energy_index]
+        for incoming, incoming_global in enumerate(indices):
+            initial = basis[int(incoming_global)]
+            if not _matches_fs_magnetic(initial, *initial_filters):
+                continue
+            for outgoing, outgoing_global in enumerate(indices):
+                final = basis[int(outgoing_global)]
+                if not _matches_fs_magnetic(final, *final_filters):
+                    continue
+                value = matrix[outgoing, incoming]
+                rows.append(
+                    [
+                        f"{result.Etot[energy_index] * AU2CM:.8f}",
+                        *side_values(initial),
+                        *side_values(final),
+                        f"{value.real:.16E}",
+                        f"{value.imag:.16E}",
+                    ]
+                )
+    return "\n".join(_fs_magnetic_notes(basis)) + "\n" + _table(headers, rows)
 
 
 def _matches_delves(
@@ -570,25 +676,46 @@ def _smatrix_diatom_diatom(
 
 # ----------------------------------------------------------------------------------------
 def field_scan(scan: FieldScanResult) -> str:
-    """Format a compact summary table for a FieldScanResult."""
-    headers = ["index", "E_field/a.u.", "E_field/(kV/cm)", "n_ch", "E_zero/a.u.", "inc_ch", "open_counts"]
+    """Format a compact summary table for an electric or magnetic FieldScanResult."""
+    magnetic = getattr(scan, "field_kind", "electric") == "magnetic"
+    if magnetic:
+        headers = ["index", "B_field/a.u.", "B_field/T", "B_field/G", "n_ch", "E_zero/a.u.", "inc_ch", "open_counts"]
+    else:
+        headers = ["index", "E_field/a.u.", "E_field/(kV/cm)", "n_ch", "E_zero/a.u.", "inc_ch", "open_counts"]
     rows: list[list[str]] = []
     for idx, point in enumerate(scan.points):
         open_counts = ",".join(str(mat.shape[0]) for mat in point.result.Smat)
         inc_label = "-" if point.incident_channel is None else str(point.incident_channel)
-        rows.append(
-            [
-                str(idx),
-                f"{point.strength_au:.6e}",
-                f"{point.strength_au * AU2KVCM:.6f}",
-                str(point.result.basis.n_channel),
-                f"{point.energy_zero:.10f}",
-                inc_label,
-                open_counts,
-            ]
-        )
+        if magnetic:
+            rows.append(
+                [
+                    str(idx),
+                    f"{point.strength_au:.6e}",
+                    f"{magnetic_field_from_au(point.strength_au, 'T'):.6e}",
+                    f"{magnetic_field_from_au(point.strength_au, 'G'):.6e}",
+                    str(point.result.basis.n_channel),
+                    f"{point.energy_zero:.10f}",
+                    inc_label,
+                    open_counts,
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    str(idx),
+                    f"{point.strength_au:.6e}",
+                    f"{point.strength_au * AU2KVCM:.6f}",
+                    str(point.result.basis.n_channel),
+                    f"{point.energy_zero:.10f}",
+                    inc_label,
+                    open_counts,
+                ]
+            )
     header_line = (
-        f"FieldScanResult: strengths={len(scan)}, mode={scan.energy_mode}, "
+        f"FieldScanResult: field_kind={getattr(scan, 'field_kind', 'electric')}, strengths={len(scan)}, mode={scan.energy_mode}, "
+        f"bf_contractions={scan.bf_contractions}, peak_workspace={scan.peak_memory_mb:.2f} MiB"
+        if magnetic
+        else f"FieldScanResult: strengths={len(scan)}, mode={scan.energy_mode}, "
         f"bf_contractions={scan.bf_contractions}, peak_workspace={scan.peak_memory_mb:.2f} MiB"
     )
     return header_line + "\n" + _table(headers, rows)
@@ -648,7 +775,7 @@ def smatrix(
     Initial-state filters select matrix columns and final-state filters select
     matrix rows, following ``S[out, in]``. A filter may be one integer, a range,
     an integer sequence, or None to retain every available value. Atom-diatom,
-    diatom-diatom, electric-field, and Delves results use their corresponding
+    diatom-diatom, external-field, and Delves results use their corresponding
     filter families. The complex elements are written with 16 digits after the
     decimal point.
 
@@ -670,9 +797,9 @@ def smatrix(
             j_Y_prime, j_couple_prime: QuantumSelection - diatom-diatom
             final-state filters
         two_j_X, two_m_X, alpha_X, two_m_Y, alpha_Y, l, m_l: QuantumSelection -
-            electric-field initial-channel filters (two_j_X applies to A+BC_electric without atomic nuclear spin)
+            external-field initial-channel filters (two_j_X applies to A+BC_electric without atomic nuclear spin)
         two_j_X_prime, two_m_X_prime, alpha_X_prime, two_m_Y_prime,
-            alpha_Y_prime, l_prime, m_l_prime: QuantumSelection - electric-field
+            alpha_Y_prime, l_prime, m_l_prime: QuantumSelection - external-field
             final-channel filters
         arrangement, K: QuantumSelection - Delves initial-channel filters
         arrangement_prime, K_prime: QuantumSelection - Delves final-channel filters
@@ -751,9 +878,48 @@ def smatrix(
         )
         blocks_out: list[str] = [field_scan(result)]
         for idx, point in enumerate(result.points):
-            header = f"\n--- Field [{idx}] E={point.strength_au:.6e} a.u. ({point.strength_au * AU2KVCM:.6f} kV/cm) ---"
-            blocks_out.append(header + "\n" + _smatrix_fs_electric(point.result, energy_indices))
+            if isinstance(point.result.basis, SpinMagneticChannelBasis):
+                label = f"B={magnetic_field_from_au(point.strength_au, 'T'):.6e} T ({point.strength_au:.6e} a.u.)"
+                header = f"\n--- Field [{idx}] {label} ---"
+                blocks_out.append(header + "\n" + _smatrix_fs_magnetic(point.result, energy_indices))
+            else:
+                header = f"\n--- Field [{idx}] E={point.strength_au:.6e} a.u. ({point.strength_au * AU2KVCM:.6f} kV/cm) ---"
+                blocks_out.append(header + "\n" + _smatrix_fs_electric(point.result, energy_indices))
         return "\n".join(blocks_out)
+
+    if isinstance(result, ScatteringResult) and isinstance(result.basis, SpinMagneticChannelBasis):
+        _reject_filters(
+            "magnetic-field",
+            (
+                ("state", state),
+                ("v", v),
+                ("j", j),
+                ("state_prime", state_prime),
+                ("v_prime", v_prime),
+                ("j_prime", j_prime),
+                *diatom_filters,
+                ("two_j_X", two_j_X),
+                ("two_j_X_prime", two_j_X_prime),
+                *delves_filters,
+                ("block_index", block_index),
+            ),
+        )
+        return _smatrix_fs_magnetic(
+            result,
+            energy_indices,
+            two_m_X=two_m_X,
+            alpha_X=alpha_X,
+            two_m_Y=two_m_Y,
+            alpha_Y=alpha_Y,
+            l=l,
+            m_l=m_l,
+            two_m_X_prime=two_m_X_prime,
+            alpha_X_prime=alpha_X_prime,
+            two_m_Y_prime=two_m_Y_prime,
+            alpha_Y_prime=alpha_Y_prime,
+            l_prime=l_prime,
+            m_l_prime=m_l_prime,
+        )
 
     if isinstance(result, ScatteringResult) and isinstance(result.basis, FSElectricChannelBasis):
         is_atom_diatom = result.basis.is_atom_diatom

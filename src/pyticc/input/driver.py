@@ -9,6 +9,7 @@ import pyticc.input.atom_diatom as atom_diatom
 import pyticc.input.diabatic as diabatic
 import pyticc.input.diatom_diatom as diatom_diatom
 import pyticc.input.electric as electric
+import pyticc.input.magnetic as magnetic
 import pyticc.input.spin_resolved as spin_resolved
 from pyticc.basis.triatom import TriatomBasis
 from pyticc.input import triatom
@@ -50,6 +51,22 @@ def _load_pes(config: TomlTable, base: Path, scattering_type: ScatteringType) ->
 
 def _resolve_scattering_type(config: TomlTable) -> ScatteringType:
     type_value = str(config.get("type", "auto"))
+    if "magnetic" in config and "electric" in config:
+        raise ValueError("Simultaneous electric and magnetic fields are not supported")
+    if "magnetic" in config:
+        spin_table = config.get("spin", config.get("fine_structure", {}))
+        if not isinstance(spin_table, dict):
+            spin_table = {}
+        atom_diatom = ("atom" in config and "diatom" in config) or ("atom" in spin_table and "diatom" in spin_table)
+        diatom_diatom = ("diatom_X" in config and "diatom_Y" in config) or ("diatom_X" in spin_table and "diatom_Y" in spin_table)
+        if atom_diatom == diatom_diatom:
+            raise ValueError("Magnetic input must specify exactly one of atom+diatom or diatom_X+diatom_Y")
+        selected_magnetic = ScatteringType.ATOM_DIATOM_MAGNETIC if atom_diatom else ScatteringType.DIATOM_DIATOM_MAGNETIC
+        if type_value not in ("auto", selected_magnetic.value):
+            raise ValueError(f"Incompatible type {type_value!r} for magnetic scattering")
+        if "spin" not in config and "fine_structure" not in config:
+            raise ValueError("Magnetic input requires [spin] or [fine_structure] monomer sections")
+        return selected_magnetic
     if "electric" in config and "atom" in config and "diatom" in config:
         if type_value not in ("auto", "A+BC", "A+BC_electric"):
             raise ValueError("Incompatible type for atom-diatom electric scattering")
@@ -124,6 +141,10 @@ def run(
             result = atom_diatom.run(config, base, potential)
         elif scattering_type is ScatteringType.ATOM_DIATOM_ELECTRIC:
             result = electric.run(config, base, potential, atomic=True)
+        elif scattering_type in (ScatteringType.ATOM_DIATOM_MAGNETIC, ScatteringType.DIATOM_DIATOM_MAGNETIC):
+            if not isinstance(potential, PESWrapper | LambdaPES | SpinResolvedPES):
+                raise TypeError(f"Compatible PES required for {scattering_type.value}")
+            result = magnetic.run(config, base, potential)
         elif scattering_type is ScatteringType.DIATOM_DIATOM and isinstance(potential, PESWrapper):
             result = diatom_diatom.run(config, base, potential)
         elif scattering_type is ScatteringType.DIATOM_DIATOM_ELECTRIC and isinstance(potential, PESWrapper | LambdaPES | SpinResolvedPES):

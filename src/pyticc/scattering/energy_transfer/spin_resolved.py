@@ -383,9 +383,17 @@ def build_hamiltonian(
         quad, raw_q = _build_quadrature(mon_X, mon_Y, n_theta=n_theta, n_theta_X=n_theta_X, n_theta_Y=n_theta_Y, n_phi=n_phi)
     else:
         if mon_X.is_atom and mon_Y.is_diatom:
-            allowed_types: tuple[ScatteringType, ...] = (_SCATTERING_TYPE, ScatteringType.ATOM_DIATOM_ELECTRIC)
+            allowed_types: tuple[ScatteringType, ...] = (
+                _SCATTERING_TYPE,
+                ScatteringType.ATOM_DIATOM_ELECTRIC,
+                ScatteringType.ATOM_DIATOM_MAGNETIC,
+            )
         elif mon_X.is_diatom and mon_Y.is_diatom:
-            allowed_types = (_SCATTERING_TYPE, ScatteringType.DIATOM_DIATOM_ELECTRIC)
+            allowed_types = (
+                _SCATTERING_TYPE,
+                ScatteringType.DIATOM_DIATOM_ELECTRIC,
+                ScatteringType.DIATOM_DIATOM_MAGNETIC,
+            )
         else:
             allowed_types = (_SCATTERING_TYPE,)
         if potential_grid.scattering_type not in allowed_types:

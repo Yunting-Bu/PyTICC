@@ -6,6 +6,7 @@ __all__ = [
     "diabatic_atom_diatom",
     "diatom_diatom",
     "electric_bf",
+    "magnetic_bf",
     "spin_resolved",
     "triatom_diatom",
 ]

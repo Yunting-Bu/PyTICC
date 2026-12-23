@@ -16,7 +16,7 @@ import numpy as np
 import tomli_w
 from numpy.typing import NDArray
 
-from pyticc.constants import ElectricFieldUnit, EnergyUnit
+from pyticc.constants import EnergyUnit, FieldUnit
 from pyticc.postprocess.adapters import (
     ArchivedFieldScan,
     NormalizedBlock,
@@ -131,6 +131,7 @@ def _block_key_to_dict(key: BlockKey) -> dict[str, Any]:
         "reflection_symmetry": key.reflection_symmetry,
         "exchange_parity": key.exchange_parity,
         "electric_strength_au": key.electric_strength_au,
+        "magnetic_strength_au": key.magnetic_strength_au,
     }
 
 
@@ -143,6 +144,7 @@ def _block_key_from_dict(data: dict[str, Any]) -> BlockKey:
         reflection_symmetry=int(data.get("reflection_symmetry", 0)),
         exchange_parity=int(data.get("exchange_parity", 0)),
         electric_strength_au=data.get("electric_strength_au"),
+        magnetic_strength_au=data.get("magnetic_strength_au"),
     )
 
 
@@ -284,7 +286,7 @@ def save_smatrix(
     field_indices: IndexSelector | None = None,
     field_range: tuple[float | None, float | None] | None = None,
     fields: float | Sequence[float] | NDArray[np.float64] | None = None,
-    field_unit: ElectricFieldUnit = "au",
+    field_unit: FieldUnit = "au",
     reduced_mass: float | None = None,
     mass: tuple[float, float, float] | None = None,
     overwrite: bool = True,
@@ -314,6 +316,7 @@ def save_smatrix(
                     field_range=field_range,
                     fields=fields,
                     field_unit=field_unit,
+                    field_kind="magnetic" if dataset.representation == "magnetic_sf" else "electric",
                 )
                 assert selected_f is not None
                 strengths = dataset.strengths_au[selected_f]
@@ -356,6 +359,7 @@ def save_smatrix(
                 metadata: dict[str, Any] = {
                     "version": _ARCHIVE_VERSION,
                     "is_field_scan": True,
+                    "field_kind": "magnetic" if dataset.representation == "magnetic_sf" else "electric",
                     "strengths_au": [float(s) for s in strengths],
                     "energy_mode": dataset.energy_mode,
                     "requested_energies": (req_e if selected_req is None else req_e[selected_req]).tolist(),
@@ -422,7 +426,7 @@ def load_smatrix(
     field_indices: IndexSelector | None = None,
     field_range: tuple[float | None, float | None] | None = None,
     fields: float | Sequence[float] | NDArray[np.float64] | None = None,
-    field_unit: ElectricFieldUnit = "au",
+    field_unit: FieldUnit = "au",
 ) -> list[ArchivedBlock | ArchivedFieldScan]:
     """Load archived S-matrices with optional pre-read energy and field subsetting."""
     files = _expand_paths(paths)
@@ -434,6 +438,7 @@ def load_smatrix(
                 all_strengths = np.asarray(metadata["strengths_au"], dtype=np.float64)
                 selected_f = select_field_indices(
                     all_strengths,
+                    field_kind=metadata.get("field_kind", "electric"),
                     field_indices=field_indices,
                     field_range=field_range,
                     fields=fields,
@@ -488,6 +493,7 @@ def load_smatrix(
                         energy_mode=str(metadata.get("energy_mode", "total")),
                         energy_zeros=tuple(energy_zeros),
                         reduced_mass=rm,
+                        field_kind=str(metadata.get("field_kind", "electric")),
                     )
                 )
             else:

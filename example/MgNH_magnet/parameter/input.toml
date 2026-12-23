@@ -1,0 +1,59 @@
+type = "A+BC_magnetic"
+atom = "Mg"
+diatom = ["N", "H"]
+two_M = 0
+system_parity = -1
+lmax = 8
+collision_energies_cm = [6.9503480040e-4, 6.9503480040e-3, 6.9503480040e-2]
+incident_channel = { two_m_X = 0, parity_X = 1, alpha_X = 0, two_m_Y = 2, parity_Y = -1, alpha_Y = 0, l = 2 }
+
+[approximation]
+method = "exact"
+
+[pes]
+loader = "python"
+path = "../pes/model.py"
+
+[basis]
+r = [1.4, 3.0]
+n_dvr = 24
+n_podvr = 1
+vmax = 0
+
+[spin.diatom]
+two_lambda_abs = 0
+two_S = 2
+two_jmax = 6
+reflection_parity = -1
+
+[spin.diatom.constants]
+unit = "cm-1"
+B = 16.343
+gamma = -0.055
+lambda_ss = 0.92
+
+[spin.diatom.zeeman]
+g_L = 0.0
+g_S = 2.00231930436256
+g_r = 0.0
+
+[magnetic]
+unit = "G"
+strength = 10.0
+
+[channels]
+E_Y_cut_cm = 150.0
+
+[quadrature]
+n_theta = 16
+
+[potential_grid]
+radial_boundaries = [4.35, 9.45, 13.25]
+radial_half_steps = [0.0375, 0.02]
+processes = 1
+
+[propagation]
+mode = "inelastic"
+inelastic_boundary = "adiabatic"
+memory_limit_mb = 256.0
+device = "cpu"

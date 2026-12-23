@@ -15,13 +15,14 @@ from pyticc.matrix.centrifugal import get_Umat_BF, get_Umat_ElectricSF, get_Umat
 from pyticc.matrix.interaction.projection import interaction_workspace
 from pyticc.spin.channel import SpinChannelBasis
 from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
 from pyticc.system import Approx
 
 HamiltonianArray = NDArray[np.float64] | NDArray[np.complex128]
 Interaction = Callable[[float | NDArray[np.float64]], HamiltonianArray]
 BlockInteraction = Callable[[NDArray[np.float64], tuple[tuple[int, ...], ...]], tuple[HamiltonianArray, ...]]
 DeviceBlockInteraction = Callable[[NDArray[np.float64], tuple[tuple[int, ...], ...], JaxDevice], tuple[jax.Array, ...]]
-ScatteringBasis = ChannelBasis | SpinChannelBasis | FSElectricChannelBasis
+ScatteringBasis = ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ class ScattHamiltonian:
 
     def __post_init__(self) -> None:
         if (
-            isinstance(self.basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis)
+            isinstance(self.basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis)
             and self.basis.molecule_exchange
             and self.approx is not Approx.EXACT
         ):
@@ -57,7 +58,7 @@ class ScattHamiltonian:
         return self.basis.E_int
 
     def centrifugal(self, channel_indices: Sequence[int] | None = None) -> NDArray[np.float64]:
-        if isinstance(self.basis, FSElectricChannelBasis):
+        if isinstance(self.basis, FSElectricChannelBasis | SpinMagneticChannelBasis):
             return get_Umat_ElectricSF(self.basis, channel_indices)
         if isinstance(self.basis, SpinChannelBasis):
             return get_Umat_spin_BF(self.basis, channel_indices, coriolis=self.approx is not Approx.CS)

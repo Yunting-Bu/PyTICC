@@ -34,4 +34,5 @@ Six Python scripts also demonstrate `pyticc.postprocess`: `ArHD_approx` (probabi
 | [H + O₂ diabatic scattering](HO2_diabatic/README.md) | [Script](HO2_diabatic/python_run.py) | [Input](HO2_diabatic/parameter/input.toml) |
 | [KRb + KRb capture](K2Rb2_capture/README.md) | [Script](K2Rb2_capture/python_run.py) | [Input](K2Rb2_capture/parameter/input.toml) |
 | [OH (²Π) + OH (²Π) electric-field scan](OHOH_2Pi_electric/README.md) | [Script](OHOH_2Pi_electric/python_run.py) | [Input](OHOH_2Pi_electric/parameter/input.toml) |
+| [Mg + NH (³Σ⁻) in a static magnetic field](MgNH_magnet/README.md) | [Script](MgNH_magnet/python_run.py) | [Input](MgNH_magnet/parameter/input.toml) |
 | [Custom operators for He + OH (²Π)](custom_tensor/README.md) | [Script](custom_tensor/python_run.py) | [Input](custom_tensor/parameter/input.toml) |

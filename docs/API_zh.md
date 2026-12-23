@@ -32,6 +32,7 @@ PyTICC 默认使用原子单位：
 | 质量 | 电子质量 |
 | 角度 | radian |
 | 电场强度 | 原子单位 |
+| 磁场强度 | 原子单位，可用 `T`、`G`、`mT`、`kG` 输入 |
 | 磁自旋偶极系数 $C_{\rm dd}$ | Hartree·bohr³ |
 
 精细结构量子数允许半整数。为避免浮点数作为离散标签，公开接口统一用两倍量子数表示：
@@ -98,7 +99,7 @@ run(
 
 - `source`：TOML 输入文件路径。文件内的相对路径均相对于该文件所在目录解析。
 - `pes`：可选的已构造 PES 对象。省略时，根据 TOML 的 `[pes]` 段加载 Fortran 势或 Python 模型。
-- 当前 TOML 入口支持 `A+BC`、`A+BC_electric`、`A+BC_both_fs`、`A+BC_diabatic`、`AB+CD` 和 `AB+CD_fine_structure`。另支持 `ABC`、`A+BCD`、`ABC+DE` 和 `A+BC_Delves`。精细结构输入可在 `[pes]` 中指定电子势。
+- 当前 TOML 入口支持 `A+BC`、`A+BC_electric`、`AB+CD_electric`、`A+BC_magnetic`、`AB+CD_magnetic`、`A+BC_both_fs`、`A+BC_diabatic`、`AB+CD` 和 `AB+CD_fine_structure`。另支持 `ABC`、`A+BCD`、`ABC+DE` 和 `A+BC_Delves`。精细结构输入可在 `[pes]` 中指定电子势。
 - 原子–三原子和 Delves 反应散射目前使用 Python 接口。
 
 ### 2.2 Python 组合式入口
@@ -563,7 +564,9 @@ prepare_DiabaticDiatom(
 
 若 `energy_zero=None`，使用第 0 个电子态的 `E(v=0,j=0)`。传入逐电子态序列时，序列长度必须严格等于 `n_state`。
 
-### 4.4 电场修饰双原子
+### 4.4 外场修饰单体
+
+#### 静电场下的双原子
 
 使用 `prepare_diatom_monomer` 构造无场振转精细结构基，再调用 `build_DiatomFSElectricBasis(hf, response, electric_strength=50.0, electric_strength_unit="kV/cm")`。响应表必填 `r` 和 `mu_z`（别名 `mu`），可选 `alpha_xx`、`alpha_zz`、`beta_zzz`、`beta_xxz`。Π 态还可提供 `alpha_xx_off` 和 `beta_xxz_off`。缺省分量按零处理。通过 `block(two_m)` 和 `relative_energies(two_m)` 读取各投影块和相对阈值。
 
@@ -580,6 +583,57 @@ scan = ticc.scan_fields(
 ```
 
 单体模型需要显式指定精细结构常数。旧四维缓存和含更高阶电子响应的能谱不适用于此模型。开启反射适配时，输出的有符号投影只代表组合中的一个分量。按投影筛选前需先恢复未适配通道。
+
+#### 均匀静磁场下的原子和双原子
+
+磁场与电场共用混合表象。先对场无关相互作用势做 BF 求积，1+2 使用二维格点，2+2 使用五维格点。
+随后将势矩阵投影到耦合 SF 基，再变换到场缀饰 SF 通道。传播和匹配均在场缀饰通道中完成。
+线性 Zeeman 项只进入单体哈密顿量 $h(B)=h(0)-B\mu_0$。每个带符号的投影 $m$ 和宇称 $\epsilon$ 独立对角化。
+
+**单场计算**　使用 `prepare_atom` 或 `prepare_diatom_monomer` 构造无场单体。
+将单体、磁响应常数、`magnetic_strength` 和 `magnetic_strength_unit` 传给 `build_SpinMagneticMonomerBasis`。
+用 `block(two_m, parity)` 读取本征态。两个单体的场强须一致。
+构造 `build_ScattSystem` 时指定 `two_M=2M`、`system_parity` 和 `lmax`，其中
+$M=m_X+m_Y+m_L$，$P=\epsilon_X\epsilon_Y(-1)^L$。全同双原子交换适配要求复用同一个单体对象，两侧能量截断相同。
+仅支持精确 CC。不能同时指定电场、反射适配、固定总 $J$ 或 `K_cut`。
+
+**磁响应**　原子用 `AtomZeemanConstants(g_L, g_S, g_I)`，双原子用 `DiatomZeemanConstants`。
+电子和转动因子以玻尔磁子为单位，核因子以核磁子为单位。双原子 `g_I` 按核位点给出两个值。
+双原子也可在 `[spin.diatom.zeeman]` 中设置 `csv = "zeeman.csv"`，2+2 分别使用
+`[spin.diatom_X.zeeman]` 和 `[spin.diatom_Y.zeeman]`。表头为 `v,site,constant,value`，
+每个保留的振动态都要出现。核项的 `site` 取 1 或 2，其余项留空或填 `all`。
+例如 `0,,g_S,2.00231930436256` 和 `0,1,g_I,5.58569`。
+
+**多场扫描**　从仓库根目录运行以下代码可读取 [Mg + NH 的单场输入](../example/MgNH_magnet/parameter/input.toml)。
+
+```python
+import pyticc as ticc
+
+result = ticc.run(source="example/MgNH_magnet/parameter/input.toml")
+print(ticc.report.smatrix(result, energy_indices=0))
+```
+
+要跨零场扫描，保留原文件顶层的 `collision_energies_cm` 和 `incident_channel`，将整个 `[magnetic]` 段替换为
+
+```toml
+[magnetic]
+unit = "G"
+strengths = [-10.0, 0.0, 10.0]
+```
+
+此时返回 `FieldScanResult`，可用 `ticc.report.field_scan(result)` 查看阈值和通道编号。
+Python 接口 `scan_magnetic_fields` 接受无场单体及各自的磁响应参数，也可复用 `prepare_magnetic_operator` 的结果。
+`strengths_au` 按输入顺序保存原子单位场强。后处理可用 `fields=10.0, field_unit="G"` 筛选。
+
+总能量输入 `energies_cm` 与碰撞能量输入互斥。碰撞能量模式逐场计算 $E_{\rm tot}=E_{\rm int}(B)+E_{\rm coll}$。
+整数 `incident_channel` 是每个场强下按阈值排序的零基编号，跨越能级交叉时可能换态。
+用下列顶层参数固定通道标签，$m_L$ 由 $M$ 决定。
+
+```toml
+incident_channel = { two_m_X = 0, parity_X = 1, alpha_X = 0, two_m_Y = 2, parity_Y = -1, alpha_Y = 0, l = 2 }
+```
+
+`alpha` 是同一投影和宇称块内从零开始的能量序号。需要按波函数重叠追踪时，Python 接口允许传入接收通道基并返回整数编号的函数。
 
 ### 4.5 原子–三原子和 Delves 基组
 
@@ -989,10 +1043,12 @@ build_ScattSystem(
 | `A+BCD` | `prepare_atom()` | `TriatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass` |
 | `ABC+DE` | `TriatomBasis` | `DiatomBasis` | `Jtot`、`system_parity` | `potential`、`reduced_mass`；支持九维势投影 |
 | `A+BC_electric` | 原子 `SpinMonomerBasis` | `DiatomFSElectricBasis` | `two_M`、`lmax` | `potential`、`reduced_mass` |
+| `A+BC_magnetic` | 原子 `SpinMagneticMonomerBasis` | 双原子 `SpinMagneticMonomerBasis` | `two_M`、`system_parity`、`lmax` | `potential`、`reduced_mass` |
+| `AB+CD_magnetic` | 双原子 `SpinMagneticMonomerBasis` | 双原子 `SpinMagneticMonomerBasis` | `two_M`、`system_parity`、`lmax` | 可另设 `molecule_exchange` |
 | `spin_resolved` | `SpinMonomerBasis` | `SpinMonomerBasis` | `two_J`、`system_parity` | 按体系选用 `PESWrapper`、`LambdaPES` 或 `SpinResolvedPES`，并给出 `reduced_mass` |
 | `A+BC_Delves` | `DelvesMonomer` | 省略 | `Jtot`、`system_parity`、`jmax` | `total_potential` |
 
-近似方法为 `Approx.EXACT`、`Approx.CS` 或 `Approx.NNCC`。`K_delta` 仅控制 NNCC 中相邻 `K` 的耦合窗口。场自由精细结构体系 `A+BC_fine_structure` 和 `AB+CD_fine_structure` 也支持这三种方法；超精细、非绝热、电场和 Delves 反应散射目前只支持 exact CC。完整分子交换适配仍仅支持 exact CC。
+近似方法为 `Approx.EXACT`、`Approx.CS` 或 `Approx.NNCC`。`K_delta` 仅控制 NNCC 中相邻 `K` 的耦合窗口。场自由精细结构体系 `A+BC_fine_structure` 和 `AB+CD_fine_structure` 也支持这三种方法；超精细、非绝热、电场、磁场和 Delves 反应散射目前只支持 exact CC。完整分子交换适配仍仅支持 exact CC。
 
 `ABC+DE` 可由 `build_ScattSystem(triatom, diatom, ...)` 自动识别并构造
 $(j_X,t,v_Y,j_Y,j_{XY},K)$ 通道。$K=0$ 的三原子收缩块按

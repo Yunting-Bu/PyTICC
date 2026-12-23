@@ -13,6 +13,7 @@ wheels/
 # Local files
 .help
 .help-2+2-ele/
+.help-magnetic/
 .skill
 .ruff_cache
 .pytest_cache/

@@ -629,6 +629,10 @@ def prepare_potential(
             from pyticc.scattering.energy_transfer.electric_bf import validate_cached_grid
 
             validate_cached_grid(system, cached, **quadrature)
+        elif system.scattering_type in (ScatteringType.ATOM_DIATOM_MAGNETIC, ScatteringType.DIATOM_DIATOM_MAGNETIC):
+            from pyticc.scattering.energy_transfer.magnetic_bf import validate_cached_grid
+
+            validate_cached_grid(system, cached, **quadrature)
         logger.info(f"Potential preparation reused archive: {Path(storage).expanduser().resolve()}")
         return cached
     n_radial_points = 2 * len(build_radial_sectors(boundaries, half_steps)) + 1

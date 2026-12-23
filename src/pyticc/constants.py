@@ -109,6 +109,81 @@ def electric_field_from_au(value: float, unit: ElectricFieldUnit = "au") -> floa
 
 
 # ----------------------------------------------------------------------------------------
+# Magnetic field (2022 CODATA: B_0 = hbar / (e a_0^2) = 2.35051756758e5 T).
+AU2TESLA = 2.35051756758e5
+TESLA2AU = 1.0 / AU2TESLA
+AU2GAUSS = AU2TESLA * 1.0e4
+GAUSS2AU = 1.0 / AU2GAUSS
+
+BOHR_MAGNETON_AU = 0.5
+PROTON_ELECTRON_MASS_RATIO = 1836.15267343
+NUCLEAR_MAGNETON_AU = BOHR_MAGNETON_AU / PROTON_ELECTRON_MASS_RATIO
+G_ELECTRON_FREE = 2.00231930436256
+
+MagneticFieldUnit: TypeAlias = Literal["au", "T", "G", "mT", "kG"]
+FieldUnit: TypeAlias = ElectricFieldUnit | MagneticFieldUnit
+_MAGNETIC_TO_AU: Final[dict[MagneticFieldUnit, float]] = {
+    "au": 1.0,
+    "T": TESLA2AU,
+    "G": GAUSS2AU,
+    "mT": 1.0e-3 * TESLA2AU,
+    "kG": 1.0e3 * GAUSS2AU,
+}
+
+
+def _finite_magnetic_field(value: float, name: str) -> float:
+    if isinstance(value, bool) or not isfinite(value):
+        raise ValueError(f"{name} must be a finite real number, but got {value!r}")
+    return float(value)
+
+
+def magnetic_field_to_au(value: float, unit: MagneticFieldUnit = "au") -> float:
+    """Convert a signed magnetic field to atomic units.
+
+    Inputs:
+        value: float - signed field strength in the selected unit
+        unit: MagneticFieldUnit - au, T, G, mT, or kG
+
+    Returns:
+        converted: float - signed field strength in atomic units
+    """
+    strength = _finite_magnetic_field(value, "magnetic_strength")
+    if unit not in _MAGNETIC_TO_AU:
+        raise ValueError(f"Unsupported magnetic field unit {unit!r}; expected one of {tuple(_MAGNETIC_TO_AU)}")
+    return strength * _MAGNETIC_TO_AU[unit]
+
+
+def magnetic_field_from_au(value: float, unit: MagneticFieldUnit = "au") -> float:
+    """Convert a signed magnetic field from atomic units to the selected unit."""
+    strength = _finite_magnetic_field(value, "magnetic_strength")
+    if unit not in _MAGNETIC_TO_AU:
+        raise ValueError(f"Unsupported magnetic field unit {unit!r}; expected one of {tuple(_MAGNETIC_TO_AU)}")
+    return strength / _MAGNETIC_TO_AU[unit]
+
+
+def validate_field_unit(unit: FieldUnit, field_kind: str) -> None:
+    """Check that the requested unit describes the physical field of a scan."""
+    if field_kind not in ("electric", "magnetic"):
+        raise ValueError(f"Unknown field kind {field_kind!r}")
+    if unit != "au" and ((unit in _MAGNETIC_TO_AU) != (field_kind == "magnetic")):
+        raise ValueError(f"Unit {unit!r} is incompatible with a {field_kind} field")
+
+
+def field_to_au(value: float, unit: FieldUnit = "au") -> float:
+    """Convert a signed electric or magnetic field to atomic units."""
+    if unit in ("T", "G", "mT", "kG"):
+        return magnetic_field_to_au(value, unit)
+    return electric_field_to_au(value, unit)
+
+
+def field_from_au(value: float, unit: FieldUnit = "au") -> float:
+    """Convert a signed electric or magnetic field from atomic units."""
+    if unit in ("T", "G", "mT", "kG"):
+        return magnetic_field_from_au(value, unit)
+    return electric_field_from_au(value, unit)
+
+
+# ----------------------------------------------------------------------------------------
 # Electric dipole moment (1 e a0 in debye).
 AU2D = 2.541746
 D2AU = 1.0 / AU2D

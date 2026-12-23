@@ -13,6 +13,7 @@ from numpy.typing import ArrayLike, NDArray
 from pyticc.basis.dvr import phase_fix
 from pyticc.constants import ElectricFieldUnit, electric_field_to_au
 from pyticc.electric import ElectricResponseTable, ElectronicElectricResponseTable, load_response_csv
+from pyticc.spin.level import SpinLevelRef
 from pyticc.spin.monomer import SpinMonomerBasis
 from pyticc.spin.nuclear import w3, w6
 
@@ -25,17 +26,7 @@ def _readonly_array(values: ArrayLike, dtype: np.dtype | type = np.float64) -> N
 
 
 # ----------------------------------------------------------------------------------------
-@dataclass(frozen=True, order=True)
-class FSElectricLevelRef:
-    """Reference to one field-free fine-structure eigenlevel.
-
-    Members:
-        block: int - index into SpinMonomerBasis.blocks
-        tau: int - eigenlevel index inside that block
-    """
-
-    block: int
-    tau: int
+FSElectricLevelRef = SpinLevelRef
 
 
 # ----------------------------------------------------------------------------------------

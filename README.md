@@ -16,6 +16,8 @@ systems.
 | `spin_resolved` | Field-free atom–atom, atom–diatom, and diatom–diatom scattering with fine or hyperfine structure, scalar or matrix potentials, and magnetic dipole interactions |
 | `A+BC_electric` | Atom–diatom scattering with a structureless, fine-structure or hyperfine-resolved atom and a Stark-dressed diatom. Two-dimensional BF potential projection, exact CC |
 | `AB+CD_electric` | Two Stark-dressed diatoms with optional hyperfine structure and identical-molecule exchange symmetry. Five-dimensional BF potential projection, exact CC |
+| `A+BC_magnetic` | Zeeman-dressed atom and diatom with optional hyperfine structure. Two-dimensional BF projection and exact CC at fixed M and parity. [Mg + NH example](example/MgNH_magnet/README.md) |
+| `AB+CD_magnetic` | Two Zeeman-dressed diatoms with optional hyperfine structure and identical-molecule exchange symmetry. Five-dimensional BF projection and exact CC |
 | `A+BC_Delves` | Three-arrangement reactive scattering in Delves hyperspherical coordinates |
 | `AB+CD` | Full-dimensional rovibrational scattering of two diatoms; exact CC, CS, and NNCC; identical-molecule exchange with exact CC |
 | `A+BCD` | Full-dimensional atom--triatom scattering in Radau coordinates with contracted triatom rovibrational states |
@@ -36,7 +38,7 @@ Other features:
 - Radial PES batching, multiprocessing, and reusable `PotentialGrid` caches.
 - JAX 64-bit LogD propagation on CPU and NVIDIA GPU, with energy and channel blocking.
 - Channel thresholds, open/closed-channel metadata, S matrices, and text reports.
-- Post-processing (`pyticc.postprocess`) for transition/capture probabilities, ICS, exact SF/electric/Delves DCS, collision/thermal rate coefficients, energy/field/partial-wave filtering, and pickle-free S-matrix archiving (`save_smatrix` / `load_smatrix`).
+- Post-processing (`pyticc.postprocess`) for transition/capture probabilities, ICS, exact SF, external-field and Delves DCS, collision/thermal rate coefficients, energy/field/partial-wave filtering, and pickle-free S-matrix archiving (`save_smatrix` / `load_smatrix`).
 - Custom tensor operators and analytic derivations for monomers and field-free atom–atom, atom–diatom and diatom–diatom FS/HFS channels.
 
 ## Quick start

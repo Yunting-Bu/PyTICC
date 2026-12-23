@@ -1,4 +1,4 @@
-"""Pre-computation filtering for states, energies, electric fields, and partial waves."""
+"""Pre-computation filtering for states, energies, external fields, and partial waves."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from pyticc.constants import ElectricFieldUnit, EnergyUnit, electric_field_to_au, energy_to_au
+from pyticc.constants import EnergyUnit, FieldUnit, energy_to_au, field_to_au, validate_field_unit
 
 if TYPE_CHECKING:
     from pyticc.postprocess.adapters import NormalizedBlock
@@ -28,8 +28,8 @@ def _is_structureless_x(states: Sequence[StateKey]) -> bool:
         return all(s.get("j_X") == 0 and s.get("v_X") is None and s.get("t_X") is None and s.get("electronic_state_X") is None for s in states)
     if first_kind == "spin":
         return all(s.get("two_f_X") == 0 and s.get("tau_X") == 0 and s.get("parity_X") == 1 and "v_X" not in s.as_dict() for s in states)
-    if first_kind == "electric":
-        x_vals = {(s.get("two_m_X"), s.get("alpha_X")) for s in states}
+    if first_kind in ("electric", "magnetic"):
+        x_vals = {(s.get("two_m_X"), s.get("alpha_X"), s.get("parity_X")) for s in states}
         return len(x_vals) == 1
     return False
 
@@ -102,10 +102,10 @@ def _normalize_state_mapping(mapping: Mapping[str, Any], states: Sequence[StateK
         elif key in ("f_Y", "j_Y") and kind == "spin":
             key = "two_f_Y"
             val = _to_doubled_int(val, raw_key)
-        elif key == "m_X" and kind == "electric":
+        elif key == "m_X" and kind in ("electric", "magnetic"):
             key = "two_m_X"
             val = _to_doubled_int(val, raw_key)
-        elif key == "m_Y" and kind == "electric":
+        elif key == "m_Y" and kind in ("electric", "magnetic"):
             key = "two_m_Y"
             val = _to_doubled_int(val, raw_key)
 
@@ -220,6 +220,7 @@ def _select_scalar_indices(
     if specified > 1:
         raise ValueError(f"Specify at most one of {name}_indices, {name}_range, or {name}s")
 
+    scale_floor = 0.0 if name == "field" else 1.0
     size = int(axis_values.size)
     if size == 0:
         raise ValueError(f"Cannot select {name} from an empty axis")
@@ -242,10 +243,10 @@ def _select_scalar_indices(
             raise ValueError(f"{name}_range lower bound ({lo_raw}) exceeds upper bound ({hi_raw})")
         mask = np.ones(size, dtype=bool)
         if lo is not None:
-            tol_lo = atol + rtol * max(abs(lo), 1.0)
+            tol_lo = atol + rtol * max(abs(lo), scale_floor)
             mask &= axis_values >= lo - tol_lo
         if hi is not None:
-            tol_hi = atol + rtol * max(abs(hi), 1.0)
+            tol_hi = atol + rtol * max(abs(hi), scale_floor)
             mask &= axis_values <= hi + tol_hi
         selected = np.asarray(np.flatnonzero(mask), dtype=np.int64)
     else:
@@ -259,7 +260,7 @@ def _select_scalar_indices(
         seen: set[int] = set()
         for raw_target in arr:
             target = float(raw_target) * unit_to_au
-            tol = atol + rtol * max(abs(target), 1.0)
+            tol = atol + rtol * max(abs(target), scale_floor)
             matches = np.flatnonzero(np.abs(axis_values - target) <= tol)
             if matches.size == 0:
                 raise ValueError(f"Requested {name} {raw_target:g} was not found within tolerance")
@@ -312,9 +313,10 @@ def select_field_indices(
     field_indices: IndexSelector | None = None,
     field_range: tuple[float | None, float | None] | None = None,
     fields: float | Sequence[float] | NDArray[np.float64] | None = None,
-    field_unit: ElectricFieldUnit = "au",
+    field_unit: FieldUnit = "au",
+    field_kind: str | None = None,
     rtol: float = 1.0e-9,
-    atol: float = 1.0e-12,
+    atol: float = 1.0e-18,
 ) -> NDArray[np.int64] | None:
     """Return validated field indices for a FieldScanResult, or None for non-scan data."""
     has_filter = any(x is not None for x in (field_indices, field_range, fields))
@@ -322,7 +324,9 @@ def select_field_indices(
         if has_filter:
             raise ValueError("Field filters require a FieldScanResult or archived field scan")
         return None
-    factor = electric_field_to_au(1.0, field_unit)
+    if field_kind is not None:
+        validate_field_unit(field_unit, field_kind)
+    factor = field_to_au(1.0, field_unit)
     return _select_scalar_indices(
         np.asarray(strengths_au, dtype=np.float64),
         indices=field_indices,
@@ -354,11 +358,11 @@ def filter_blocks_by_partial_wave(
     if not blocks or (not has_j and not has_m):
         return tuple(blocks)
 
-    is_electric = blocks[0].representation == "electric_sf"
-    if is_electric and has_j:
-        raise ValueError("J_max / J_values cannot be used with electric-field SF results; use M_max / M_values")
-    if not is_electric and has_m:
-        raise ValueError("M_max / M_values can only be used with electric-field SF results; use J_max / J_values")
+    is_field_sf = blocks[0].representation in ("electric_sf", "magnetic_sf")
+    if is_field_sf and has_j:
+        raise ValueError("J_max / J_values cannot be used with external-field SF results; use M_max / M_values")
+    if not is_field_sf and has_m:
+        raise ValueError("M_max / M_values can only be used with external-field SF results; use J_max / J_values")
 
     if has_j:
         max_two_j = None if J_max is None else _to_doubled_int(J_max, "J_max")

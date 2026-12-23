@@ -12,17 +12,18 @@ from numpy.typing import NDArray
 from pyticc.constants import (
     CrossSectionUnit,
     DCSUnit,
-    ElectricFieldUnit,
     EnergyUnit,
+    FieldUnit,
     RateUnit,
     _cross_section_factor,
     _dcs_factor,
     _rate_factor,
-    electric_field_from_au,
     energy_from_au,
+    field_from_au,
+    validate_field_unit,
 )
 
-StateKind = Literal["closed_shell", "spin", "electric", "delves"]
+StateKind = Literal["closed_shell", "spin", "electric", "magnetic", "delves"]
 StateFieldValue = int | float | str | None
 
 
@@ -111,6 +112,7 @@ class BlockKey:
     reflection_symmetry: int = 0
     exchange_parity: int = 0
     electric_strength_au: float | None = None
+    magnetic_strength_au: float | None = None
 
     @property
     def Jtot(self) -> float | None:
@@ -125,6 +127,8 @@ class BlockKey:
         parts: list[str] = []
         if self.electric_strength_au is not None:
             parts.append(f"E={self.electric_strength_au:.6g}au")
+        if self.magnetic_strength_au is not None:
+            parts.append(f"B={self.magnetic_strength_au:.6g}au")
         if self.two_J is not None:
             parts.append(f"J={_format_half_int(self.two_J)}")
         if self.system_parity is not None:
@@ -150,12 +154,13 @@ def _convert_energy_array(values: NDArray[np.float64], unit: EnergyUnit) -> NDAr
     return np.asarray(values, dtype=np.float64) * factor
 
 
-def _convert_field_array(values: NDArray[np.float64] | None, unit: ElectricFieldUnit) -> NDArray[np.float64] | None:
+def _convert_field_array(values: NDArray[np.float64] | None, unit: FieldUnit, kind: StateKind) -> NDArray[np.float64] | None:
     if values is None:
         return None
     if unit == "au":
         return np.asarray(values, dtype=np.float64)
-    factor = electric_field_from_au(1.0, unit)
+    validate_field_unit(unit, kind)
+    factor = field_from_au(1.0, unit)
     return np.asarray(values, dtype=np.float64) * factor
 
 
@@ -199,8 +204,8 @@ class ProbabilityResult:
     def collision_energies(self, unit: EnergyUnit = "au") -> NDArray[np.float64]:
         return _convert_energy_array(self.collision_energies_au, unit)
 
-    def strengths(self, unit: ElectricFieldUnit = "au") -> NDArray[np.float64] | None:
-        return _convert_field_array(self.strengths_au, unit)
+    def strengths(self, unit: FieldUnit = "au") -> NDArray[np.float64] | None:
+        return _convert_field_array(self.strengths_au, unit, self.initial_state.kind)
 
     def for_state(self, selector: StateSelector) -> NDArray[np.float64]:
         """Return probability array for one final state."""
@@ -255,8 +260,8 @@ class ICSResult:
     def collision_energies(self, unit: EnergyUnit = "au") -> NDArray[np.float64]:
         return _convert_energy_array(self.collision_energies_au, unit)
 
-    def strengths(self, unit: ElectricFieldUnit = "au") -> NDArray[np.float64] | None:
-        return _convert_field_array(self.strengths_au, unit)
+    def strengths(self, unit: FieldUnit = "au") -> NDArray[np.float64] | None:
+        return _convert_field_array(self.strengths_au, unit, self.initial_state.kind)
 
     def for_state(self, selector: StateSelector) -> NDArray[np.float64]:
         """Return ICS array for one final state."""
@@ -321,8 +326,8 @@ class DCSResult:
     def collision_energies(self, unit: EnergyUnit = "au") -> NDArray[np.float64]:
         return _convert_energy_array(self.collision_energies_au, unit)
 
-    def strengths(self, unit: ElectricFieldUnit = "au") -> NDArray[np.float64] | None:
-        return _convert_field_array(self.strengths_au, unit)
+    def strengths(self, unit: FieldUnit = "au") -> NDArray[np.float64] | None:
+        return _convert_field_array(self.strengths_au, unit, self.initial_state.kind)
 
     def for_state(self, selector: StateSelector) -> NDArray[np.float64]:
         """Return DCS array for one final state."""
@@ -381,8 +386,8 @@ class RateResult:
         scale = _rate_factor(unit) / _rate_factor(self.unit)
         return np.asarray(self.values, dtype=np.float64) * scale
 
-    def strengths(self, unit: ElectricFieldUnit = "au") -> NDArray[np.float64] | None:
-        return _convert_field_array(self.strengths_au, unit)
+    def strengths(self, unit: FieldUnit = "au") -> NDArray[np.float64] | None:
+        return _convert_field_array(self.strengths_au, unit, self.initial_state.kind)
 
     def for_state(self, selector: StateSelector) -> NDArray[np.float64]:
         """Return rate array for one final state."""

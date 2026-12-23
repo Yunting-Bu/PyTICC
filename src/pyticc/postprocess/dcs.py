@@ -11,8 +11,9 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.special import sph_harm_y
 
 from pyticc.basis.angle import norm_reduced_wigner_d_half
-from pyticc.constants import DCSUnit, ElectricFieldUnit, EnergyUnit, dcs_from_au
+from pyticc.constants import DCSUnit, EnergyUnit, FieldUnit, dcs_from_au
 from pyticc.postprocess.adapters import (
+    FIELD_SF_REPRESENTATIONS,
     NormalizedBlock,
     check_parity_completeness,
     normalize_results,
@@ -369,6 +370,9 @@ def _electric_dcs(
             amp_shape = (n_theta, n_phi) if use_phi_axis else (n_theta,)
 
             if azimuthal_average:
+                # Coherently combine parity partners (P=+1 and P=-1 in magnetic_sf) that share the same
+                # (final_state, two_M) and thus the same outgoing m_l before averaging |f(theta, phi)|^2 over phi.
+                f_amps_by_m: dict[tuple[int, int], NDArray[np.complex128]] = {}
                 for block in e_blocks:
                     open_idx = block.open_channel_indices[e_idx]
                     if open_idx.size == 0:
@@ -376,6 +380,7 @@ def _electric_dcs(
                     cols_i = [pos for pos, ch_i in enumerate(open_idx) if block.channels[int(ch_i)].state == initial_state]
                     if not cols_i:
                         continue
+                    two_m_block = int(block.block_key.two_M or 0)
                     T = block.Smat[e_idx] - np.eye(open_idx.size, dtype=np.complex128)
                     cols_arr = np.asarray(cols_i, dtype=np.int64)
                     inc_vec = np.asarray(
@@ -387,7 +392,6 @@ def _electric_dcs(
                         dtype=np.complex128,
                     )
                     proj = T[:, cols_arr] @ inc_vec
-                    f_amps: dict[int, NDArray[np.complex128]] = {}
                     for r_pos, ch_i in enumerate(open_idx):
                         ch_f = block.channels[int(ch_i)]
                         f_idx = final_index.get(ch_f.state)
@@ -397,13 +401,14 @@ def _electric_dcs(
                         if coeff == 0.0:
                             continue
                         contrib = coeff * y_out(int(ch_f.l), int(ch_f.m_l))
-                        prev = f_amps.get(f_idx)
+                        amp_key = (f_idx, two_m_block)
+                        prev = f_amps_by_m.get(amp_key)
                         if prev is None:
-                            f_amps[f_idx] = contrib
+                            f_amps_by_m[amp_key] = np.array(contrib, dtype=np.complex128, copy=True)
                         else:
                             prev += contrib
-                    for f_idx, amp in f_amps.items():
-                        out[f_idx, e_idx] += factor * (np.abs(amp) ** 2)
+                for (f_idx, _), amp in f_amps_by_m.items():
+                    out[f_idx, e_idx] += factor * (np.abs(amp) ** 2)
             else:
                 f_amps_full: dict[int, NDArray[np.complex128]] = {}
                 for block in e_blocks:
@@ -468,7 +473,7 @@ def dcs(
     field_indices: IndexSelector | None = None,
     field_range: tuple[float | None, float | None] | None = None,
     fields: float | Sequence[float] | NDArray[np.float64] | None = None,
-    field_unit: ElectricFieldUnit = "au",
+    field_unit: FieldUnit = "au",
     J_max: float | None = None,
     J_values: Sequence[float] | None = None,
     M_max: float | None = None,
@@ -534,7 +539,7 @@ def dcs(
         blocks, rec_warnings = recombine_electric_reflection(sliced)
         warnings.extend(rec_warnings)
 
-        if dataset.representation == "electric_sf":
+        if dataset.representation in FIELD_SF_REPRESENTATIONS:
             vals_au, partial_waves, out_phi, grp_warnings = _electric_dcs(
                 blocks,
                 init_state,
@@ -580,7 +585,7 @@ def dcs(
             axes=axes,
             partial_waves=partial_waves,
             incident_angle=inc_meta,
-            azimuthal_average=azimuthal_average if dataset.representation == "electric_sf" else False,
+            azimuthal_average=azimuthal_average if dataset.representation in FIELD_SF_REPRESENTATIONS else False,
             reactive_angle=react_meta,
             energy_mode=dataset.energy_mode,
             warnings=tuple(dict.fromkeys(warnings)),

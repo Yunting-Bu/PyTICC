@@ -11,10 +11,10 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
-from pyticc.spin.electric_transform import (
+from pyticc.spin.field_transform import (
     ALabel,
     BFVKMatrices,
-    ElectricTransformBasis,
+    FieldTransformBasis,
     KTerm,
     LBlock,
     SFCoupledChannel,
@@ -77,12 +77,12 @@ class SharedCoupledPlan:
 
 
 def build_shared_coupled_plan(
-    transforms: Sequence[ElectricTransformBasis],
+    transforms: Sequence[FieldTransformBasis],
     a_labels: tuple[ALabel, ...],
 ) -> SharedCoupledPlan:
     """Build one union (two_J, parity) V_c plan shared across multiple field strengths."""
     if not transforms:
-        raise ValueError("At least one electric transform is required")
+        raise ValueError("At least one field transform is required")
     monomer_X = transforms[0].monomer_X
     monomer_Y = transforms[0].monomer_Y
     for item in transforms[1:]:

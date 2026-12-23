@@ -1,11 +1,12 @@
+import math
 from functools import lru_cache
+from operator import index
 from typing import Any, overload
 
 import numpy as np
 from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 from scipy.special import eval_jacobi, gammaln, lpmv, roots_legendre
-from sympy import Rational
 from sympy.physics.wigner import clebsch_gordan as sympy_clebsch_gordan
 
 
@@ -300,7 +301,14 @@ def clebsch_gordan(j1: int, m1: int, j2: int, m2: int, j_couple: int) -> float:
 
 
 # ----------------------------------------------------------------------------------------
-@lru_cache
+_FACTORIAL_TABLE: tuple[int, ...] = tuple(math.factorial(n) for n in range(128))
+
+
+def _factorial(n: int) -> int:
+    return _FACTORIAL_TABLE[n] if n < 128 else math.factorial(n)
+
+
+@lru_cache(maxsize=65536)
 def clebsch_gordan_half(two_j1: int, two_m1: int, two_j2: int, two_m2: int, two_j_couple: int) -> float:
     r"""
     Return a Clebsch--Gordan coefficient from doubled angular momenta.
@@ -327,6 +335,8 @@ def clebsch_gordan_half(two_j1: int, two_m1: int, two_j2: int, two_m2: int, two_
     Returns:
         coefficient: float - real Clebsch--Gordan coefficient
     """
+    # Keep factorial products in arbitrary-precision Python arithmetic even for NumPy inputs.
+    two_j1, two_m1, two_j2, two_m2, two_j_couple = map(index, (two_j1, two_m1, two_j2, two_m2, two_j_couple))
     if min(two_j1, two_j2, two_j_couple) < 0:
         message = "Doubled angular momenta must be nonnegative"
         logger.error(message)
@@ -345,16 +355,54 @@ def clebsch_gordan_half(two_j1: int, two_m1: int, two_j2: int, two_m2: int, two_
     two_M = two_m1 + two_m2
     if abs(two_M) > two_j_couple or (two_j_couple - two_M) % 2:
         return 0.0
-    return float(
-        sympy_clebsch_gordan(
-            Rational(two_j1, 2),
-            Rational(two_j2, 2),
-            Rational(two_j_couple, 2),
-            Rational(two_m1, 2),
-            Rational(two_m2, 2),
-            Rational(two_M, 2),
-        )
+    a = (two_j1 + two_j2 - two_j_couple) >> 1
+    b = (two_j1 - two_j2 + two_j_couple) >> 1
+    c = (-two_j1 + two_j2 + two_j_couple) >> 1
+    d = ((two_j1 + two_j2 + two_j_couple) >> 1) + 1
+    p1 = (two_j1 + two_m1) >> 1
+    q1 = (two_j1 - two_m1) >> 1
+    p2 = (two_j2 + two_m2) >> 1
+    q2 = (two_j2 - two_m2) >> 1
+    p3 = (two_j_couple + two_M) >> 1
+    q3 = (two_j_couple - two_M) >> 1
+    u1 = (two_j_couple - two_j2 + two_m1) >> 1
+    u2 = (two_j_couple - two_j1 - two_m2) >> 1
+    k_min = max(0, -u1, -u2)
+    k_max = min(a, q1, p2)
+    if k_min > k_max:
+        return 0.0
+
+    num = 0
+    den = 1
+    for k in range(k_min, k_max + 1):
+        dk = _factorial(k) * _factorial(a - k) * _factorial(q1 - k) * _factorial(p2 - k) * _factorial(u1 + k) * _factorial(u2 + k)
+        if k == k_min:
+            num = -1 if (k & 1) else 1
+            den = dk
+        else:
+            g = math.gcd(den, dk)
+            dk_g = dk // g
+            step = den // g
+            num = num * dk_g + (-step if (k & 1) else step)
+            den *= dk_g
+    if num == 0:
+        return 0.0
+
+    pref_num = (
+        (two_j_couple + 1)
+        * _factorial(a)
+        * _factorial(b)
+        * _factorial(c)
+        * _factorial(p1)
+        * _factorial(q1)
+        * _factorial(p2)
+        * _factorial(q2)
+        * _factorial(p3)
+        * _factorial(q3)
     )
+    pref_den = _factorial(d)
+    sign = -1.0 if num < 0 else 1.0
+    return sign * math.sqrt((num * num * pref_num) / (den * den * pref_den))
 
 
 # ----------------------------------------------------------------------------------------

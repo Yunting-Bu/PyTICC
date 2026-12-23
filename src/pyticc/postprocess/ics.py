@@ -10,8 +10,9 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.special import sph_harm_y
 
-from pyticc.constants import CrossSectionUnit, ElectricFieldUnit, EnergyUnit, cross_section_from_au
+from pyticc.constants import CrossSectionUnit, EnergyUnit, FieldUnit, cross_section_from_au
 from pyticc.postprocess.adapters import (
+    FIELD_SF_REPRESENTATIONS,
     NormalizedBlock,
     check_parity_completeness,
     normalize_results,
@@ -40,7 +41,7 @@ def _validate_incident_angle(incident_angle: tuple[float, float] | None, is_elec
     if incident_angle is None:
         return None
     if not is_electric:
-        raise ValueError("incident_angle is only supported for electric-field SF results")
+        raise ValueError("incident_angle is only supported for external-field SF results")
     if len(incident_angle) != 2:
         raise ValueError("incident_angle must be a (theta_i, phi_i) pair in radians")
     theta_i, phi_i = float(incident_angle[0]), float(incident_angle[1])
@@ -68,7 +69,7 @@ def _block_ics_matrix(
         return out, warnings
 
     g_i = float(initial_state.degeneracy)
-    is_electric = block.representation == "electric_sf"
+    is_electric = block.representation in FIELD_SF_REPRESENTATIONS
     closed_any = False
 
     for e_idx in range(n_energy):
@@ -172,7 +173,7 @@ def _sum_group_ics(
     weights, w_warnings = resolve_exchange_weights(blocks, exchange_weights)
     warnings = list(w_warnings)
     warnings.extend(check_parity_completeness(blocks))
-    is_electric = blocks[0].representation == "electric_sf"
+    is_electric = blocks[0].representation in FIELD_SF_REPRESENTATIONS
     ident_factor = (1.0 + float(initial_state.identical_pair)) if blocks[0].block_key.molecule_exchange != 0 else 1.0
 
     pw_keys = sorted({(b.block_key.two_M if is_electric else b.block_key.two_J) or 0 for b in blocks})
@@ -219,7 +220,7 @@ def ics(
     field_indices: IndexSelector | None = None,
     field_range: tuple[float | None, float | None] | None = None,
     fields: float | Sequence[float] | NDArray[np.float64] | None = None,
-    field_unit: ElectricFieldUnit = "au",
+    field_unit: FieldUnit = "au",
     J_max: float | None = None,
     J_values: Sequence[float] | None = None,
     M_max: float | None = None,
@@ -233,7 +234,7 @@ def ics(
         raise ValueError(f"Unsupported ICS kind {kind!r}; expected 'state_to_state', 'total', or 'capture'")
 
     dataset = normalize_results(results, reduced_mass=reduced_mass, mass=mass)
-    is_electric = dataset.representation == "electric_sf"
+    is_electric = dataset.representation in FIELD_SF_REPRESENTATIONS
     checked_angle = _validate_incident_angle(incident_angle, is_electric)
 
     strengths_au, field_groups = _prepare_dataset(

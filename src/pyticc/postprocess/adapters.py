@@ -16,8 +16,10 @@ from pyticc.result import CoupledStatesResult, ReactiveScatteringResult, Scatter
 from pyticc.scattering.scan import FieldScanResult
 from pyticc.spin.channel import SpinChannelBasis
 from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
 
-Representation = Literal["field_free_exact", "coupled_states", "electric_sf", "delves"]
+Representation = Literal["field_free_exact", "coupled_states", "electric_sf", "magnetic_sf", "delves"]
+FIELD_SF_REPRESENTATIONS = frozenset(("electric_sf", "magnetic_sf"))
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,8 @@ class ArchivedFieldScan:
     energy_mode: str = "total"
     energy_zeros: tuple[float, ...] = ()
     reduced_mass: float | None = None
+    field_kind: str = "electric"
+    field_unit: str = "au"
 
 
 @dataclass(frozen=True)
@@ -242,6 +246,37 @@ def _electric_channels(basis: FSElectricChannelBasis) -> tuple[NormalizedChannel
     return tuple(channels)
 
 
+def _magnetic_channels(basis: SpinMagneticChannelBasis) -> tuple[NormalizedChannel, ...]:
+    channels: list[NormalizedChannel] = []
+    eta = basis.molecule_exchange
+    for ch in basis.channels:
+        items: tuple[tuple[str, StateFieldValue], ...] = (
+            ("alpha_X", int(ch.alpha_X)),
+            ("alpha_Y", int(ch.alpha_Y)),
+            ("parity_X", int(ch.parity_X)),
+            ("parity_Y", int(ch.parity_Y)),
+            ("two_m_X", int(ch.two_m_X)),
+            ("two_m_Y", int(ch.two_m_Y)),
+        )
+        identical = bool(eta and (ch.two_m_X, ch.parity_X, ch.alpha_X) == (ch.two_m_Y, ch.parity_Y, ch.alpha_Y))
+        state = StateKey(
+            kind="magnetic",
+            fields=items,
+            degeneracy=1,
+            threshold=float(ch.E_int),
+            identical_pair=identical,
+        )
+        channels.append(
+            NormalizedChannel(
+                state=state,
+                E_int=float(ch.E_int),
+                l=int(ch.l),
+                m_l=int(ch.m_l),
+            )
+        )
+    return tuple(channels)
+
+
 def _delves_channels(basis: DelvesAsymptoticBasis) -> tuple[NormalizedChannel, ...]:
     channels: list[NormalizedChannel] = []
     for (a, v, j, K), energy in zip(basis.qns, basis.energies, strict=True):
@@ -307,6 +342,24 @@ def _adapt_single(
                 Smat=Smat,
                 reflection_source_channels=ref_src,
                 reflection_transform=ref_mat,
+                energy_zero=float(basis.energy_zero),
+            )
+        if isinstance(basis, SpinMagneticChannelBasis):
+            key = BlockKey(
+                two_M=int(basis.two_M),
+                system_parity=int(basis.system_parity),
+                molecule_exchange=int(basis.molecule_exchange),
+                magnetic_strength_au=float(basis.magnetic_strength),
+            )
+            return NormalizedBlock(
+                representation="magnetic_sf",
+                block_key=key,
+                channels=_magnetic_channels(basis),
+                Etot=Etot,
+                reduced_mass=rm,
+                L=np.asarray(obj.L, dtype=np.float64),
+                open_channel_indices=open_idx,
+                Smat=Smat,
                 energy_zero=float(basis.energy_zero),
             )
         if isinstance(basis, SpinChannelBasis):
@@ -479,7 +532,13 @@ def normalize_results(
         req_energies = np.asarray(scan_items[0].energies, dtype=np.float64)
         grouped: list[list[NormalizedBlock]] = [[] for _ in range(n_fields)]
 
+        scan_kind = scan_items[0].field_kind
+        if scan_kind not in ("electric", "magnetic"):
+            raise ValueError(f"Unknown field kind {scan_kind!r}")
+        representation: Representation = "magnetic_sf" if scan_kind == "magnetic" else "electric_sf"
         for scan in scan_items:
+            if scan.field_kind != scan_kind:
+                raise ValueError("Cannot mix electric and magnetic field scans")
             strengths = np.asarray(scan.strengths_au, dtype=np.float64)
             if strengths.shape != ref_strengths.shape or not np.allclose(strengths, ref_strengths, rtol=1.0e-12, atol=1.0e-15):
                 raise ValueError("FieldScanResult objects must share identical strengths_au grids")
@@ -497,7 +556,10 @@ def normalize_results(
                         if not np.isclose(block.reduced_mass, scan.reduced_mass, rtol=1e-12, atol=0):
                             raise ValueError("Inconsistent reduced_mass between field scan and scattering block")
                     rm = reduced_mass if reduced_mass is not None else scan.reduced_mass
-                    grouped[f_idx].append(_adapt_single(block, reduced_mass_override=rm))
+                    adapted = _adapt_single(block, reduced_mass_override=rm)
+                    if adapted.representation != representation:
+                        raise ValueError(f"Unexpected {adapted.representation} block in a {scan_kind} field scan")
+                    grouped[f_idx].append(adapted)
 
         blocks_by_field = tuple(tuple(group) for group in grouped)
         all_blocks: list[NormalizedBlock] = []
@@ -510,7 +572,7 @@ def normalize_results(
         _validate_masses(all_blocks)
         exch = _resolve_molecule_exchange(all_blocks)
         return NormalizedDataset(
-            representation="electric_sf",
+            representation=representation,
             is_field_scan=True,
             blocks=(),
             strengths_au=ref_strengths,
@@ -526,10 +588,13 @@ def normalize_results(
         raise ValueError(f"Cannot mix incompatible scattering representations: {sorted(reps)}")
     _validate_masses(blocks)
     representation = blocks[0].representation
-    if representation == "electric_sf" and all(b.block_key.electric_strength_au is not None for b in blocks):
+    if representation in FIELD_SF_REPRESENTATIONS and all(
+        (b.block_key.electric_strength_au if representation == "electric_sf" else b.block_key.magnetic_strength_au) is not None for b in blocks
+    ):
+        strength_attr = "electric_strength_au" if representation == "electric_sf" else "magnetic_strength_au"
         clusters: list[tuple[float, list[NormalizedBlock]]] = []
         for block in blocks:
-            strength = float(block.block_key.electric_strength_au)  # type: ignore[arg-type]
+            strength = float(getattr(block.block_key, strength_attr))  # type: ignore[arg-type]
             matched_idx = next(
                 (i for i, (rep_s, _) in enumerate(clusters) if np.isclose(strength, rep_s, rtol=1.0e-12, atol=1.0e-15)),
                 None,
@@ -547,7 +612,7 @@ def normalize_results(
                 _validate_energy_alignment(group)
             exch = _resolve_molecule_exchange(blocks)
             return NormalizedDataset(
-                representation="electric_sf",
+                representation=representation,
                 is_field_scan=True,
                 blocks=(),
                 strengths_au=strengths_arr,
@@ -700,8 +765,26 @@ def resolve_exchange_weights(
 
 
 def check_parity_completeness(blocks: tuple[NormalizedBlock, ...]) -> tuple[str, ...]:
-    """Warn if J>0 blocks are missing one system_parity partner."""
-    if not blocks or blocks[0].representation not in ("field_free_exact", "coupled_states", "delves"):
+    """Warn if J>0 field-free blocks or magnetic_sf M blocks are missing a system_parity partner."""
+    if not blocks:
+        return ()
+    rep = blocks[0].representation
+    if rep == "magnetic_sf":
+        by_m: dict[tuple[int, int], set[int]] = {}
+        for block in blocks:
+            if block.block_key.two_M is None or block.block_key.system_parity is None:
+                continue
+            by_m.setdefault((block.block_key.molecule_exchange, block.block_key.two_M), set()).add(block.block_key.system_parity)
+        warnings: list[str] = []
+        for (eta, two_M), parities in sorted(by_m.items()):
+            if set(parities) != {-1, 1}:
+                m_str = str(two_M // 2) if two_M % 2 == 0 else f"{two_M}/2"
+                extra = f", eta={eta:+d}" if eta else ""
+                warnings.append(
+                    f"Magnetic block M={m_str}{extra} has only system_parity={sorted(parities)}; verify whether both parities are required."
+                )
+        return tuple(warnings)
+    if rep not in ("field_free_exact", "coupled_states", "delves"):
         return ()
     by_key: dict[tuple[int, int, int], set[int]] = {}
     for block in blocks:
@@ -709,7 +792,7 @@ def check_parity_completeness(blocks: tuple[NormalizedBlock, ...]) -> tuple[str,
             continue
         key = (block.block_key.molecule_exchange, block.block_key.exchange_parity, block.block_key.two_J)
         by_key.setdefault(key, set()).add(block.block_key.system_parity)
-    warnings: list[str] = []
+    warnings = []
     for (eta, exch, two_J), parities in sorted(by_key.items()):
         if two_J > 0 and set(parities) != {-1, 1}:
             j_str = str(two_J // 2) if two_J % 2 == 0 else f"{two_J}/2"

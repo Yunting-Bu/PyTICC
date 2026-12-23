@@ -11,14 +11,14 @@ from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.kblock import KBlock
 from pyticc.basis.monomer import DiabaticDiatomBasis, DiatomBasis
 from pyticc.basis.triatom import TriatomBasis
-from pyticc.constants import AU2CM, AU2KVCM
+from pyticc.constants import AU2CM, AU2KVCM, magnetic_field_from_au
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.result import KBlockResult
-from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis, SpinMonomerBasis
+from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis, SpinMagneticChannelBasis, SpinMonomerBasis
 from pyticc.system import MolInnerState
 
-ReportBasis: TypeAlias = ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | DelvesAsymptoticBasis
+ReportBasis: TypeAlias = ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis | DelvesAsymptoticBasis
 
 
 # ----------------------------------------------------------------------------------------
@@ -95,6 +95,18 @@ def _fs_electric_notes(basis: FSElectricChannelBasis) -> list[str]:
         notes.append(f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs")
     if basis.reflection_symmetry:
         notes.append(f"reflection_symmetry={basis.reflection_symmetry:+d}; M=0 eigenchannels, signed projections are representative labels")
+    return notes
+
+
+def _fs_magnetic_notes(basis: SpinMagneticChannelBasis) -> list[str]:
+    strength = basis.magnetic_strength
+    notes = [
+        f"magnetic_strength={strength:.6e} a.u. ({magnetic_field_from_au(strength, 'T'):.6e} T, "
+        f"{magnetic_field_from_au(strength, 'G'):.6e} G), "
+        f"M={basis.M:g}, P={basis.system_parity:+d}, energy_zero={basis.energy_zero:.10f} a.u."
+    ]
+    if basis.molecule_exchange:
+        notes.append(f"molecule_exchange={basis.molecule_exchange:+d}; X/Y label canonical state pairs")
     return notes
 
 
@@ -179,6 +191,26 @@ def channels(basis: ReportBasis) -> str:
             else ("n", "alpha_X", "m_X", "alpha_Y", "m_Y", "l", "m_l", "E_int/cm-1")
         )
         prefix = "\n".join(_fs_electric_notes(basis)) + "\n"
+        return prefix + _table(headers, rows)
+
+    if isinstance(basis, SpinMagneticChannelBasis):
+        rows = [
+            [
+                str(index),
+                f"{channel.m_X:g}",
+                str(channel.parity_X),
+                str(channel.alpha_X),
+                f"{channel.m_Y:g}",
+                str(channel.parity_Y),
+                str(channel.alpha_Y),
+                str(channel.l),
+                str(channel.m_l),
+                f"{channel.E_int * AU2CM:.6f}",
+            ]
+            for index, channel in enumerate(basis, start=1)
+        ]
+        headers = ("n", "m_X", "eps_X", "alpha_X", "m_Y", "eps_Y", "alpha_Y", "l", "m_l", "E_int/cm-1")
+        prefix = "\n".join(_fs_magnetic_notes(basis)) + "\n"
         return prefix + _table(headers, rows)
 
     if isinstance(basis, SpinChannelBasis):

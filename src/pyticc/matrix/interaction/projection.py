@@ -317,6 +317,14 @@ def _scalar_update(block, positions, rows, weights):
     return block.at[:, positions[:, None], positions[None, :]].add(projected, unique_indices=True)
 
 
+@jax.jit
+def _scalar_kernel_chunk_device(amplitudes_ri: jax.Array, weights: jax.Array) -> jax.Array:
+    """Contract a grid chunk (g_chunk, n_block, n_cols) into (n_R, n_block, n_block)."""
+    kernel = jnp.matmul(amplitudes_ri, amplitudes_ri.swapaxes(-1, -2))
+    n_grid_chunk, n_block, _ = kernel.shape
+    return (weights @ kernel.reshape(n_grid_chunk, n_block * n_block)).reshape(weights.shape[0], n_block, n_block)
+
+
 @partial(jax.jit, donate_argnums=(0,), static_argnames=("real_reflection",))
 def _electronic_update(block, bra, ket, left, right, values, components, mirrors, projectors, real_reflection):
     weights = jnp.einsum("rgt,tg->rg", values[:, :, components], projectors)
@@ -392,6 +400,54 @@ def project_amplitudes(
         grid_chunk = max(1, min(n_grid, budget // (32 * (row_count + term_count + radial_chunk * (max_rows + term_count + n_components)))))
         n_block = len(positions)
         rr, cc = np.tril_indices(n_block)
+        if electronic_terms is None:
+            # Fast grid-chunked kernel contraction when summing over multiple occupied components
+            # across multiple radial points: reduces O(n_R * n_cols * n_block^2 * n_grid) to
+            # O((n_cols + n_R) * n_block^2 * n_grid) via two contiguous BLAS GEMMs per grid chunk.
+            key_specs: list[tuple[np.ndarray, tuple[np.ndarray, ...], bool]] = [
+                (group.positions, group.rows, any(np.iscomplexobj(r) for r in group.rows)) for group in groups.values()
+            ]
+            n_cols = sum(2 if is_cplx else 1 for _, _, is_cplx in key_specs)
+            use_kernel_order = n_radial >= 2 and n_cols >= 4 and (n_radial * n_cols > n_radial + n_cols)
+            if use_kernel_order:
+                bytes_per_g = max(1, 8 * n_block * n_block + 8 * n_block * n_cols)
+                g_chunk = max(1, min(n_grid, budget // bytes_per_g))
+                block = (
+                    np.zeros((n_radial, n_block, n_block), dtype=dtype)
+                    if device is None
+                    else jnp.zeros((n_radial, n_block, n_block), dtype=dtype, device=device)
+                )
+                weights_all = (
+                    np.asarray(batches, dtype=np.float64) if device is None else jax.device_put(jnp.asarray(batches, dtype=jnp.float64), device)
+                )
+                for first in range(0, n_grid, g_chunk):
+                    last = min(first + g_chunk, n_grid)
+                    gc = last - first
+                    amp_ri = np.zeros((gc, n_block, n_cols), dtype=np.float64)
+                    col = 0
+                    for loc, grp_rows, is_cplx in key_specs:
+                        stacked = np.stack([row[first:last] for row in grp_rows], axis=0)
+                        if is_cplx:
+                            amp_ri[:, loc, col] = stacked.real.T
+                            amp_ri[:, loc, col + 1] = stacked.imag.T
+                            col += 2
+                        else:
+                            amp_ri[:, loc, col] = stacked.T
+                            col += 1
+                    if device is None:
+                        kernel = np.matmul(amp_ri, amp_ri.swapaxes(-1, -2))
+                        block += (weights_all[:, first:last] @ kernel.reshape(gc, n_block * n_block)).reshape(n_radial, n_block, n_block)
+                    else:
+                        amp_dev = jax.device_put(amp_ri, device)
+                        block = block + _scalar_kernel_chunk_device(amp_dev, weights_all[:, first:last])
+                block = 0.5 * (block + block.swapaxes(-1, -2))
+                if normalization != 1.0:
+                    block = block * normalization
+                if device is None:
+                    matrix[:, positions[:, None], positions[None, :]] = block
+                else:
+                    matrix = matrix.at[:, positions[:, None], positions[None, :]].set(block)
+                continue
         for radial in range(0, n_radial, radial_chunk):
             stop = min(radial + radial_chunk, n_radial)
             shape = (stop - radial, n_block, n_block)

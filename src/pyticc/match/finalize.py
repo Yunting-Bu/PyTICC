@@ -16,11 +16,12 @@ from pyticc.propagation.delves import DelvesPropagationResult
 from pyticc.result import FieldFreeBasis, KBlockResult, LogDArray, ReactiveScatteringResult, ScatteringResult
 from pyticc.spin.channel import SpinChannelBasis
 from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
 from pyticc.system import Approx
 
 
 def finalize_scattering(
-    basis: ChannelBasis | SpinChannelBasis | FSElectricChannelBasis,
+    basis: ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis,
     Y_propagated: LogDArray,
     Etot: EnergyInput,
     reduced_mass: float,
@@ -29,7 +30,7 @@ def finalize_scattering(
     """Transform, asymptotically match, and package one exact result."""
     energies = get_Etot(Etot)
     Y_array = cast(LogDArray, np.asarray(Y_propagated))
-    if isinstance(basis, FSElectricChannelBasis):
+    if isinstance(basis, FSElectricChannelBasis | SpinMagneticChannelBasis):
         asymptotic_transform = np.eye(basis.n_channel, dtype=np.float64)
         L = np.asarray([channel.l for channel in basis], dtype=np.float64)
         transform = None

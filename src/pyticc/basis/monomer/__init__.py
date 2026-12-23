@@ -18,6 +18,13 @@ from pyticc.basis.monomer.diatom_electric_fs import (
     prepare_dipole_integrals,
     prepare_dipole_operator,
 )
+from pyticc.basis.monomer.spin_magnetic import (
+    SpinMagneticBlock,
+    SpinMagneticLevelRef,
+    SpinMagneticMonomerBasis,
+    available_magnetic_keys,
+    build_SpinMagneticMonomerBasis,
+)
 
 __all__ = [
     "AtomFSElectricBasis",
@@ -32,12 +39,17 @@ __all__ = [
     "DelvesMonomer",
     "FSElectricLevelRef",
     "PreparedDipoleOperator",
+    "SpinMagneticBlock",
+    "SpinMagneticLevelRef",
+    "SpinMagneticMonomerBasis",
     "available_atom_two_m_values",
+    "available_magnetic_keys",
     "available_two_m_values",
     "build_DiabaticDiatomBasis",
     "build_DiatomBasis",
     "build_DiatomFSElectricBasis",
     "build_AtomFSElectricBasis",
+    "build_SpinMagneticMonomerBasis",
     "prepare_dipole_integrals",
     "prepare_dipole_operator",
     "prepare_Diatom",
