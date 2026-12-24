@@ -264,7 +264,7 @@ def build_RovibDVR(dvr: SineDVR, vmax: int, jmax: int, mass: float) -> RovibBasi
 
 
 # ----------------------------------------------------------------------------------------
-def build_SineDVR(a: float, b: float, n_dvr: int, mass: float, pot_func: Callable[[NDArray[np.float64]], NDArray[np.float64]]) -> SineDVR:
+def build_sine_dvr(a: float, b: float, n_dvr: int, mass: float, potential: Callable[[NDArray[np.float64]], NDArray[np.float64]]) -> SineDVR:
     """
     Build a SineDVR object with the given parameters.
 
@@ -273,7 +273,7 @@ def build_SineDVR(a: float, b: float, n_dvr: int, mass: float, pot_func: Callabl
         b: float - right boundary of the interval
         n_dvr: int - number of points
         mass: float - mass in atomic unit
-        pot_func: Callable[[NDArray[np.float64]], NDArray[np.float64]] - vectorized
+        potential: Callable[[NDArray[np.float64]], NDArray[np.float64]] - vectorized
             potential mapping coordinates with shape (n_dvr,) to values with shape
             (n_dvr,)
 
@@ -292,7 +292,7 @@ def build_SineDVR(a: float, b: float, n_dvr: int, mass: float, pot_func: Callabl
 
     grids, weights = sine_dvr_grids(a, b, n_dvr)
     dvr_to_fbr = sine_dvr_to_fbr(n_dvr)
-    pot = np.asarray(pot_func(grids), dtype=np.float64)
+    pot = np.asarray(potential(grids), dtype=np.float64)
     T_mat = sine_dvr_kinetic(a, b, n_dvr, mass)
     eigen_val, eigen_vec = sine_dvr_vib(T_mat, pot, n_dvr)
 

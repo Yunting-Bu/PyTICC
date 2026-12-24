@@ -22,32 +22,30 @@ def run(field_kv_cm: float = 50.0, energy_cm: float = 300.0) -> ticc.ScatteringR
     with closing(thing=ticc.load_fortran_pes(sources=PES / "pes.toml")) as pes:
         # Prepare the Ar and field-free HF monomers.
         Ar = ticc.prepare_atom()
-        HF = ticc.prepare_diatom_monomer(
+        HF = ticc.prepare_diatom(
             potential=pes.monomer_Y,
             r=(1.5, 4.5),
             n_dvr=100,
             n_podvr=5,
             vmax=0,
             mass=ticc.reduced_mass(mass1=m_H, mass2=m_F),
-            two_jmax=6,
-            two_lambda_abs=0,
-            two_S=0,
+            jmax=3,
             constants=ticc.FSConstants.from_unit(unit="cm-1", B=20.559),
         )
 
         # Dress HF in the static electric field.
-        HF_field = ticc.build_DiatomFSElectricBasis(
+        HF_field = ticc.prepare_electric(
             monomer=HF,
             response=ROOT / "parameter/HF_ele.csv",
-            electric_strength=field_kv_cm,
-            electric_strength_unit="kV/cm",
+            strength=field_kv_cm,
+            unit="kV/cm",
         )
 
         # Build the M = 0 scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=Ar,
             monomer_Y=HF_field,
-            two_M=0,
+            M=0,
             lmax=2,
             potential=pes,
             reduced_mass=ticc.reduced_mass(mass1=m_Ar, mass2=m_H + m_F),
@@ -64,7 +62,7 @@ def run(field_kv_cm: float = 50.0, energy_cm: float = 300.0) -> ticc.ScatteringR
 
         # Propagate and match at the requested total energy.
         return ticc.solve(
-            problem=system,
+            system=system,
             Etot=[energy_cm * ticc.CM2AU],
             potential_grid=grid,
             propagation=ticc.Propagation(),
@@ -81,26 +79,24 @@ def run_field_scan(
     m_F = ticc.element_mass_au(symbol="F")
     with closing(thing=ticc.load_fortran_pes(sources=PES / "pes.toml")) as pes:
         Ar = ticc.prepare_atom()
-        HF = ticc.prepare_diatom_monomer(
+        HF = ticc.prepare_diatom(
             potential=pes.monomer_Y,
             r=(1.5, 4.5),
             n_dvr=100,
             n_podvr=5,
             vmax=0,
             mass=ticc.reduced_mass(mass1=m_H, mass2=m_F),
-            two_jmax=6,
-            two_lambda_abs=0,
-            two_S=0,
+            jmax=3,
             constants=ticc.FSConstants.from_unit(unit="cm-1", B=20.559),
         )
-        return ticc.scan_fields(
+        return ticc.scan_electric(
             monomer_X=Ar,
             monomer_Y=HF,
             response_X=None,
             response_Y=ROOT / "parameter/HF_ele.csv",
             strengths=fields_kv_cm,
             energies=[energy_cm * ticc.CM2AU],
-            two_M=0,
+            M=0,
             lmax=2,
             potential=pes,
             reduced_mass=ticc.reduced_mass(mass1=m_Ar, mass2=m_H + m_F),
@@ -108,7 +104,7 @@ def run_field_scan(
             boundaries=(4.5, 6.5, 8.0, 12.0),
             half_steps=(0.05, 0.08, 0.10),
             n_theta=16,
-            electric_strength_unit="kV/cm",
+            unit="kV/cm",
         )
 
 

@@ -215,13 +215,13 @@ def probability(
     M_max: float | None = None,
     M_values: Sequence[float] | None = None,
     reduced_mass: float | None = None,
-    mass: tuple[float, float, float] | None = None,
+    masses: tuple[float, float, float] | None = None,
 ) -> ProbabilityResult:
     """Compute state-to-state transition, T-matrix, or capture probabilities per conserved block."""
     if kind not in ("transition", "tmatrix", "capture"):
         raise ValueError(f"Unsupported probability kind {kind!r}; expected 'transition', 'tmatrix', or 'capture'")
 
-    dataset = normalize_results(results, reduced_mass=reduced_mass, mass=mass)
+    dataset = normalize_results(results, reduced_mass=reduced_mass, masses=masses)
     strengths_au, field_groups = _prepare_dataset(
         dataset,
         field_indices=field_indices,

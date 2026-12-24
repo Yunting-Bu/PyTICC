@@ -16,6 +16,7 @@ from pyticc.constants import EnergyUnit
 
 from .algebra import Expression
 from .compiler import Derivation, TensorTerm, compile_angular
+from .field import FieldResult, derive_field
 from .registry import BASES
 from .symbolic import symbolic
 from .syntax import parse
@@ -179,7 +180,7 @@ class Result:
 
 
 @overload
-def derive(basis: str, operator: str | Mapping[str, str]) -> Result: ...
+def derive(basis: str, operator: str | Mapping[str, str]) -> Result | FieldResult: ...
 
 
 @overload
@@ -192,7 +193,7 @@ def derive(basis: str | None = None, operator: None = None, *, operators: bool =
 
 def derive(
     basis: str | None = None, operator: str | Mapping[str, str] | Expression | None = None, *, operators: bool = False
-) -> Result | Derivation | None:
+) -> Result | FieldResult | Derivation | None:
     """Derive a tensor operator using PyTICC's registered basis rules.
 
     Inputs:
@@ -201,12 +202,25 @@ def derive(
         operators: show the operation reference, optionally filtered by basis.
 
     Returns:
-        Parameterized result for string input, angular derivation for an Expression,
+        FieldResult for Electric or Magnetic, Result for field-free strings, Derivation for an Expression,
         or None when displaying help.
     """
+    if basis in ("Electric", "Magnetic", "electric", "magnetic"):
+        kind = "Electric" if basis.lower() == "electric" else "Magnetic"
+        if operator is None:
+            print(
+                "Electric: -mu*E*C(1) - a*E**2*C(2) or d*E**2*T(2). C(k) requires a diatom."
+                if kind == "Electric"
+                else "Magnetic: g*B*Sz + a*B**2*Fz**2 or d*B*T(1). Projections: Lz, Sz, I1z, I2z, Fz."
+            )
+            print("T(k) takes a real reduced matrix ordered by (block, tau). Bind coefficients per atomic unit of field.")
+            return None
+        if operators or isinstance(operator, Expression):
+            raise ValueError("Use a field expression string or mapping without operators=True")
+        return derive_field(kind, operator)
     public = next((k for k, v in BASES.items() if basis in (k, v)), None)
     if basis is not None and public is None:
-        raise ValueError(f"Unsupported basis {basis!r}, available: {', '.join(BASES)}")
+        raise ValueError(f"Unsupported basis {basis!r}, available: Electric, Magnetic, {', '.join(BASES)}")
     if operator is None:
         from .guide import show_guide
 

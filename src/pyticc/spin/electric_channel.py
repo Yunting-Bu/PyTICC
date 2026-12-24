@@ -14,15 +14,15 @@ from numpy.typing import NDArray
 
 if TYPE_CHECKING:
     from pyticc.basis.channel import OpenClosedChannels
-    from pyticc.basis.monomer.atom_electric_fs import AtomFSElectricBasis
-    from pyticc.basis.monomer.diatom_electric_fs import DiatomFSElectricBasis, FSElectricLevelRef
+    from pyticc.basis.monomer.electric import Electric
     from pyticc.energy import EnergyInput
     from pyticc.spin.electric_transform import ElectricTransformBasis
-    from pyticc.spin.monomer import SpinMonomerBasis
+    from pyticc.spin.level import SpinLevelRef
+    from pyticc.spin.monomer import Monomer
 
 
 @dataclass(frozen=True)
-class FSElectricChannel:
+class ElectricChannel:
     r"""
     One field-dressed fine-structure SF asymptotic channel.
 
@@ -77,11 +77,11 @@ class FSElectricChannel:
 
 
 @dataclass(frozen=True)
-class FSElectricExchangeAdaptation:
+class ElectricExchangeAdaptation:
     """Normalized identical-molecule exchange expansion of field-dressed channels."""
 
     eta: int
-    source: FSElectricChannelBasis
+    source: ElectricChannelBasis
     source_indices: NDArray[np.int64]
     coefficients: NDArray[np.float64]
 
@@ -94,40 +94,40 @@ class FSElectricExchangeAdaptation:
 
 
 @dataclass(frozen=True)
-class FSElectricReflectionAdaptation:
+class ElectricReflectionAdaptation:
     """Orthonormal M=0 reflection-eigenchannel projection preserving (l, E_int)."""
 
     sigma: int
-    source: FSElectricChannelBasis
+    source: ElectricChannelBasis
     transform: NDArray[np.float64]
     source_transform: ElectricTransformBasis | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
-class FSElectricChannelBasis(Sequence[FSElectricChannel]):
+class ElectricChannelBasis(Sequence[ElectricChannel]):
     """
     Complete field-dressed fine-structure channel basis for one fixed two_M block.
 
     Members:
-        channels: tuple[FSElectricChannel, ...] - channels in ascending
+        channels: tuple[ElectricChannel, ...] - channels in ascending
             threshold order
-        monomer_X: DiatomFSElectricBasis - field-dressed monomer X
-        monomer_Y: DiatomFSElectricBasis - field-dressed monomer Y
+        monomer_X: Electric - field-dressed monomer X
+        monomer_Y: Electric - field-dressed monomer Y
         two_M: int - conserved doubled total SF projection
         lmax: int - largest retained end-over-end angular momentum
         E_X_cut: float - monomer-X threshold cutoff in atomic units
         E_Y_cut: float - monomer-Y threshold cutoff in atomic units
     """
 
-    channels: tuple[FSElectricChannel, ...]
-    monomer_X: DiatomFSElectricBasis | AtomFSElectricBasis
-    monomer_Y: DiatomFSElectricBasis
+    channels: tuple[ElectricChannel, ...]
+    monomer_X: Electric
+    monomer_Y: Electric
     two_M: int
     lmax: int
     E_X_cut: float
     E_Y_cut: float
-    exchange: FSElectricExchangeAdaptation | None = None
-    reflection: FSElectricReflectionAdaptation | None = None
+    exchange: ElectricExchangeAdaptation | None = None
+    reflection: ElectricReflectionAdaptation | None = None
     _E_int: NDArray[np.float64] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -143,16 +143,18 @@ class FSElectricChannelBasis(Sequence[FSElectricChannel]):
     @property
     def is_atom_diatom(self) -> bool:
         """Return True when monomer_X is a field-free fine-structure atom."""
-        return self.monomer_X.monomer.kind == "atom"
+        return self.monomer_X.is_atom
 
     @property
     def electric_strength(self) -> float:
         """Return the electric-field strength in atomic units."""
         return self.monomer_Y.electric_strength
 
-    def level_X(self, channel: FSElectricChannel) -> FSElectricLevelRef:
+    def level_X(self, channel: ElectricChannel) -> SpinLevelRef:
         """Return monomer_X's field-free level reference for an identity-expanded atom channel."""
-        return self.monomer_X.block(channel.two_m_X).levels[channel.alpha_X]
+        if not self.monomer_X.is_identity_expansion:
+            raise ValueError("A dressed level has no unique field-free label")
+        return self.monomer_X.block(channel.m_X).levels[channel.alpha_X]
 
     @property
     def molecule_exchange(self) -> int:
@@ -169,7 +171,7 @@ class FSElectricChannelBasis(Sequence[FSElectricChannel]):
         return 0 if self.reflection is None else self.reflection.sigma
 
     @property
-    def unadapted_source(self) -> FSElectricChannelBasis:
+    def unadapted_source(self) -> ElectricChannelBasis:
         """Return the underlying unadapted SF channel basis before symmetry projections."""
         base = self.reflection.source if self.reflection is not None else self
         return base.exchange.source if base.exchange is not None else base
@@ -212,12 +214,12 @@ class FSElectricChannelBasis(Sequence[FSElectricChannel]):
         return self.n_channel
 
     @overload
-    def __getitem__(self, index: int) -> FSElectricChannel: ...
+    def __getitem__(self, index: int) -> ElectricChannel: ...
 
     @overload
-    def __getitem__(self, index: slice) -> tuple[FSElectricChannel, ...]: ...
+    def __getitem__(self, index: slice) -> tuple[ElectricChannel, ...]: ...
 
-    def __getitem__(self, index: int | slice) -> FSElectricChannel | tuple[FSElectricChannel, ...]:
+    def __getitem__(self, index: int | slice) -> ElectricChannel | tuple[ElectricChannel, ...]:
         return self.channels[index]
 
 
@@ -228,7 +230,7 @@ def _integer(value: int, name: str) -> int:
 
 
 def _retained_monomer_states(
-    monomer: DiatomFSElectricBasis | AtomFSElectricBasis,
+    monomer: Electric,
     cutoff: float,
 ) -> tuple[tuple[int, tuple[tuple[int, float], ...]], ...]:
     """Return (two_m, ((alpha, relative_energy), ...)) for dressed states within cutoff."""
@@ -259,10 +261,10 @@ def _required_two_m_values(
     return tuple(sorted(required))
 
 
-def adapt_FSElectric_molecule_exchange(
-    basis: FSElectricChannelBasis,
+def adapt_electric_molecule_exchange(
+    basis: ElectricChannelBasis,
     eta: int,
-) -> FSElectricChannelBasis:
+) -> ElectricChannelBasis:
     """Construct normalized, nonzero identical-monomer exchange eigenchannels."""
     if isinstance(eta, bool) or not isinstance(eta, Integral) or eta not in (-1, 1):
         raise ValueError("molecule exchange eigenvalue must be -1 or 1")
@@ -277,7 +279,7 @@ def adapt_FSElectric_molecule_exchange(
     lookup = {(c.two_m_X, c.alpha_X, c.two_m_Y, c.alpha_Y, c.l, c.m_l): i for i, c in enumerate(source)}
     if len(lookup) != len(source):
         raise ValueError("Exchange source channels must be unique")
-    retained: list[FSElectricChannel] = []
+    retained: list[ElectricChannel] = []
     positions: list[tuple[int, int]] = []
     weights: list[tuple[float, float]] = []
     for index, channel in enumerate(source):
@@ -296,14 +298,14 @@ def adapt_FSElectric_molecule_exchange(
     coefficients = np.asarray(weights, dtype=np.float64).reshape(-1, 2)
     for array in (source_indices, coefficients):
         array.setflags(write=False)
-    exchange = FSElectricExchangeAdaptation(int(eta), basis, source_indices, coefficients)
+    exchange = ElectricExchangeAdaptation(int(eta), basis, source_indices, coefficients)
     return replace(basis, channels=tuple(retained), exchange=exchange)
 
 
-def adapt_FSElectric_reflection(
-    basis: FSElectricChannelBasis,
+def adapt_electric_reflection(
+    basis: ElectricChannelBasis,
     sigma: int,
-) -> FSElectricChannelBasis:
+) -> ElectricChannelBasis:
     """Construct orthonormal M=0 reflection eigenchannels preserving (l, E_int)."""
     from pyticc.spin.electric_transform import (
         build_electric_transform,
@@ -320,14 +322,14 @@ def adapt_FSElectric_reflection(
     if basis.n_channel == 0:
         empty = np.empty((0, 0), dtype=np.float64)
         empty.setflags(write=False)
-        return replace(basis, exchange=None, reflection=FSElectricReflectionAdaptation(int(sigma), basis, empty))
+        return replace(basis, exchange=None, reflection=ElectricReflectionAdaptation(int(sigma), basis, empty))
 
     transform = build_electric_transform(basis.monomer_X.monomer, basis.monomer_Y.monomer, basis)
     ref_mat = reflection_matrix(transform)
     plus_cols, minus_cols = reflection_eigenbasis(ref_mat)
     cols = plus_cols if int(sigma) == 1 else minus_cols
 
-    items: list[tuple[tuple[float, int, int, int, int, int, int, int], FSElectricChannel, int]] = []
+    items: list[tuple[tuple[float, int, int, int, int, int, int, int], ElectricChannel, int]] = []
     for col_idx in range(cols.shape[1]):
         support = np.flatnonzero(np.abs(cols[:, col_idx]) > 1e-10)
         if support.size == 0:
@@ -344,13 +346,13 @@ def adapt_FSElectric_reflection(
     ordered_transform = np.ascontiguousarray(cols[:, order], dtype=np.float64)
     ordered_transform.setflags(write=False)
     retained = tuple(entry[1] for entry in items)
-    adaptation = FSElectricReflectionAdaptation(int(sigma), basis, ordered_transform, transform)
+    adaptation = ElectricReflectionAdaptation(int(sigma), basis, ordered_transform, transform)
     return replace(basis, channels=retained, exchange=None, reflection=adaptation)
 
 
-def build_FSElectricChannels(
-    monomer_X: DiatomFSElectricBasis | AtomFSElectricBasis | SpinMonomerBasis,
-    monomer_Y: DiatomFSElectricBasis,
+def build_electric_channels(
+    monomer_X: Electric | Monomer,
+    monomer_Y: Electric,
     two_M: int,
     lmax: int,
     *,
@@ -358,7 +360,7 @@ def build_FSElectricChannels(
     E_Y_cut: float = np.inf,
     molecule_exchange: int = 0,
     reflection_symmetry: int = 0,
-) -> FSElectricChannelBasis:
+) -> ElectricChannelBasis:
     r"""
     Enumerate field-dressed fine-structure SF asymptotic channels for A+BC or AB+CD.
 
@@ -375,8 +377,8 @@ def build_FSElectricChannels(
         epsilon_{alpha_X two_m_X} <= E_X_cut,
         epsilon_{alpha_Y two_m_Y} <= E_Y_cut.
 
-        For atom-diatom systems, ``monomer_X`` may be an ``AtomFSElectricBasis``
-        or an atomic ``SpinMonomerBasis`` (wrapped automatically with identity
+        For atom-diatom systems, ``monomer_X`` may be an ``Electric``
+        or an atomic ``Monomer`` (wrapped automatically with identity
         field-free expansion), the electric field is supplied by ``monomer_Y``,
         and ``molecule_exchange`` is rejected.
 
@@ -388,9 +390,9 @@ def build_FSElectricChannels(
         aligned with SF-Z conserves two_M only.
 
     Inputs:
-        monomer_X: DiatomFSElectricBasis | AtomFSElectricBasis | SpinMonomerBasis -
+        monomer_X: Electric | Monomer -
             field-dressed diatom or field-free fine-structure atom
-        monomer_Y: DiatomFSElectricBasis - field-dressed diatomic monomer Y
+        monomer_Y: Electric - field-dressed diatomic monomer Y
         two_M: int - conserved doubled total SF projection
         lmax: int - largest retained end-over-end angular momentum
         E_X_cut: float - monomer-X threshold cutoff in atomic units
@@ -399,25 +401,21 @@ def build_FSElectricChannels(
         reflection_symmetry: int - M=0 reflection eigenvalue (+1/-1), or 0
 
     Returns:
-        basis: FSElectricChannelBasis - channels in ascending threshold order
+        basis: ElectricChannelBasis - channels in ascending threshold order
     """
-    from pyticc.basis.monomer.atom_electric_fs import AtomFSElectricBasis, build_AtomFSElectricBasis
-    from pyticc.basis.monomer.diatom_electric_fs import DiatomFSElectricBasis, available_two_m_values
-    from pyticc.spin.monomer import SpinMonomerBasis
+    from pyticc.basis.monomer.electric import Electric, available_two_m_values, build_atom_electric
+    from pyticc.spin.monomer import Monomer
 
-    if isinstance(monomer_X, SpinMonomerBasis):
-        if monomer_X.kind != "atom":
-            raise TypeError("Field-dressed channel construction accepts a raw SpinMonomerBasis only for an atom monomer_X")
-        resolved_X: DiatomFSElectricBasis | AtomFSElectricBasis = build_AtomFSElectricBasis(monomer_X)
-    elif isinstance(monomer_X, DiatomFSElectricBasis | AtomFSElectricBasis):
+    if not isinstance(monomer_Y, Electric) or not monomer_Y.is_diatom:
+        raise TypeError("monomer_Y must be a diatomic Electric monomer")
+    if isinstance(monomer_X, Monomer):
+        if not monomer_X.is_atom:
+            raise TypeError("Field-dressed channel construction accepts a raw Monomer only for an atom monomer_X")
+        resolved_X = build_atom_electric(monomer_X, electric_strength=monomer_Y.electric_strength)
+    elif isinstance(monomer_X, Electric):
         resolved_X = monomer_X
     else:
-        raise TypeError(
-            "Field-dressed channel construction requires a DiatomFSElectricBasis, "
-            "AtomFSElectricBasis, or atomic SpinMonomerBasis for monomer_X"
-        )
-    if not isinstance(monomer_Y, DiatomFSElectricBasis):
-        raise TypeError("Field-dressed channel construction requires a DiatomFSElectricBasis monomer_Y")
+        raise TypeError("monomer_X must be an Electric monomer or a field-free atomic Monomer")
 
     two_M = _integer(two_M, "two_M")
     lmax = _integer(lmax, "lmax")
@@ -428,10 +426,10 @@ def build_FSElectricChannels(
     if np.isnan(E_X_cut) or np.isnan(E_Y_cut):
         raise ValueError("Monomer threshold cutoffs cannot be NaN")
 
-    if isinstance(resolved_X, AtomFSElectricBasis):
+    if resolved_X.is_atom:
         if molecule_exchange:
             raise ValueError("Atom-diatom systems do not support molecule_exchange")
-    elif not np.isclose(resolved_X.electric_strength, monomer_Y.electric_strength, rtol=1e-12, atol=1e-15):
+    if not resolved_X.is_identity_expansion and not np.isclose(resolved_X.electric_strength, monomer_Y.electric_strength, rtol=1e-12, atol=1e-15):
         raise ValueError(
             f"Both monomers must share the same electric_strength, but got {resolved_X.electric_strength} and {monomer_Y.electric_strength}"
         )
@@ -449,7 +447,7 @@ def build_FSElectricChannels(
         logger.error(message)
         raise ValueError(message)
 
-    channels: list[FSElectricChannel] = []
+    channels: list[ElectricChannel] = []
     for two_m_X, states_X in kept_X:
         for two_m_Y, states_Y in kept_Y:
             two_m_l = two_M - two_m_X - two_m_Y
@@ -460,7 +458,7 @@ def build_FSElectricChannels(
                 continue
             ells = range(abs(m_l), lmax + 1)
             channels.extend(
-                FSElectricChannel(
+                ElectricChannel(
                     two_m_X=two_m_X,
                     alpha_X=alpha_X,
                     two_m_Y=two_m_Y,
@@ -475,11 +473,11 @@ def build_FSElectricChannels(
             )
 
     channels.sort(key=lambda channel: (channel.E_int, channel.two_m_X, channel.alpha_X, channel.two_m_Y, channel.alpha_Y, channel.l, channel.m_l))
-    basis = FSElectricChannelBasis(tuple(channels), resolved_X, monomer_Y, two_M, lmax, float(E_X_cut), float(E_Y_cut))
+    basis = ElectricChannelBasis(tuple(channels), resolved_X, monomer_Y, two_M, lmax, float(E_X_cut), float(E_Y_cut))
     if molecule_exchange:
-        basis = adapt_FSElectric_molecule_exchange(basis, molecule_exchange)
+        basis = adapt_electric_molecule_exchange(basis, molecule_exchange)
     if reflection_symmetry:
-        basis = adapt_FSElectric_reflection(basis, reflection_symmetry)
+        basis = adapt_electric_reflection(basis, reflection_symmetry)
     logger.debug("Prepared {} field-dressed fine-structure SF channels for two_M={}", basis.n_channel, two_M)
     return basis
 

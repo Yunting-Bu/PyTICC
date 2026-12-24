@@ -30,32 +30,32 @@ def run() -> ticc.ReactiveScatteringResult:
         total_energies = np.array([0.45 * EV2AU])
 
         # Prepare the three arrangements in Delves coordinates.
-        monomer = ticc.prepare_Delves(
-            total_potential=pes,
-            mass=mass,
+        monomer = ticc.prepare_delves(
+            potential=pes,
+            masses=mass,
             energy_zero="minimum",
         )
 
         # Build the scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=monomer,
             Jtot=0,
             system_parity=1,
             jmax=0,
             channel=ticc.ChannelSpec(exchange_parity_Y=1, E_Y_cut=energy_cut, K_cut=0),
-            total_potential=pes,
+            potential=pes,
         )
 
         hamiltonian = delves.build_hamiltonian(system=system)
         # Set up the hyperradial intervals.
         radial_sectors = build_radial_sectors(
-            radial_boundaries=(hamiltonian.basis.rho_min, 12.0),
-            radial_half_steps=((12.0 - hamiltonian.basis.rho_min) / 240.0,),
+            boundaries=(hamiltonian.basis.rho_min, 12.0),
+            half_steps=((12.0 - hamiltonian.basis.rho_min) / 240.0,),
         )
 
         # Propagate and match the scattering solutions.
         return ticc.solve(
-            problem=hamiltonian,
+            system=hamiltonian,
             Etot=total_energies,
             potential_grid=radial_sectors,
             propagation=ticc.Propagation(device="auto"),

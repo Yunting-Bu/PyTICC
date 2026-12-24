@@ -33,7 +33,7 @@ def _resolve_mass(blocks: tuple[NormalizedBlock, ...], initial_state: StateKey) 
         if mu is not None:
             return float(mu)
     if blocks and blocks[0].representation == "delves":
-        raise ValueError("Missing atomic masses (mass=(mA, mB, mC)) required to compute Delves ICS; pass mass=...")
+        raise ValueError("Missing atomic masses (masses=(mA, mB, mC)) required to compute Delves ICS; pass masses=...")
     raise ValueError("Missing reduced_mass required to compute ICS; pass reduced_mass=...")
 
 
@@ -226,14 +226,14 @@ def ics(
     M_max: float | None = None,
     M_values: Sequence[float] | None = None,
     reduced_mass: float | None = None,
-    mass: tuple[float, float, float] | None = None,
+    masses: tuple[float, float, float] | None = None,
     return_partial_waves: bool = True,
 ) -> ICSResult:
     """Compute integral cross sections (state-to-state, total, or capture) across PyTICC systems."""
     if kind not in ("state_to_state", "total", "capture"):
         raise ValueError(f"Unsupported ICS kind {kind!r}; expected 'state_to_state', 'total', or 'capture'")
 
-    dataset = normalize_results(results, reduced_mass=reduced_mass, mass=mass)
+    dataset = normalize_results(results, reduced_mass=reduced_mass, masses=masses)
     is_electric = dataset.representation in FIELD_SF_REPRESENTATIONS
     checked_angle = _validate_incident_angle(incident_angle, is_electric)
 

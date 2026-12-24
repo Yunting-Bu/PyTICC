@@ -1,14 +1,14 @@
 atom = "Ar"
 diatom = ["N", "O"]
-two_J = 1
+Jtot = 0.5
 system_parity = 1
 energies_cm = [10.0, 14.0, 18.0, 22.0, 26.0, 30.0]
 
 [spin.atom]
-two_L = 0
-two_S = 0
+L = 0
+S = 0
 atom_parity = 1
-two_j_levels = [0]
+j_levels = [0]
 level_energies = [0.0]
 
 [pes]
@@ -22,9 +22,9 @@ n_podvr = 5
 vmax = 0
 
 [spin.diatom]
-two_lambda_abs = 2
-two_S = 1
-two_jmax = 5
+Lambda = 1
+S = 0.5
+jmax = 2.5
 constants_csv = "constant_2Pi_NO.csv"
 
 [channels]
@@ -34,10 +34,10 @@ K_cut = "none"
 n_theta = 20
 
 [potential_grid]
-radial_boundaries = [4.0, 7.0, 12.0, 40.0]
-radial_half_steps = [0.05, 0.1, 0.25]
+boundaries = [4.0, 7.0, 12.0, 40.0]
+half_steps = [0.05, 0.1, 0.25]
 processes = 1
 
 [propagation]
-mode = "inelastic"
+boundary = "adiabatic"
 device = "cpu"

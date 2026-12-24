@@ -42,10 +42,10 @@ n_alpha_Y = 4
 n_beta_Y = 4
 
 [potential_grid]
-radial_boundaries = [5.5, 8.0, 14.0]
-radial_half_steps = [0.125, 0.3]
+boundaries = [5.5, 8.0, 14.0]
+half_steps = [0.125, 0.3]
 processes = 1
 
 [propagation]
-mode = "inelastic"
+boundary = "adiabatic"
 device = "cpu"

@@ -23,13 +23,18 @@ systems.
 | `A+BCD` | Full-dimensional atom--triatom scattering in Radau coordinates with contracted triatom rovibrational states |
 | `ABC+DE` | Full-dimensional triatom--diatom scattering with streamed 9D PES projection; exact CC, CS, and NNCC |
 
-Fixed-arrangement and Delves calculations support ordinary inelastic/reactive
-inner boundaries and incoming-wave capture boundaries:
+### Preparing monomers
 
-```python
-ticc.Propagation(mode="inelastic")
-ticc.Propagation(mode="capture")
-```
+| System | Function | Return type |
+| --- | --- | --- |
+| Atom | `prepare_atom` | `Monomer` |
+| Diatom, single electronic term | `prepare_diatom` | `Monomer` |
+| Diatom, coupled electronic states | `prepare_diabatic_diatom` | `DiabaticDiatom` |
+| Triatomic molecule | `prepare_triatom` | `Triatom` |
+| Delves reactive scattering | `prepare_delves` | `Delves` |
+| Atom or diatom in an electric field | `prepare_electric` | `Electric` |
+| Atom or diatom in a magnetic field | `prepare_magnetic` | `Magnetic` |
+
 
 Other features:
 
@@ -39,7 +44,8 @@ Other features:
 - JAX 64-bit LogD propagation on CPU and NVIDIA GPU, with energy and channel blocking.
 - Channel thresholds, open/closed-channel metadata, S matrices, and text reports.
 - Post-processing (`pyticc.postprocess`) for transition/capture probabilities, ICS, exact SF, external-field and Delves DCS, collision/thermal rate coefficients, energy/field/partial-wave filtering, and pickle-free S-matrix archiving (`save_smatrix` / `load_smatrix`).
-- Custom tensor operators and analytic derivations for monomers and field-free atom–atom, atom–diatom and diatom–diatom FS/HFS channels.
+- [Custom axial Stark and Zeeman operators](example/custom_tensor/field_run.py) for single fields and field-strength scans.
+- Exportable monomer and pair plugins. Field-independent scalar interactions can also be used in electric and magnetic scattering and field scans. See the [permanent dipole example](example/custom_tensor/field_pair.py).
 
 ## Quick start
 
@@ -64,14 +70,6 @@ print(ticc.report.smatrix(result=result))
 ```
 
 Browse the [example index](example/README.md) for scripts, input files and notebook usage.
-
-All examples include `parameter/input.toml`, including isolated triatoms,
-atom–triatom and triatom–diatom collisions, and Delves scattering.
-Spin-resolved inputs may load a potential from `[pes]` or accept
-`ticc.run(source=path, pes=pes)`. Use trusted inputs because Python models
-and plugins execute code. The Python workflow is
-`build_ScattSystem` → `prepare_potential` → `solve`. The builder infers the
-system from the monomer bases.
 
 ## Installation
 
@@ -133,5 +131,4 @@ pyticc ui
 pyticc-ui
 ```
 
-See the [Chinese API reference](docs/API_zh.md) for array shapes, units, and
-limitations.
+See the [User Manual](docs/manual.pdf) for array shapes, units, and limitations.

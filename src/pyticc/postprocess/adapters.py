@@ -15,8 +15,8 @@ from pyticc.postprocess.schema import BlockKey, StateFieldValue, StateKey
 from pyticc.result import CoupledStatesResult, ReactiveScatteringResult, ScatteringResult
 from pyticc.scattering.scan import FieldScanResult
 from pyticc.spin.channel import SpinChannelBasis
-from pyticc.spin.electric_channel import FSElectricChannelBasis
-from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
+from pyticc.spin.magnetic_channel import MagneticChannelBasis
 
 Representation = Literal["field_free_exact", "coupled_states", "electric_sf", "magnetic_sf", "delves"]
 FIELD_SF_REPRESENTATIONS = frozenset(("electric_sf", "magnetic_sf"))
@@ -58,7 +58,7 @@ class NormalizedBlock:
     channels: tuple[NormalizedChannel, ...]
     Etot: NDArray[np.float64]
     reduced_mass: float | None = None
-    mass: tuple[float, float, float] | None = None
+    masses: tuple[float, float, float] | None = None
     L: NDArray[np.float64] | None = None
     asymptotic_transform: NDArray[np.float64] | None = None
     open_channel_indices: tuple[NDArray[np.int64], ...] = ()
@@ -71,9 +71,9 @@ class NormalizedBlock:
 
     @property
     def arrangement_reduced_masses(self) -> tuple[float, float, float] | None:
-        if self.mass is None:
+        if self.masses is None:
             return None
-        mA, mB, mC = self.mass
+        mA, mB, mC = self.masses
         total = mA + mB + mC
         return (mA * (mB + mC) / total, mB * (mC + mA) / total, mC * (mA + mB) / total)
 
@@ -182,7 +182,7 @@ def _spin_channels(basis: SpinChannelBasis) -> tuple[NormalizedChannel, ...]:
             items.append(("v_X", int(blk_X.v)))
         items.extend(
             [
-                ("two_f_X", int(blk_X.two_f)),
+                ("f_X", blk_X.f),
                 ("tau_X", int(ch.tau_X)),
                 ("parity_X", int(blk_X.parity)),
             ]
@@ -191,7 +191,7 @@ def _spin_channels(basis: SpinChannelBasis) -> tuple[NormalizedChannel, ...]:
             items.append(("v_Y", int(blk_Y.v)))
         items.extend(
             [
-                ("two_f_Y", int(blk_Y.two_f)),
+                ("f_Y", blk_Y.f),
                 ("tau_Y", int(ch.tau_Y)),
                 ("parity_Y", int(blk_Y.parity)),
             ]
@@ -217,15 +217,15 @@ def _spin_channels(basis: SpinChannelBasis) -> tuple[NormalizedChannel, ...]:
     return tuple(channels)
 
 
-def _electric_channels(basis: FSElectricChannelBasis) -> tuple[NormalizedChannel, ...]:
+def _electric_channels(basis: ElectricChannelBasis) -> tuple[NormalizedChannel, ...]:
     channels: list[NormalizedChannel] = []
     eta = basis.molecule_exchange
     for ch in basis.channels:
         items: tuple[tuple[str, StateFieldValue], ...] = (
             ("alpha_X", int(ch.alpha_X)),
             ("alpha_Y", int(ch.alpha_Y)),
-            ("two_m_X", int(ch.two_m_X)),
-            ("two_m_Y", int(ch.two_m_Y)),
+            ("m_X", ch.m_X),
+            ("m_Y", ch.m_Y),
         )
         identical = bool(eta and (ch.two_m_X, ch.alpha_X) == (ch.two_m_Y, ch.alpha_Y))
         state = StateKey(
@@ -246,7 +246,7 @@ def _electric_channels(basis: FSElectricChannelBasis) -> tuple[NormalizedChannel
     return tuple(channels)
 
 
-def _magnetic_channels(basis: SpinMagneticChannelBasis) -> tuple[NormalizedChannel, ...]:
+def _magnetic_channels(basis: MagneticChannelBasis) -> tuple[NormalizedChannel, ...]:
     channels: list[NormalizedChannel] = []
     eta = basis.molecule_exchange
     for ch in basis.channels:
@@ -255,8 +255,8 @@ def _magnetic_channels(basis: SpinMagneticChannelBasis) -> tuple[NormalizedChann
             ("alpha_Y", int(ch.alpha_Y)),
             ("parity_X", int(ch.parity_X)),
             ("parity_Y", int(ch.parity_Y)),
-            ("two_m_X", int(ch.two_m_X)),
-            ("two_m_Y", int(ch.two_m_Y)),
+            ("m_X", ch.m_X),
+            ("m_Y", ch.m_Y),
         )
         identical = bool(eta and (ch.two_m_X, ch.parity_X, ch.alpha_X) == (ch.two_m_Y, ch.parity_Y, ch.alpha_Y))
         state = StateKey(
@@ -303,13 +303,13 @@ def _adapt_single(
     obj: object,
     *,
     reduced_mass_override: float | None = None,
-    mass_override: tuple[float, float, float] | None = None,
+    masses_override: tuple[float, float, float] | None = None,
 ) -> NormalizedBlock:
     if isinstance(obj, NormalizedBlock):
         rm = reduced_mass_override if reduced_mass_override is not None else obj.reduced_mass
-        mm = mass_override if mass_override is not None else obj.mass
-        if rm != obj.reduced_mass or mm != obj.mass:
-            return replace(obj, reduced_mass=rm, mass=mm)
+        mm = masses_override if masses_override is not None else obj.masses
+        if rm != obj.reduced_mass or mm != obj.masses:
+            return replace(obj, reduced_mass=rm, masses=mm)
         return obj
 
     if isinstance(obj, ScatteringResult):
@@ -318,7 +318,7 @@ def _adapt_single(
         open_idx = tuple(np.asarray(idx, dtype=np.int64) for idx in obj.open_channel_indices)
         Smat = tuple(np.asarray(mat, dtype=np.complex128) for mat in obj.Smat)
         basis = obj.basis
-        if isinstance(basis, FSElectricChannelBasis):
+        if isinstance(basis, ElectricChannelBasis):
             channels = _electric_channels(basis)
             ref_src = None
             ref_mat = None
@@ -344,7 +344,7 @@ def _adapt_single(
                 reflection_transform=ref_mat,
                 energy_zero=float(basis.energy_zero),
             )
-        if isinstance(basis, SpinMagneticChannelBasis):
+        if isinstance(basis, MagneticChannelBasis):
             key = BlockKey(
                 two_M=int(basis.two_M),
                 system_parity=int(basis.system_parity),
@@ -436,7 +436,7 @@ def _adapt_single(
         )
 
     if isinstance(obj, ReactiveScatteringResult):
-        mm = mass_override if mass_override is not None else obj.mass
+        mm = masses_override if masses_override is not None else obj.masses
         if obj.Jtot is None or obj.system_parity is None:
             raise ValueError("ReactiveScatteringResult is missing Jtot or system_parity; re-run with current PyTICC or archive metadata")
         key = BlockKey(
@@ -449,7 +449,7 @@ def _adapt_single(
             block_key=key,
             channels=_delves_channels(obj.basis),
             Etot=np.asarray(obj.Etot, dtype=np.float64),
-            mass=None if mm is None else (float(mm[0]), float(mm[1]), float(mm[2])),
+            masses=None if mm is None else (float(mm[0]), float(mm[1]), float(mm[2])),
             open_channel_indices=tuple(np.asarray(idx, dtype=np.int64) for idx in obj.open_channel_indices),
             Smat=tuple(np.asarray(mat, dtype=np.complex128) for mat in obj.Smat),
             energy_zero=float(obj.energy_zero),
@@ -477,7 +477,7 @@ def _validate_masses(blocks: Iterable[NormalizedBlock]) -> None:
     reference = None
     for block in blocks:
         reactive = block.representation == "delves"
-        values = block.mass if reactive else block.reduced_mass
+        values = block.masses if reactive else block.reduced_mass
         if values is None:
             continue
         name = "atomic masses" if reactive else "reduced_mass"
@@ -518,7 +518,7 @@ def normalize_results(
     results: object,
     *,
     reduced_mass: float | None = None,
-    mass: tuple[float, float, float] | None = None,
+    masses: tuple[float, float, float] | None = None,
 ) -> NormalizedDataset:
     """Convert live or archived PyTICC results into one validated ``NormalizedDataset``."""
     items = _unwrap_items(results)
@@ -582,7 +582,7 @@ def normalize_results(
             molecule_exchange=exch,
         )
 
-    blocks = tuple(_adapt_single(item, reduced_mass_override=reduced_mass, mass_override=mass) for item in items)
+    blocks = tuple(_adapt_single(item, reduced_mass_override=reduced_mass, masses_override=masses) for item in items)
     reps = {block.representation for block in blocks}
     if len(reps) > 1:
         raise ValueError(f"Cannot mix incompatible scattering representations: {sorted(reps)}")

@@ -23,7 +23,7 @@ def element_values(project: Project, side: str) -> list[str]:
     values = project.sections[f"monomer_{side}"]
     if values["elements"].strip():
         return list(literal(values["elements"]))
-    count = 1 if values["kind"] in ("Atom", "FS atom") else 3 if values["kind"] in ("Triatom", "Delves") else 2
+    count = 1 if values["kind"] in ("Atom", "FS atom", "HFS atom") else 3 if values["kind"] in ("Triatom", "Delves") else 2
     return [""] * count
 
 
@@ -61,7 +61,7 @@ class FieldRow(Vertical):
                 yield Select(
                     [(name, name) for name in field.choices],
                     value=value if value in field.choices else Select.NULL,
-                    allow_blank=field.section not in ("analysis", "params"),
+                    allow_blank=field.section not in ("analysis", "params", "project"),
                     prompt=field.placeholder or "Select...",
                     id=control_id(field),
                     classes="field-control",

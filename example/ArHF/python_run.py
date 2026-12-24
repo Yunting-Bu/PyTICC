@@ -29,7 +29,7 @@ def run(show_levels: bool = False) -> ticc.ScatteringResult:
 
         # Prepare the monomers.
         Ar = ticc.prepare_atom()
-        HF = ticc.prepare_Diatom(
+        HF = ticc.prepare_diatom(
             potential=pes.monomer_Y,
             r=(1.5, 4.5),
             n_dvr=100,
@@ -44,7 +44,7 @@ def run(show_levels: bool = False) -> ticc.ScatteringResult:
         total_energies = np.array([14272.6580, 14372.6580, 14472.6580]) * ticc.CM2AU
 
         # Build the scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=Ar,
             monomer_Y=HF,
             Jtot=0,
@@ -65,7 +65,7 @@ def run(show_levels: bool = False) -> ticc.ScatteringResult:
 
         # Propagate and match the scattering solutions.
         return ticc.solve(
-            problem=system,
+            system=system,
             Etot=total_energies,
             potential_grid=grid,
             propagation=ticc.Propagation(),

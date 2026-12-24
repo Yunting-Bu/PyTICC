@@ -34,12 +34,17 @@ _RESERVED = {
     "Q2",
     "axis",
     "axis_Y",
+    "mu_X",
+    "mu_Y",
     "spin_dipole",
     "spin_dipole_offdiag",
     "quadrupole_offdiag",
 }
 _SIDE_NAMES = {**_NAMES, "axis": "axis", "f": "total_f", "I1": "I1", "I2": "I2", "Q1": "Q1", "Q2": "Q2"}
 _RESERVED.update(f"{n}_{side}" for n in _SIDE_NAMES for side in ("X", "Y"))
+
+
+_RADIAL_RESERVED = _RESERVED | {"dot", "T", "C", "couple", "E", "sqrt", "hc", "dagger", "comm", "anti"}
 
 
 def _integer(node: ast.expr) -> int:
@@ -72,8 +77,12 @@ def _reduced(t: str | Coupling) -> str:
             return {"l": "quadrupole", "l_X": "X.quadrupole", "l_Y": "Y.quadrupole", "I1": "Q1", "I2": "Q2"}[t.left]
         if t.rank == 2 and {t.left, t.right} == {"S_X", "S_Y"}:
             return "spin_pair"
+        if t.rank == 2 and {t.left, t.right} == {"mu_X", "mu_Y"}:
+            return "dipole_pair"
         raise ValueError("No reduced element for this coupled tensor")
     if t.endswith(("_X", "_Y")):
+        if t.startswith("mu_"):
+            raise ValueError("Use T(2,mu_X,mu_Y) for electric dipoles")
         return f"{t[-1]}.{_SIDE_NAMES[t[:-2]]}"
     return _NAMES.get(t, t)
 
@@ -90,7 +99,7 @@ def _contract(basis: str, a: str | Coupling, b: str | Coupling) -> Expression:
     if basis == "atom_fs":
         return dot(*sorted((x, y)))
     if basis in PAIRS:
-        if y == "L" or (x.startswith("Y.") and y.startswith("X.")) or x == "spin_pair":
+        if y == "L" or (x.startswith("Y.") and y.startswith("X.")) or x in ("spin_pair", "dipole_pair"):
             x, y = y, x
 
         def expand(name: str) -> tuple[str, ...]:
@@ -212,7 +221,7 @@ class _Parser:
                 return out
             if (
                 self.basis in PAIRS
-                and name not in _RESERVED | {"dot", "T", "C", "couple", "E", "sqrt", "hc", "dagger", "comm", "anti"}
+                and name not in _RADIAL_RESERVED
                 and re.fullmatch("[A-Za-z][A-Za-z0-9_]*", name)
             ):
                 coords = tuple(arg.id if isinstance(arg, ast.Name) else None for arg in args)

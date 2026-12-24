@@ -150,7 +150,10 @@ def magnetic_field_to_au(value: float, unit: MagneticFieldUnit = "au") -> float:
     strength = _finite_magnetic_field(value, "magnetic_strength")
     if unit not in _MAGNETIC_TO_AU:
         raise ValueError(f"Unsupported magnetic field unit {unit!r}; expected one of {tuple(_MAGNETIC_TO_AU)}")
-    return strength * _MAGNETIC_TO_AU[unit]
+    # Scale laboratory fields to tesla first so equivalent inputs round identically.
+    if unit == "au":
+        return strength
+    return (strength / {"G": 1e4, "kG": 10.0, "mT": 1e3, "T": 1.0}[unit]) * TESLA2AU
 
 
 def magnetic_field_from_au(value: float, unit: MagneticFieldUnit = "au") -> float:

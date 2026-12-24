@@ -17,7 +17,7 @@ COLLISION_ENERGIES_CM = np.array([6.9503480040e-4, 6.9503480040e-3, 6.9503480040
 
 def run(
     field_gauss: float = 10.0,
-    two_M: int = 0,
+    M: float = 0,
     system_parity: int = -1,
 ) -> ticc.ScatteringResult:
     """Return the fixed-(M, P) scattering result for Mg + NH(X 3Sigma-) in a static magnetic field."""
@@ -28,42 +28,42 @@ def run(
 
     # Prepare the field-free monomers.
     Mg = ticc.prepare_atom()
-    NH = ticc.prepare_diatom_monomer(
+    NH = ticc.prepare_diatom(
         potential=nh_potential,
         r=(1.4, 3.0),
         n_dvr=24,
         n_podvr=1,
         vmax=0,
         mass=ticc.reduced_mass(mass1=m_N, mass2=m_H),
-        two_jmax=6,
-        two_lambda_abs=0,
-        two_S=2,
+        jmax=3,
+        Lambda=0,
+        S=1,
         reflection_parity=-1,
         constants=ticc.FSConstants.from_unit(unit="cm-1", B=16.343, gamma=-0.055, lambda_ss=0.92),
     )
 
     # Dress the monomers in the magnetic field.
-    Mg_field = ticc.build_SpinMagneticMonomerBasis(
+    Mg_field = ticc.prepare_magnetic(
         monomer=Mg,
-        constants_or_op=ticc.AtomZeemanConstants(),
-        magnetic_strength=field_gauss,
-        magnetic_strength_unit="G",
+        constants=ticc.AtomZeemanConstants(),
+        strength=field_gauss,
+        unit="G",
     )
-    NH_field = ticc.build_SpinMagneticMonomerBasis(
+    NH_field = ticc.prepare_magnetic(
         monomer=NH,
-        constants_or_op=ticc.DiatomZeemanConstants(g_L=0.0, g_S=2.00231930436256, g_r=0.0),
-        magnetic_strength=field_gauss,
-        magnetic_strength_unit="G",
+        constants=ticc.DiatomZeemanConstants(g_L=0.0, g_S=2.00231930436256, g_r=0.0),
+        strength=field_gauss,
+        unit="G",
     )
 
     # Set up the interaction potential.
     pes = ticc.PESWrapper(interaction=mg_nh_interaction, monomer_Y=nh_potential)
 
     # Build the scattering system.
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         monomer_X=Mg_field,
         monomer_Y=NH_field,
-        two_M=two_M,
+        M=M,
         system_parity=system_parity,
         lmax=8,
         channel=ticc.ChannelSpec(E_Y_cut=150.0 * ticc.CM2AU),
@@ -80,15 +80,15 @@ def run(
     )
 
     # Shift collision energies above the |N=0, J=1, M_J=+1> threshold.
-    threshold = float(NH_field.block(2, -1).energies[0]) - system.basis.energy_zero
+    threshold = float(NH_field.block(1, -1).energies[0]) - system.basis.energy_zero
     energies = threshold + COLLISION_ENERGIES_CM * ticc.CM2AU
 
     # Propagate and match the scattering solutions.
     return ticc.solve(
-        problem=system,
+        system=system,
         Etot=energies,
         potential_grid=grid,
-        propagation=ticc.Propagation(device="cpu", inelastic_boundary="adiabatic"),
+        propagation=ticc.Propagation(device="cpu", boundary="adiabatic"),
     )
 
 

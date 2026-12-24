@@ -64,7 +64,7 @@ def _cross_grid(
         cos_gamma_a[None, :],
         arrangement_a,
         arrangement_b,
-        basis.mass,
+        basis.masses,
     )
     valid = theta_b < float(theta_max(rho_b, basis.scaled_r_max))
     denominator = np.sin(2.0 * theta_b)
@@ -145,7 +145,7 @@ def _integrate_channel_cross(
                     shifted_coefficients[K, shift] = coefficients
                     if K + shift not in angular_a:
                         angular_a[K + shift] = norm_YjK_table(basis.jmax, K + shift, cos_a)
-    reduced_mass, _ = mass_scale(basis.mass)
+    reduced_mass, _ = mass_scale(basis.masses)
     centrifugal = 1.0 / (2.0 * reduced_mass * rho_a**2 * np.cos(theta) ** 2)
     positions = {(K, L): np.ix_(a[0], b[0]) for K, a in groups_a.items() for L, b in groups_b.items()}
     active = np.flatnonzero(weights.ravel())
@@ -472,8 +472,8 @@ def _cross_integrals(
             if total_pes is not None and total_grid is None:
                 theta_a, _, _ = delves_theta_basis(basis, rho)
                 cos_gamma_a, _ = gauss_legendre_dvr(-1.0, 1.0, basis.n_gamma_quad)
-                total_grid = get_Vgrid_delves(total_pes, rho, arrangement_a, theta_a, cos_gamma_a, basis.mass)
-                reference = asymptotic_potential(total_pes, basis.mass)(arrangement_a, rho * np.sin(theta_a))
+                total_grid = get_Vgrid_delves(total_pes, rho, arrangement_a, theta_a, cos_gamma_a, basis.masses)
+                reference = asymptotic_potential(total_pes, basis.masses)(arrangement_a, rho * np.sin(theta_a))
             assert coefficients is not None and coefficients_b is not None
             S, V, C = _integrate_channel_cross(
                 basis,
@@ -518,8 +518,8 @@ def _cross_integrals(
     if total_pes is not None or total_grid is not None:
         if total_grid is None:
             assert total_pes is not None
-            total_grid = get_Vgrid_delves(total_pes, rho, arrangement_a, theta_a, cos_gamma_a, basis.mass)
-            reference = asymptotic_potential(total_pes, basis.mass)(arrangement_a, rho * np.sin(theta_a))
+            total_grid = get_Vgrid_delves(total_pes, rho, arrangement_a, theta_a, cos_gamma_a, basis.masses)
+            reference = asymptotic_potential(total_pes, basis.masses)(arrangement_a, rho * np.sin(theta_a))
         assert reference is not None
         expected_shape = (theta_a.size, cos_gamma_a.size)
         if total_grid.shape != expected_shape or reference.shape != theta_a.shape:
@@ -528,7 +528,7 @@ def _cross_integrals(
             raise ValueError(message)
         residual_ab, coriolis_ab = np.zeros_like(S_ab), np.zeros_like(S_ab)
         residual = total_grid - reference[:, None]
-        reduced_mass, _ = mass_scale(basis.mass)
+        reduced_mass, _ = mass_scale(basis.masses)
         radial_factor = 1.0 / (2.0 * reduced_mass * rho**2)
 
     n_sine = basis.n_sine

@@ -6,7 +6,7 @@ from numpy.typing import NDArray
 from scipy.sparse import csr_matrix
 
 from pyticc.basis.delves import DelvesBasis
-from pyticc.basis.monomer.delves import DelvesMonomer
+from pyticc.basis.monomer.delves import Delves
 from pyticc.matrix.delves.overlap import get_sector_transform_delves
 from pyticc.matrix.delves.surface import get_delves_reference_basis, get_surface_matrices_delves, solve_surface_delves
 from pyticc.pes.total import TotalPES
@@ -79,7 +79,7 @@ class DelvesHamiltonian:
     Members:
         basis: DelvesBasis - prepared channels and automatically resolved
             primitive Delves support
-        total_potential: TotalPES - scalar total three-body PES in bohr and
+        potential: TotalPES - scalar total three-body PES in bohr and
             Hartree
         overlap_cut: float - canonical channel-overlap eigenvalue cutoff
         energy_zero: float - native-PES energy subtracted from the total
@@ -87,7 +87,7 @@ class DelvesHamiltonian:
     """
 
     basis: DelvesBasis
-    total_potential: TotalPES
+    potential: TotalPES
     overlap_cut: float = 1.0e-4
     energy_zero: float = 0.0
 
@@ -96,7 +96,7 @@ class DelvesHamiltonian:
             message = "DelvesHamiltonian requires a DelvesBasis"
             logger.error(message)
             raise TypeError(message)
-        if not isinstance(self.total_potential, TotalPES):
+        if not isinstance(self.potential, TotalPES):
             message = "DelvesHamiltonian requires a TotalPES"
             logger.error(message)
             raise TypeError(message)
@@ -135,13 +135,13 @@ class DelvesHamiltonian:
         if self.basis.n_channel:
             reference_coefficients, reference_energies = get_delves_reference_basis(
                 self.basis,
-                self.total_potential,
+                self.potential,
                 rho,
                 asymptotic=False,
             )
             channel_H, channel_S = get_surface_matrices_delves(
                 self.basis,
-                self.total_potential,
+                self.potential,
                 rho,
                 coefficients=reference_coefficients,
                 reference_energies=reference_energies,
@@ -153,7 +153,7 @@ class DelvesHamiltonian:
             )
             coefficients = np.asarray(csr_matrix(reference_coefficients) @ contraction)
         else:
-            primitive_H, primitive_S = get_surface_matrices_delves(self.basis, self.total_potential, rho)
+            primitive_H, primitive_S = get_surface_matrices_delves(self.basis, self.potential, rho)
             energies, coefficients, overlap_eigenvalues = solve_surface_delves(
                 primitive_H,
                 primitive_S,
@@ -224,27 +224,27 @@ def build_hamiltonian(
         hamiltonian: DelvesHamiltonian - reactive Hamiltonian accepted by the
             common ``solve`` entry point
     """
-    if not isinstance(system.monomer_X, DelvesMonomer) or system.monomer_Y is not None:
+    if not isinstance(system.monomer_X, Delves) or system.monomer_Y is not None:
         message = "Delves Hamiltonian requires a reactive system with one prepared Delves monomer"
         logger.error(message)
         raise TypeError(message)
     if not isinstance(system.basis, DelvesBasis):
-        message = "Delves Hamiltonian requires channels prepared by build_ScattSystem"
+        message = "Delves Hamiltonian requires channels prepared by build_system"
         logger.error(message)
         raise TypeError(message)
-    if not isinstance(system.total_potential, TotalPES):
+    if not isinstance(system.potential, TotalPES):
         message = "Delves Hamiltonian requires a TotalPES"
         logger.error(message)
         raise TypeError(message)
 
     basis = system.basis
-    native_total_potential = system.total_potential
-    total_potential = native_total_potential
+    native_potential = system.potential
+    potential = native_potential
     if basis.energy_zero != 0.0:
-        total_potential = TotalPES(lambda bonds: native_total_potential(bonds) - basis.energy_zero)
+        potential = TotalPES(lambda bonds: native_potential(bonds) - basis.energy_zero)
     return DelvesHamiltonian(
         basis=basis,
-        total_potential=total_potential,
+        potential=potential,
         energy_zero=basis.energy_zero,
         overlap_cut=overlap_cut,
     )

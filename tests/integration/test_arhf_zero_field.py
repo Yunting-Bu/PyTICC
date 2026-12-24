@@ -10,23 +10,23 @@ from pyticc.basis.podvr import build_VibPODVR
 
 ROOT = Path(__file__).resolve().parents[2]
 ENERGIES = np.array([100.0, 300.0])
-PROP = ticc.Propagation(device="cpu", inelastic_boundary="adiabatic")
+PROP = ticc.Propagation(device="cpu", boundary="adiabatic")
 
 
 def compare(pes: ticc.PESWrapper) -> list[tuple]:
     """Use identical v=0 PODVR functions and B j(j+1) thresholds in both solvers."""
     m_Ar, m_H, m_F = ticc.element_masses_au("Ar", "H", "F")
     mass = ticc.reduced_mass(m_Ar, m_H + m_F)
-    vib = build_VibPODVR(ticc.build_SineDVR(1.5, 4.5, 100, ticc.reduced_mass(m_H, m_F), pes.monomer_Y), 5, vmax=0)
+    vib = build_VibPODVR(ticc.build_sine_dvr(1.5, 4.5, 100, ticc.reduced_mass(m_H, m_F), pes.monomer_Y), 5, vmax=0)
     constants = ticc.FSConstants.from_unit("cm-1", B=20.559)
     j = np.arange(4)
     levels = vib.energies[:, None] + constants.B * j * (j + 1)
     waves = np.repeat(vib.wavefunctions[:, :, None], len(j), axis=2)
     HF_free = ticc.DiatomBasis(ticc.RovibBasis(vib.grids, levels, waves), float(vib.energies[0]))
-    HF = ticc.build_spin_monomer(ticc.build_diatom_fs_basis(vib, (0, 2, 4, 6), 0, 0, constants))
-    HF_field = ticc.build_DiatomFSElectricBasis(HF, None, electric_strength=0.0)
+    HF = ticc.build_spin_monomer(ticc.spin.build_diatom_fs_basis(vib, (0, 2, 4, 6), 0, 0, constants))
+    HF_field = ticc.prepare_electric(HF, None, strength=0.0)
     Ar = ticc.prepare_atom()
-    zero = ticc.build_ScattSystem(Ar, HF_field, two_M=0, lmax=4, potential=pes, reduced_mass=mass)
+    zero = ticc.build_system(Ar, HF_field, M=0, lmax=4, potential=pes, reduced_mass=mass)
     radial = ((4.5, 6.5, 8.0, 12.0), (0.0025, 0.004, 0.005))
     grid = ticc.prepare_potential(zero, *radial, n_theta=24)
     result = ticc.solve(zero, ENERGIES * ticc.CM2AU, grid, PROP)
@@ -34,7 +34,7 @@ def compare(pes: ticc.PESWrapper) -> list[tuple]:
     rows = []
     free_grid = None
     for J, P in ((0, 1), (1, -1), (1, 1)):
-        free = ticc.build_ScattSystem(Ar, HF_free, Jtot=J, system_parity=P, potential=pes, reduced_mass=mass)
+        free = ticc.build_system(Ar, HF_free, Jtot=J, system_parity=P, potential=pes, reduced_mass=mass)
         if free_grid is None:
             free_grid = ticc.prepare_potential(free, *radial, n_theta=24)
         ref = ticc.solve(free, ENERGIES * ticc.CM2AU, free_grid, PROP)
@@ -43,7 +43,12 @@ def compare(pes: ticc.PESWrapper) -> list[tuple]:
 
 
 def compare_block(
-    J: int, P: int, tr: ticc.ElectricTransformBasis, ref: ticc.ScatteringResult, result: ticc.ScatteringResult, B: float,
+    J: int,
+    P: int,
+    tr: ticc.ElectricTransformBasis,
+    ref: ticc.ScatteringResult,
+    result: ticc.ScatteringResult,
+    B: float,
 ) -> list[tuple]:
     """Project both open-channel matrices onto the same (j, L) basis."""
     u, t = tr.U, tr.Tt

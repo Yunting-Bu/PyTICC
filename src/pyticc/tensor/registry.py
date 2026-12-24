@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pyticc.spin.monomer import SpinMonomerBasis
+    from pyticc.spin.monomer import Monomer
 
 BASES = {"HundCaseA": "hund_a", "Atom_FS": "atom_fs", "Atom_HFS": "atom_hfs", "HundCaseA_HFS": "diatom_hfs"}
 PAIRS = {}
@@ -20,7 +20,7 @@ DIATOM = {"orbital": 1, "spin": 1, "rotation": 1, "spin_dipole": 1, "spin_dipole
 NUCLEAR = {"I1": 1, "I2": 1, "Q1": 2, "Q2": 2}
 
 
-def channel_id(left: SpinMonomerBasis, right: SpinMonomerBasis) -> str:
+def channel_id(left: Monomer, right: Monomer) -> str:
     """Return the ordered channel identifier. One nuclear-spin basis suffices for HFS."""
     level = "hfs" if left.has_nuclear_spin or right.has_nuclear_spin else "fs"
     return f"{left.kind}_{right.kind}_{level}"

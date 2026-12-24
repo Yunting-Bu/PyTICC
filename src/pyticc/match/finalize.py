@@ -15,13 +15,13 @@ from pyticc.pes.total import TotalPES
 from pyticc.propagation.delves import DelvesPropagationResult
 from pyticc.result import FieldFreeBasis, KBlockResult, LogDArray, ReactiveScatteringResult, ScatteringResult
 from pyticc.spin.channel import SpinChannelBasis
-from pyticc.spin.electric_channel import FSElectricChannelBasis
-from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
+from pyticc.spin.magnetic_channel import MagneticChannelBasis
 from pyticc.system import Approx
 
 
 def finalize_scattering(
-    basis: ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis,
+    basis: ChannelBasis | SpinChannelBasis | ElectricChannelBasis | MagneticChannelBasis,
     Y_propagated: LogDArray,
     Etot: EnergyInput,
     reduced_mass: float,
@@ -30,7 +30,7 @@ def finalize_scattering(
     """Transform, asymptotically match, and package one exact result."""
     energies = get_Etot(Etot)
     Y_array = cast(LogDArray, np.asarray(Y_propagated))
-    if isinstance(basis, FSElectricChannelBasis | SpinMagneticChannelBasis):
+    if isinstance(basis, ElectricChannelBasis | MagneticChannelBasis):
         asymptotic_transform = np.eye(basis.n_channel, dtype=np.float64)
         L = np.asarray([channel.l for channel in basis], dtype=np.float64)
         transform = None
@@ -54,7 +54,7 @@ def finalize_scattering(
 
 def finalize_reactive_scattering(
     basis: DelvesBasis,
-    total_potential: TotalPES,
+    potential: TotalPES,
     propagation: DelvesPropagationResult,
     Etot: EnergyInput,
     *,
@@ -62,7 +62,7 @@ def finalize_reactive_scattering(
 ) -> ReactiveScatteringResult:
     """Transform, asymptotically match, and package one Delves reactive result."""
     energies = get_Etot(Etot)
-    channels = build_delves_asymptotic_basis(basis, total_potential, propagation.rho_final)
+    channels = build_delves_asymptotic_basis(basis, potential, propagation.rho_final)
     Y_asymptotic = transform_logD_to_delves_channels(
         basis,
         propagation.surface_rho,
@@ -85,7 +85,7 @@ def finalize_reactive_scattering(
         Jtot=int(basis.Jtot),
         system_parity=int(basis.system_parity),
         exchange_parity=int(basis.exchange_parity),
-        mass=(float(basis.mass[0]), float(basis.mass[1]), float(basis.mass[2])),
+        masses=(float(basis.masses[0]), float(basis.masses[1]), float(basis.masses[2])),
     )
 
 

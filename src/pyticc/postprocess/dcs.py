@@ -479,7 +479,7 @@ def dcs(
     M_max: float | None = None,
     M_values: Sequence[float] | None = None,
     reduced_mass: float | None = None,
-    mass: tuple[float, float, float] | None = None,
+    masses: tuple[float, float, float] | None = None,
 ) -> DCSResult:
     """Compute exact differential cross sections (field-free SF, electric SF, or Delves)."""
     if kind not in ("state_to_state", "total"):
@@ -487,7 +487,7 @@ def dcs(
     if reactive_angle not in ("product", "reactant"):
         raise ValueError(f"reactive_angle must be 'product' or 'reactant', got {reactive_angle!r}")
 
-    dataset = normalize_results(results, reduced_mass=reduced_mass, mass=mass)
+    dataset = normalize_results(results, reduced_mass=reduced_mass, masses=masses)
     if dataset.representation == "coupled_states":
         raise NotImplementedError(
             "Differential cross sections are not implemented for CS/NNCC (CoupledStatesResult); use exact close-coupling (Approx.EXACT) for DCS."

@@ -41,10 +41,10 @@ def _exec_python(args: Sequence[str]) -> int:
 
 def _format_toml_report(result: object, *, include_summary: bool, include_smatrix: bool) -> str:
     """Format a calculation result returned by pyticc.run()."""
-    from pyticc import CoupledStatesResult, TriatomBasis, report
+    from pyticc import CoupledStatesResult, Triatom, report
     from pyticc.scattering.scan import FieldScanResult
 
-    if isinstance(result, TriatomBasis):
+    if isinstance(result, Triatom):
         return report.rovib_levels(basis=result) if include_summary else ""
     sections: list[str] = []
     if include_summary:
@@ -144,7 +144,7 @@ def _cmd_derive(argv: Sequence[str]) -> int:
     """Generate numerical kernels and a Markdown derivation from a tensor definition."""
     import tomllib
 
-    from pyticc.tensor import Result, derive
+    from pyticc.tensor import FieldResult, Result, derive
 
     parser = argparse.ArgumentParser(prog="pyticc derive", description="Generate numerical kernels and a Markdown derivation.")
     parser.add_argument("definition", type=Path)
@@ -157,7 +157,7 @@ def _cmd_derive(argv: Sequence[str]) -> int:
         if set(data) not in ({"basis", "operators"}, {"basis", "operator"}):
             raise ValueError("Expected basis and either operator or [operators]")
         result = derive(basis=data["basis"], operator=data.get("operators", data.get("operator")))
-        if not isinstance(result, Result):
+        if not isinstance(result, (Result, FieldResult)):
             raise ValueError("Expected tensor definitions")
         path = result.export(args.output or args.definition.with_suffix(""), backend=args.backend)
     except (OSError, ValueError, AssertionError) as exc:

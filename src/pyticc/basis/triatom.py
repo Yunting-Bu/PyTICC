@@ -7,7 +7,7 @@ from numpy.typing import NDArray
 from scipy.linalg import block_diag, eigh
 from scipy.sparse import csr_matrix
 
-from pyticc.basis.dvr import SineDVR, build_SineDVR, phase_fix
+from pyticc.basis.dvr import SineDVR, build_sine_dvr, phase_fix
 from pyticc.basis.podvr import VibPODVR, build_VibPODVR
 from pyticc.matrix.triatom import TriatomHamiltonianData, TriatomPES, _radial_masses, get_hmat_triatom_unsym, prepare_triatom_hamiltonian
 from pyticc.matrix.triatom_iterative import _sector_eigenpairs
@@ -41,7 +41,7 @@ class TriatomBlock:
 
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
-class TriatomBasis:
+class Triatom:
     """
     Contracted asymptotic eigenstates of a triatomic monomer.
 
@@ -86,7 +86,7 @@ class TriatomBasis:
     radial_2: VibPODVR | None = None
     cos_theta: NDArray[np.float64] | None = None
     theta_weights: NDArray[np.float64] | None = None
-    energy_shift: float = 0.0
+    energy_zero: float = 0.0
     embedding: Embedding = "bisector_z"
 
     def __post_init__(self) -> None:
@@ -198,7 +198,7 @@ class TriatomBasis:
 
 # ----------------------------------------------------------------------------------------
 def get_triatom_expansion(
-    basis: TriatomBasis,
+    basis: Triatom,
     j: int,
     K: int,
     t: int,
@@ -212,7 +212,7 @@ def get_triatom_expansion(
     signs of omega and both radial permutations are expanded explicitly.
 
     Inputs:
-        basis: TriatomBasis - contracted triatomic monomer basis
+        basis: Triatom - contracted triatomic monomer basis
         j: int - triatomic rotational angular momentum
         K: int - system helicity
         t: int - zero-based contracted-state index
@@ -320,7 +320,7 @@ def _exchange_terms(
     return ((omega, v1, v2, 1 / np.sqrt(2)), (partner, v2, v1, sign / np.sqrt(2)))
 
 
-def _grid_expansion(basis: TriatomBasis, j: int, K: int, t: int, parity: int | None) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+def _grid_expansion(basis: Triatom, j: int, K: int, t: int, parity: int | None) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
     """Expand both radial permutations, leaving K=0 parity to the angular grid."""
     block = basis.block(j, K, parity)
     columns = np.flatnonzero(block.t_indices == t)
@@ -446,7 +446,7 @@ def _match_K0_states(
 
 
 # ----------------------------------------------------------------------------------------
-def build_TriatomBasis(
+def build_triatom(
     potential: TriatomPES,
     dvr_1: SineDVR,
     dvr_2: SineDVR,
@@ -463,7 +463,7 @@ def build_TriatomBasis(
     matching_tolerance: float = 1.0e-8,
     Kmax: int | None = None,
     embedding: Embedding = "bisector_z",
-) -> TriatomBasis:
+) -> Triatom:
     r"""
     Solve the contracted rovibrational eigenstates of a triatomic monomer.
 
@@ -477,7 +477,7 @@ def build_TriatomBasis(
 
     Inputs:
         potential: TriatomPES - monomer PES accepting (3, n_point) internal
-            coordinates (Radau or Jacobi as in prepare_Triatom) in bohr and radians
+            coordinates (Radau or Jacobi as in prepare_triatom) in bohr and radians
             and returning (n_point,) energies in Hartree
         dvr_1: SineDVR - first one-dimensional reference calculation
         dvr_2: SineDVR - second one-dimensional reference calculation
@@ -497,7 +497,7 @@ def build_TriatomBasis(
             basis, while None or a positive value preserves positive-K blocks
 
     Returns:
-        basis: TriatomBasis - contracted basis with Eint shape
+        basis: Triatom - contracted basis with Eint shape
             (j2max + 1,tmax + 1), K0_available shape
             (2,j2max + 1,tmax + 1), and positive_K_available shape
             (j2max + 1,tmax + 1)
@@ -667,7 +667,7 @@ def build_TriatomBasis(
         logger.error(message)
         raise ValueError(message)
     Eint[finite] -= shift
-    return TriatomBasis(
+    return Triatom(
         Eint=Eint,
         jmax=j2max,
         tmax=tmax,
@@ -681,12 +681,12 @@ def build_TriatomBasis(
         radial_2=radial_2,
         cos_theta=data.cos_theta,
         theta_weights=data.theta_weights,
-        energy_shift=shift,
+        energy_zero=shift,
     )
 
 
 # ----------------------------------------------------------------------------------------
-def prepare_Triatom(
+def prepare_triatom(
     potential: TriatomPES | None,
     *,
     r: tuple[tuple[float, float], tuple[float, float]],
@@ -704,7 +704,7 @@ def prepare_Triatom(
     matching_tolerance: float = 1.0e-8,
     Kmax: int | None = None,
     embedding: Embedding = "bisector_z",
-) -> TriatomBasis:
+) -> Triatom:
     r"""
     Prepare a contracted triatomic monomer basis from one physical monomer PES.
 
@@ -751,7 +751,7 @@ def prepare_Triatom(
             explicitly K=0-only contracted basis
 
     Returns:
-        basis: TriatomBasis - contracted basis containing both K=0 parity sectors
+        basis: Triatom - contracted basis containing both K=0 parity sectors
     """
     if potential is None:
         message = "Triatomic monomer preparation requires a monomer potential"
@@ -774,9 +774,9 @@ def prepare_Triatom(
         return evaluate
 
     mass_1, mass_2 = _radial_masses(masses, embedding)
-    dvr_1 = build_SineDVR(r[0][0], r[0][1], n_dvr[0], mass_1, reference_potential(0))
-    dvr_2 = build_SineDVR(r[1][0], r[1][1], n_dvr[1], mass_2, reference_potential(1))
-    return build_TriatomBasis(
+    dvr_1 = build_sine_dvr(r[0][0], r[0][1], n_dvr[0], mass_1, reference_potential(0))
+    dvr_2 = build_sine_dvr(r[1][0], r[1][1], n_dvr[1], mass_2, reference_potential(1))
+    return build_triatom(
         potential=potential,
         dvr_1=dvr_1,
         dvr_2=dvr_2,

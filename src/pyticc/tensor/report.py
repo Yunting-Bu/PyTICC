@@ -189,6 +189,8 @@ def _scalar(basis: str, a: str, b: str) -> str:
         return r"\delta_{K'K}\sum_{\alpha,g} A_{i\alpha g}^*\,\xi(R,r_g,\theta_g)\,A_{j\alpha g}" + (
             r"\Lambda_\alpha\Sigma_\alpha" if b == "lambda_sigma" else ""
         )
+    if a == "C2" and b == "dipole_pair":
+        return r"\langle i|(2\cos\theta_X\cos\theta_Y-\sin\theta_X\sin\theta_Y\cos\phi)/\sqrt6|j\rangle_{\rm BF}"
     if a == "C2":
         return r"\langle i|(3 S_{Xz} S_{Yz}-\boldsymbol S_X\cdot\boldsymbol S_Y)/\sqrt6|j\rangle_{\rm BF}"
     if basis not in PAIRS:
@@ -239,7 +241,7 @@ def render(basis: str, tex: str, nodes: list[Factor], indices: dict[Factor, int]
     elif "C2" in scalars:
         lines.append(
             r"Choose $z\parallel R$ in the body-fixed frame, so $C^2_q(\hat R)=\delta_{q0}$. "
-            r"Expand $[S_X\otimes S_Y]^2_0$ with Clebsch–Gordan coefficients, rotate the spins and project onto normalized channels."
+            r"Project the rank-two product of the two unit axes or electron spins onto the normalized channels."
         )
     elif basis == "hund_a":
         lines.append(_SIGNED)

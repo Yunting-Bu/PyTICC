@@ -195,12 +195,12 @@ def _solve_a_bc_blocks(
     J_list: tuple[int, ...] = (0, 1, 2),
     approx: ticc.Approx = ticc.Approx.EXACT,
     K_delta: int = 1,
-    mode: str = "inelastic",
+    boundary: str = "adiabatic",
 ):
     results = []
     for J in J_list:
         for P in (1, -1):
-            system = ticc.build_ScattSystem(
+            system = ticc.build_system(
                 ticc.prepare_atom(),
                 diatom,
                 Jtot=J,
@@ -213,7 +213,7 @@ def _solve_a_bc_blocks(
             if system.basis.n_channel == 0:
                 continue
             grid = ticc.prepare_potential(system, (2.2, 4.2), (0.05,), n_theta=10)
-            results.append(ticc.solve(system, energies, grid, ticc.Propagation(mode=mode)))
+            results.append(ticc.solve(system, energies, grid, ticc.Propagation(boundary=boundary)))
     return results
 
 
@@ -226,8 +226,8 @@ def test_postprocess_probability_ics_unitarity_detailed_balance_and_capture() ->
 
     pes = PESWrapper(interaction=interaction)
     energies = (0.025, 0.08, 0.14)
-    exact_res = _solve_a_bc_blocks(diatom, pes, energies, J_list=(0, 1, 2), mode="inelastic")
-    cap_res = _solve_a_bc_blocks(diatom, pes, energies, J_list=(0, 1, 2), mode="capture")
+    exact_res = _solve_a_bc_blocks(diatom, pes, energies, J_list=(0, 1, 2), boundary="adiabatic")
+    cap_res = _solve_a_bc_blocks(diatom, pes, energies, J_list=(0, 1, 2), boundary="capture")
 
     mixed = [exact_res[0], replace(exact_res[1], reduced_mass=4.0)]
     for blocks in (mixed, mixed[::-1]):
@@ -324,7 +324,7 @@ def test_postprocess_exact_sf_dcs_matches_direct_sf_and_ics_across_systems() -> 
     abc_blocks: list[ScatteringResult] = []
     for J in (0, 1, 2):
         for P in (1, -1):
-            sys = ticc.build_ScattSystem(atom, diatom, Jtot=J, system_parity=P, reduced_mass=mu)
+            sys = ticc.build_system(atom, diatom, Jtot=J, system_parity=P, reduced_mass=mu)
             basis = build_ChannelBasis(sys)
             if basis.n_channel == 0:
                 continue
@@ -364,7 +364,7 @@ def test_postprocess_exact_sf_dcs_matches_direct_sf_and_ics_across_systems() -> 
     adapted_22: list[ScatteringResult] = []
     for J in (0, 1):
         for P in (1, -1):
-            sys = ticc.build_ScattSystem(diatom2, diatom2, Jtot=J, system_parity=P, reduced_mass=mu)
+            sys = ticc.build_system(diatom2, diatom2, Jtot=J, system_parity=P, reduced_mass=mu)
             basis = build_ChannelBasis(sys)
             B, L = get_Bmat_BF_to_SF(basis)
             # Construct exchange-symmetric S_SF by block-projecting onto eta=+1 and eta=-1!
@@ -493,7 +493,7 @@ def test_postprocess_exact_sf_dcs_matches_direct_sf_and_ics_across_systems() -> 
     for f_idx, f_state in enumerate(ics_sp.final_states):
         dcs_int = 2.0 * np.pi * float(np.sum(gl_weights * dcs_sp.values[f_idx, 0]))
         np.testing.assert_allclose(dcs_int, ics_sp.values[f_idx, 0], rtol=1e-11, atol=1e-12)
-        target_fY = f_state.get("two_f_Y")
+        target_fY = f_state.get("f_Y")
         ref = _direct_sf_dcs_reference(
             spin_blocks,
             lambda st: st[2] == 1,
@@ -513,7 +513,7 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
     vib = VibPODVR(np.array([r0]), np.array([0.0]), np.ones((1, 1)))
     sigma = build_spin_monomer(build_diatom_fs_basis(vib, (0, 2), 0, 0, rotor))
     resp = _response(r0, 0.4)
-    dressed = ticc.build_DiatomFSElectricBasis(sigma, resp, electric_strength=2.0e-3)
+    dressed = ticc.prepare_electric(sigma, resp, strength=2.0e-3)
     mu = 4.0
     rng = np.random.default_rng(19)
 
@@ -524,7 +524,9 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
                 if exch:
                     for eta in (1, -1):
                         for sig in (1, -1):
-                            b = ticc.build_FSElectricChannels(dressed_b, dressed_b, two_M=0, lmax=1, molecule_exchange=eta, reflection_symmetry=sig)
+                            b = ticc.spin.build_electric_channels(
+                                dressed_b, dressed_b, two_M=0, lmax=1, molecule_exchange=eta, reflection_symmetry=sig
+                            )
                             S_list = tuple(_symmetric_unitary(rng, b.n_channel) for _ in energy_arr)
                             blocks.append(
                                 ScatteringResult(
@@ -539,7 +541,7 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
                             )
                 else:
                     for sig in (1, -1):
-                        b = ticc.build_FSElectricChannels(dressed_b, dressed_b, two_M=0, lmax=1, reflection_symmetry=sig)
+                        b = ticc.spin.build_electric_channels(dressed_b, dressed_b, two_M=0, lmax=1, reflection_symmetry=sig)
                         S_list = tuple(_symmetric_unitary(rng, b.n_channel) for _ in energy_arr)
                         blocks.append(
                             ScatteringResult(
@@ -553,7 +555,7 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
                             )
                         )
             else:
-                b = ticc.build_FSElectricChannels(dressed_b, dressed_b, two_M=two_M, lmax=1)
+                b = ticc.spin.build_electric_channels(dressed_b, dressed_b, two_M=two_M, lmax=1)
                 S_list = tuple(_symmetric_unitary(rng, b.n_channel) for _ in energy_arr)
                 blocks.append(
                     ScatteringResult(
@@ -568,12 +570,12 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
                 )
         return blocks
 
-    b_max = float(np.max(ticc.build_FSElectricChannels(dressed, dressed, two_M=0, lmax=1).E_int))
+    b_max = float(np.max(ticc.spin.build_electric_channels(dressed, dressed, two_M=0, lmax=1).E_int))
     energies = np.array([b_max + 0.02, b_max + 0.05])
     ref_blocks = build_field_blocks(dressed, energies, reflection=True, exch=False)
 
     # Reconstruct unreflected M=0 manually to verify reflection recombination.
-    unref_m0 = ticc.build_FSElectricChannels(dressed, dressed, two_M=0, lmax=1)
+    unref_m0 = ticc.spin.build_electric_channels(dressed, dressed, two_M=0, lmax=1)
     S_m0 = [np.zeros((unref_m0.n_channel, unref_m0.n_channel), dtype=np.complex128) for _ in energies]
     for r in ref_blocks:
         if r.basis.reflection_symmetry != 0:
@@ -635,7 +637,7 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
 
     pes = PESWrapper(interaction=pes_fn)
     strengths_kvcm = (0.0, 5.0, 10.0)
-    scan_plus = ticc.scan_fields(
+    scan_plus = ticc.scan_electric(
         sigma,
         sigma,
         resp,
@@ -644,17 +646,17 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
         [0.015, 0.035],
         boundaries=(4.0, 4.4),
         half_steps=(0.1,),
-        two_M=0,
+        M=0,
         lmax=1,
         reflection_symmetry=1,
-        electric_strength_unit="kV/cm",
+        unit="kV/cm",
         potential=pes,
         reduced_mass=mu,
         n_theta_X=6,
         n_theta_Y=6,
         n_phi=6,
     )
-    scan_minus = ticc.scan_fields(
+    scan_minus = ticc.scan_electric(
         sigma,
         sigma,
         resp,
@@ -663,10 +665,10 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
         [0.015, 0.035],
         boundaries=(4.0, 4.4),
         half_steps=(0.1,),
-        two_M=0,
+        M=0,
         lmax=1,
         reflection_symmetry=-1,
-        electric_strength_unit="kV/cm",
+        unit="kV/cm",
         potential=pes,
         reduced_mass=mu,
         n_theta_X=6,
@@ -703,7 +705,7 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
     assert prob_sub.values.shape[0] == 2 and prob_sub.values.shape[3] == 1
 
     # Collision-mode scan with energy_scope="collision" filtering
-    scan_col = ticc.scan_fields(
+    scan_col = ticc.scan_electric(
         sigma,
         sigma,
         resp,
@@ -712,10 +714,10 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
         [0.015, 0.035],
         boundaries=(4.0, 4.4),
         half_steps=(0.1,),
-        two_M=0,
+        M=0,
         lmax=0,
         incident_channel=0,
-        electric_strength_unit="kV/cm",
+        unit="kV/cm",
         potential=pes,
         reduced_mass=mu,
         n_theta_X=4,
@@ -731,7 +733,7 @@ def test_postprocess_electric_sf_and_field_scan() -> None:
     exch_ref_m0 = [r for r in build_field_blocks(dressed, energies, reflection=True, exch=True) if r.basis.two_M == 0]
     exch_unref_m0 = []
     for eta in (1, -1):
-        b_exch = ticc.build_FSElectricChannels(dressed, dressed, two_M=0, lmax=1, molecule_exchange=eta)
+        b_exch = ticc.spin.build_electric_channels(dressed, dressed, two_M=0, lmax=1, molecule_exchange=eta)
         S_exch = [np.zeros((b_exch.n_channel, b_exch.n_channel), dtype=np.complex128) for _ in energies]
         for r in exch_ref_m0:
             if r.basis.molecule_exchange == eta and r.basis.reflection is not None:
@@ -791,7 +793,7 @@ def test_postprocess_delves_reactive_ics_and_dcs() -> None:
                 n = len(qns)
                 e_arr = np.asarray([0.05 + 0.02 * j * (j + 1) + 0.01 * (a - 1) for (a, _, j, _) in qns], dtype=np.float64)
                 db = DelvesBasis(
-                    mass=masses,
+                    masses=masses,
                     Jtot=J,
                     system_parity=P,
                     exchange_parity=0,
@@ -835,7 +837,7 @@ def test_postprocess_delves_reactive_ics_and_dcs() -> None:
                         Jtot=J,
                         system_parity=P,
                         exchange_parity=0,
-                        mass=masses,
+                        masses=masses,
                     )
                 )
         return out
@@ -989,7 +991,7 @@ def test_postprocess_smatrix_archive_roundtrip_and_filtering(tmp_path: Path) -> 
     vib = VibPODVR(np.array([2.0]), np.array([0.0]), np.ones((1, 1)))
     sigma = build_spin_monomer(build_diatom_fs_basis(vib, (0,), 0, 0, FSConstants(B=0.01)))
     resp = _response(2.0, 0.2)
-    scan = ticc.scan_fields(
+    scan = ticc.scan_electric(
         sigma,
         sigma,
         resp,
@@ -998,9 +1000,9 @@ def test_postprocess_smatrix_archive_roundtrip_and_filtering(tmp_path: Path) -> 
         energies[:2],
         boundaries=(4.0, 4.4),
         half_steps=(0.1,),
-        two_M=0,
+        M=0,
         lmax=0,
-        electric_strength_unit="kV/cm",
+        unit="kV/cm",
         potential=PESWrapper(interaction=lambda R, coords: np.zeros(coords.shape[1])),
         reduced_mass=4.0,
         n_theta_X=4,

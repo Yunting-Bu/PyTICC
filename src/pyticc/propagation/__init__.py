@@ -1,4 +1,4 @@
-from pyticc.propagation.config import Propagation, PropagationMode
+from pyticc.propagation.config import Boundary, Propagation
 from pyticc.propagation.delves import DelvesPropagationResult, propagate_delves
 from pyticc.propagation.device import ResolvedDevice, resolve_device
 from pyticc.propagation.grid import RadialSector, build_radial_sectors
@@ -8,7 +8,7 @@ from pyticc.propagation.runner import propagate
 __all__ = [
     "RadialSector",
     "Propagation",
-    "PropagationMode",
+    "Boundary",
     "DelvesPropagationResult",
     "ResolvedDevice",
     "build_radial_sectors",

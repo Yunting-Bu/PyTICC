@@ -29,7 +29,7 @@ def run() -> ticc.ScatteringResult:
         reduced_mass_H2HF = ticc.reduced_mass(mass1=m_H2, mass2=m_HF)
 
         # Prepare the diatomic basis.
-        H2 = ticc.prepare_Diatom(
+        H2 = ticc.prepare_diatom(
             potential=pes.monomer_X,
             r=(0.4, 3.5),
             n_dvr=99,
@@ -39,7 +39,7 @@ def run() -> ticc.ScatteringResult:
             mass=reduced_mass_H2,
         )
 
-        HF = ticc.prepare_Diatom(
+        HF = ticc.prepare_diatom(
             potential=pes.monomer_Y,
             r=(0.7, 4.7),
             n_dvr=99,
@@ -51,7 +51,7 @@ def run() -> ticc.ScatteringResult:
         total_energies = np.array([100.0, 300.0, 500.0]) * ticc.CM2AU
 
         # Build the scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=H2,
             monomer_Y=HF,
             Jtot=0,
@@ -79,7 +79,7 @@ def run() -> ticc.ScatteringResult:
 
         # Propagate and match the scattering solutions.
         return ticc.solve(
-            problem=system,
+            system=system,
             Etot=total_energies,
             potential_grid=grid,
             propagation=ticc.Propagation(),

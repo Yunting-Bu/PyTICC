@@ -23,7 +23,7 @@ MASSES = (
 
 def _solve(
     total: ticc.TotalPES, frame: str, n: int, cutoff: int, exchange: int, vibration: bool = False
-) -> ticc.TriatomBasis:
+) -> ticc.Triatom:
     jacobi = frame == "jacobi_z"
     if jacobi:
         box = ((1.0, 5.4), (0.05, 2.5)) if vibration else ((1.4, 4.6), (0.2, 2.1))
@@ -37,7 +37,7 @@ def _solve(
         return total(bonds=np.stack([np.linalg.norm(v, axis=0) for v in (a - b, b - c, c - a)]))
 
     # Prepare the triatomic rovibrational basis.
-    return ticc.prepare_Triatom(
+    return ticc.prepare_triatom(
         potential=potential,
         r=box,
         n_dvr=(121 if vibration else 99,) * 2,
@@ -56,7 +56,7 @@ def _solve(
     )
 
 
-def _matched(basis: ticc.TriatomBasis, j: int, sign: int, rank: int) -> float:
+def _matched(basis: ticc.Triatom, j: int, sign: int, rank: int) -> float:
     indices = np.flatnonzero(basis.K0_available[(sign + 1) // 2, j])
     if rank >= indices.size:
         raise ValueError(f"Missing {basis.embedding} level at {j=}, {sign=}, {rank=}")
@@ -65,7 +65,7 @@ def _matched(basis: ticc.TriatomBasis, j: int, sign: int, rank: int) -> float:
 
 def _compare(total: ticc.TotalPES) -> list[tuple]:
     @cache
-    def run(frame: str, n: int, cutoff: int, exchange: int, vibration: bool) -> ticc.TriatomBasis:
+    def run(frame: str, n: int, cutoff: int, exchange: int, vibration: bool) -> ticc.Triatom:
         return _solve(total=total, frame=frame, n=n, cutoff=cutoff, exchange=exchange, vibration=vibration)
 
     rows = []
@@ -118,7 +118,7 @@ def _monomer() -> None:
     def monomer_potential(coordinates: np.ndarray) -> np.ndarray:
         return h2o_radau_potential(total_pes=h2o_total, masses=MASSES, coordinates=coordinates)
 
-    basis = ticc.prepare_Triatom(
+    basis = ticc.prepare_triatom(
         potential=monomer_potential,
         r=((1.2, 2.8), (1.2, 2.8)),
         n_dvr=(99, 99),
@@ -140,7 +140,7 @@ def _monomer() -> None:
         raise RuntimeError("Prepared triatomic basis has no radial PODVR data")
     print("PODVR r1 points:", np.round(radial_1.grids, 4))
     print("PODVR r2 points:", np.round(radial_2.grids, 4))
-    print(f"ground energy shift: {basis.energy_shift * ticc.AU2CM:.4f} cm^-1")
+    print(f"ground energy shift: {basis.energy_zero * ticc.AU2CM:.4f} cm^-1")
     print("j2  t  Eint/cm^-1  (PyTICC, zero-based t)")
     for j2 in range(13):
         for t in range(basis.tmax + 1):

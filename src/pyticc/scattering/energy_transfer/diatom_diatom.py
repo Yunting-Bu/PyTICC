@@ -141,7 +141,7 @@ def build_hamiltonian(
         logger.error(message)
         raise ValueError(message)
     if not isinstance(system.basis, ChannelBasis):
-        message = "Diatom-diatom Hamiltonian requires channels prepared by build_ScattSystem"
+        message = "Diatom-diatom Hamiltonian requires channels prepared by build_system"
         logger.error(message)
         raise TypeError(message)
 

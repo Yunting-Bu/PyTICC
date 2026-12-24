@@ -39,7 +39,7 @@ def test_triatom_monomer_only_accepts_vector_energies() -> None:
         return np.zeros((q.shape[1], 1))
 
     with pytest.raises(ValueError, match="Triatom potential returned shape"):
-        ticc.prepare_Triatom(
+        ticc.prepare_triatom(
             potential=potential,
             r=((1.2, 2.8), (1.2, 2.8)),
             n_dvr=(8, 8),

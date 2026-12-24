@@ -17,9 +17,9 @@ from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
 from pyticc.basis.angle import gauss_legendre_dvr
-from pyticc.basis.monomer.atom_electric_fs import build_AtomFSElectricBasis
-from pyticc.basis.monomer.diatom_electric_fs import build_DiatomFSElectricBasis, prepare_dipole_operator
-from pyticc.basis.monomer.spin_magnetic import build_SpinMagneticMonomerBasis
+from pyticc.basis.monomer.axial import magnetic_input, prepare_axial
+from pyticc.basis.monomer.electric import build_atom_electric, build_diatom_electric, prepare_dipole_operator
+from pyticc.basis.monomer.magnetic import build_magnetic
 from pyticc.constants import ElectricFieldUnit, MagneticFieldUnit, electric_field_to_au, magnetic_field_to_au
 from pyticc.electric import ElectricResponseTable, ElectronicElectricResponseTable, load_response_csv
 from pyticc.energy import EnergyInput, get_Etot
@@ -51,9 +51,10 @@ from pyticc.scattering.energy_transfer.field_bf import (
     prepare_field_bf_vbasis,
     resolve_field_quadrature,
 )
+from pyticc.scattering.energy_transfer.field_terms import FieldInteractions
 from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, prepare_potential
 from pyticc.scattering.solver import _empty_scattering_result
-from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
 from pyticc.spin.electric_shared import (
     SharedCoupledPlan,
     assemble_dressed_from_coupled,
@@ -64,11 +65,13 @@ from pyticc.spin.electric_shared import (
     device_shared_coupled_plan,
 )
 from pyticc.spin.field_transform import build_field_transform
-from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
-from pyticc.spin.monomer import SpinMonomerBasis
-from pyticc.system import ChannelSpec, ScattSystem, build_ScattSystem
+from pyticc.spin.magnetic_channel import MagneticChannelBasis
+from pyticc.spin.monomer import Monomer
+from pyticc.system import ChannelSpec, ScattSystem, build_system
+from pyticc.tensor.compiler import TensorTerm
+from pyticc.tensor.field import FieldTerm
 
-FieldChannelBasis = FSElectricChannelBasis | SpinMagneticChannelBasis
+FieldChannelBasis = ElectricChannelBasis | MagneticChannelBasis
 IncidentChannelSelector = int | Callable[[FieldChannelBasis], int]
 ScanEnergyMode = Literal["total", "collision"]
 
@@ -182,6 +185,7 @@ def _propagate_field_batch(
     potential_grid: PotentialGrid,
     bf_vbasis: FieldBFVBasis,
     shared_plan: SharedCoupledPlan,
+    interactions: FieldInteractions | None,
     propagation_config: Propagation,
     device: JaxDevice,
     device_kernels: bool,
@@ -193,7 +197,6 @@ def _propagate_field_batch(
     vk_elements: int,
 ) -> tuple[dict[int, ScatteringResult], int, int]:
     dev = device
-    adiabatic_boundary = propagation_config.inelastic_boundary in ("adiabatic", "auto")
 
     n_active = len(active_field_indices)
     max_channel = max(channels[idx].n_channel for idx in active_field_indices)
@@ -212,7 +215,7 @@ def _propagate_field_batch(
         n_grid=grid_doubles,
         n_channel=max_channel,
         n_energy=max_energies,
-        memory_limit_mb=radial_budget_mb,
+        memory_mb=radial_budget_mb,
         state_matrix_elements=max_channel**2,
         matrix_elements_per_point=matrix_elements_per_point,
         state_itemsize=state_itemsize,
@@ -223,7 +226,7 @@ def _propagate_field_batch(
         n_grid=grid_doubles,
         n_channel=max_channel,
         n_energy=max_energies,
-        memory_limit_mb=radial_budget_mb,
+        memory_mb=radial_budget_mb,
         state_matrix_elements=max_channel**2,
         matrix_elements_per_point=matrix_elements_per_point,
         state_itemsize=state_itemsize,
@@ -286,6 +289,8 @@ def _propagate_field_batch(
             vk_bytes = _array_nbytes(vk if device_kernels else vk.matrices)
             vc = assemble_shared_coupled_blocks_device(plan_device, vk) if device_kernels else assemble_shared_coupled_blocks(shared_plan, vk)
             del vk
+            if interactions is not None:
+                vc = interactions.add(vc, new_points, dev if device_kernels else None)
             vc_bytes = _array_nbytes(vc)
             contractions += 1
             peak_bytes = max(peak_bytes, total_state_bytes + vk_bytes + max(raw_bytes, vc_bytes))
@@ -309,7 +314,6 @@ def _propagate_field_batch(
                     sector_half_steps,
                     dev,
                     propagation_config,
-                    adiabatic_boundary,
                     correction_workspace_bytes,
                 )
                 del points
@@ -351,15 +355,32 @@ def _propagate_field_batch(
     return results_by_field, contractions, peak_bytes
 
 
-def scan_fields(
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
+def _scan_terms(x, y, kind, left, right, exchange):
+    ax = prepare_axial(x, kind, left)
+    ay = prepare_axial(y, kind, right)
+    if (
+        x is y
+        and len(left) == len(right)
+        and all(a.factor == b.factor and np.array_equal(a.coefficient, b.coefficient) for a, b in zip(left, right, strict=True))
+    ):
+        ay = ax
+    if exchange and ax is not ay:
+        raise ValueError("Exchange symmetry requires identical field_terms_X and field_terms_Y")
+    return ax, ay
+
+
+def scan_electric(
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
     response_X: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None,
     response_Y: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None,
     strengths: Sequence[float] | NDArray[np.float64],
     energies: EnergyInput,
     *,
-    two_M: int,
+    M: float,
+    field_terms_X: Sequence[FieldTerm] = (),
+    field_terms_Y: Sequence[FieldTerm] = (),
+    interaction_terms: tuple[TensorTerm, ...] = (),
     lmax: int,
     potential: PESWrapper | LambdaPES | SpinResolvedPES,
     reduced_mass: float,
@@ -375,10 +396,11 @@ def scan_fields(
     propagation: Propagation | None = None,
     molecule_exchange: int = 0,
     reflection_symmetry: int = 0,
-    electric_strength_unit: ElectricFieldUnit = "au",
+    unit: ElectricFieldUnit = "au",
+    energy_mode: ScanEnergyMode | None = None,
     incident_channel: IncidentChannelSelector | None = None,
     storage: StoragePath = None,
-    storage_memory_mb: float = 512.0,
+    memory_mb: float = 512.0,
     compression: CompressionMode = "fast",
     overwrite: bool = False,
     reuse: bool = True,
@@ -397,13 +419,15 @@ def scan_fields(
     estimate. At least one field and one radial sector are processed at a time.
 
     Inputs:
-        monomer_X, monomer_Y: SpinMonomerBasis - field-free atom or diatom X and diatom Y
+        monomer_X, monomer_Y: Monomer - field-free atom or diatom X and diatom Y
+        interaction_terms: field-independent scalar pair interactions in the field-free monomer order
+        field_terms_X, field_terms_Y: additional bound electric operators for each monomer
         response_X, response_Y: response table or CSV path for each monomer (None for atoms)
         strengths: sequence - signed field strengths in the selected unit
         energies: EnergyInput - total energies in atomic units (relative to each
             field's ground zero), or collision energies above ``incident_channel``
-            when ``incident_channel`` is provided
-        two_M: int - conserved doubled total SF projection
+            when ``energy_mode='collision'`` or ``incident_channel`` is provided
+        M: float - conserved total SF projection
         lmax: int - largest end-over-end angular momentum
         potential: PESWrapper | LambdaPES | SpinResolvedPES - interaction PES
         reduced_mass: float - collision reduced mass in atomic units
@@ -420,12 +444,14 @@ def scan_fields(
         propagation: Propagation | None - propagation settings
         molecule_exchange: int - identical-monomer exchange eigenvalue, or zero
         reflection_symmetry: int - M=0 reflection eigenvalue (+1/-1), or zero
-        electric_strength_unit: ElectricFieldUnit - au or kV/cm
-        incident_channel: int | Callable[[FSElectricChannelBasis], int] | None -
+        unit: ElectricFieldUnit - au or kV/cm
+        energy_mode: ScanEnergyMode | None - 'total' or 'collision'; inferred
+            from ``incident_channel`` when omitted
+        incident_channel: int | Callable[[ElectricChannelBasis], int] | None -
             optional incident channel selector; when given, ``energies`` are
             treated as collision energies above that channel's threshold at each
             field strength and converted to per-field total energies
-        storage, storage_memory_mb, compression, overwrite: forwarded to
+        storage, memory_mb, compression, overwrite: forwarded to
             ``prepare_potential`` when ``potential_grid`` is None
 
     Returns:
@@ -433,10 +459,10 @@ def scan_fields(
     """
     wall_start = perf_counter()
     cpu_start = process_time()
-    if not isinstance(monomer_X, SpinMonomerBasis) or not isinstance(monomer_Y, SpinMonomerBasis):
-        raise TypeError("scan_fields requires two SpinMonomerBasis monomers")
+    if not isinstance(monomer_X, Monomer) or not isinstance(monomer_Y, Monomer):
+        raise TypeError("scan_electric requires two Monomer objects")
     if not monomer_Y.is_diatom:
-        raise TypeError("scan_fields requires a diatom Y")
+        raise TypeError("scan_electric requires a diatom Y")
     atom = monomer_X.is_atom
     if atom and (response_X is not None or molecule_exchange):
         raise ValueError("Atomic X requires response_X=None and molecule_exchange=0")
@@ -447,24 +473,34 @@ def scan_fields(
     if n_theta is not None and (isinstance(n_theta, bool) or not isinstance(n_theta, (int, np.integer)) or n_theta < 1):
         raise ValueError("n_theta must be a positive integer")
     if not np.isfinite(reduced_mass) or reduced_mass <= 0.0:
-        raise ValueError("scan_fields requires a positive finite collision reduced mass")
+        raise ValueError("scan_electric requires a positive finite collision reduced mass")
+    if energy_mode is None:
+        inferred_mode: ScanEnergyMode = "collision" if incident_channel is not None else "total"
+    else:
+        if energy_mode not in ("total", "collision"):
+            raise ValueError("energy_mode must be 'total' or 'collision'")
+        inferred_mode = energy_mode
+    if inferred_mode == "collision" and incident_channel is None:
+        raise ValueError("energy_mode='collision' requires incident_channel")
+    if inferred_mode == "total" and incident_channel is not None:
+        raise ValueError("incident_channel requires energy_mode='collision'")
 
-    strengths_au = tuple(float(electric_field_to_au(value, electric_strength_unit)) for value in strengths)
+    strengths_au = tuple(float(electric_field_to_au(value, unit)) for value in strengths)
     if not strengths_au:
         raise ValueError("At least one field strength is required")
     channel_spec = ChannelSpec() if channel is None else channel
     propagation_config = Propagation() if propagation is None else propagation
     requested_energies = get_Etot(energies)
-    energy_mode: ScanEnergyMode = "collision" if incident_channel is not None else "total"
-    if incident_channel is not None and np.any(requested_energies <= 0.0):
+    if inferred_mode == "collision" and np.any(requested_energies <= 0.0):
         raise ValueError("Collision energies must be strictly positive for the incident channel to be open")
     requested_orders = (None, n_theta, None) if atom else (n_theta_X, n_theta_Y, n_phi)
     if potential_grid is not None:
         _validate_scan_grid(potential_grid, boundaries, half_steps, requested_orders)
 
+    axial_X, axial_Y = _scan_terms(monomer_X, monomer_Y, "Electric", field_terms_X, field_terms_Y, molecule_exchange)
     response_X_table = _load_response(response_X)
     response_Y_table = _load_response(response_Y)
-    atom_basis = build_AtomFSElectricBasis(monomer_X) if atom else None
+    atom_basis = build_atom_electric(monomer_X) if atom and axial_X is None else None
     op_X = None if atom else prepare_dipole_operator(monomer_X, response_X_table)
     if molecule_exchange:
         if monomer_X is not monomer_Y:
@@ -485,37 +521,38 @@ def scan_fields(
     resolved = as_spin_resolved_pes(potential, monomer_X, monomer_Y) if isinstance(potential, LambdaPES) else potential
 
     systems: list[ScattSystem] = []
-    channels: list[FSElectricChannelBasis] = []
+    channels: list[ElectricChannelBasis] = []
     per_field_energies: list[NDArray[np.float64]] = []
     per_field_incident: list[int | None] = []
     per_field_threshold: list[float | None] = []
     for strength in strengths_au:
-        if atom_basis is not None:
-            dressed_X = atom_basis
-            dressed_Y = build_DiatomFSElectricBasis(monomer_Y, electric_strength=strength, dipole_operator=op_Y)
-        elif op_X is op_Y:
-            dressed = build_DiatomFSElectricBasis(monomer_X, electric_strength=strength, dipole_operator=op_X)
-            dressed_X = dressed_Y = dressed
+        if atom:
+            dressed_X = atom_basis if atom_basis is not None else build_atom_electric(monomer_X, electric_strength=strength, axial=axial_X)
         else:
-            dressed_X = build_DiatomFSElectricBasis(monomer_X, electric_strength=strength, dipole_operator=op_X)
-            dressed_Y = build_DiatomFSElectricBasis(monomer_Y, electric_strength=strength, dipole_operator=op_Y)
+            dressed_X = build_diatom_electric(monomer_X, electric_strength=strength, dipole_operator=op_X, axial=axial_X)
+        dressed_Y = (
+            dressed_X
+            if op_X is op_Y and axial_X is axial_Y
+            else build_diatom_electric(monomer_Y, electric_strength=strength, dipole_operator=op_Y, axial=axial_Y)
+        )
 
-        system = build_ScattSystem(
+        system = build_system(
             dressed_X,
             dressed_Y,
-            two_M=two_M,
+            M=M,
             lmax=lmax,
             channel=channel_spec,
+            interaction_terms=interaction_terms,
             potential=resolved,
             reduced_mass=reduced_mass,
             molecule_exchange=molecule_exchange,
             reflection_symmetry=reflection_symmetry,
         )
-        if not isinstance(system.basis, FSElectricChannelBasis):
-            raise TypeError("scan_fields expected FSElectricChannelBasis from build_ScattSystem")
+        if not isinstance(system.basis, ElectricChannelBasis):
+            raise TypeError("scan_electric expected ElectricChannelBasis from build_system")
         basis = system.basis
         if basis.n_channel == 0 and not (basis.molecule_exchange or basis.reflection_symmetry):
-            raise ValueError(f"scan_fields requires at least one retained channel at field {strength:g} a.u.")
+            raise ValueError(f"scan_electric requires at least one retained channel at field {strength:g} a.u.")
         systems.append(system)
         channels.append(basis)
 
@@ -552,7 +589,7 @@ def scan_fields(
         per_field_threshold=per_field_threshold,
         strengths_au=strengths_au,
         requested_energies=requested_energies,
-        energy_mode=energy_mode,
+        energy_mode=inferred_mode,
         potential_grid=potential_grid,
         boundaries=boundaries,
         half_steps=half_steps,
@@ -560,7 +597,7 @@ def scan_fields(
         requested_orders=requested_orders,
         processes=processes,
         storage=storage,
-        storage_memory_mb=storage_memory_mb,
+        memory_mb=memory_mb,
         compression=compression,
         overwrite=overwrite,
         reuse=reuse,
@@ -568,7 +605,7 @@ def scan_fields(
         molecule_exchange=molecule_exchange,
         reduced_mass=float(reduced_mass),
         field_kind="electric",
-        field_unit=electric_strength_unit,
+        field_unit=unit,
         use_device_kernels=_use_device_kernels,
     )
 
@@ -577,8 +614,8 @@ def _run_field_scan(
     *,
     wall_start: float,
     cpu_start: float,
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
     resolved: PESWrapper | SpinResolvedPES,
     systems: list[ScattSystem],
     channels: list[FieldChannelBasis],
@@ -595,7 +632,7 @@ def _run_field_scan(
     requested_orders: tuple[int | None, int | None, int | None],
     processes: int,
     storage: StoragePath,
-    storage_memory_mb: float,
+    memory_mb: float,
     compression: CompressionMode,
     overwrite: bool,
     reuse: bool,
@@ -644,7 +681,7 @@ def _run_field_scan(
             **grid_orders,
             processes=processes,
             storage=storage,
-            memory_mb=storage_memory_mb,
+            memory_mb=memory_mb,
             compression=compression,
             overwrite=overwrite,
             reuse=reuse,
@@ -672,12 +709,14 @@ def _run_field_scan(
     ]
     bf_vbasis = prepare_field_bf_vbasis(active_transforms, resolved, quadrature=quad)
     shared_plan = build_shared_coupled_plan(active_transforms, bf_vbasis.a_labels)
+    terms = systems[active_field_indices[0]].interaction_terms
+    interactions = FieldInteractions(shared_plan, quad, terms) if terms else None
     grid_size, interaction_itemsize = field_vbasis_grid_metrics(bf_vbasis)
 
     selected_device = resolve_device(propagation_config.device)
     dev: JaxDevice = selected_device.device
     device_kernels = (dev.platform == "gpu") if use_device_kernels is None else bool(use_device_kernels)
-    state_itemsize = max(np.dtype(np.complex128 if propagation_config.mode == "capture" else np.float64).itemsize, interaction_itemsize)
+    state_itemsize = max(np.dtype(np.complex128 if propagation_config.boundary == "capture" else np.float64).itemsize, interaction_itemsize)
     state_bytes = [(per_field_energies[idx].size + 1) * channels[idx].n_channel ** 2 * state_itemsize for idx in active_field_indices]
     vk_elements = sum(indices.size**2 for indices in bf_vbasis.a_indices_by_K.values())
     max_field_elements = max(channels[idx].n_channel ** 2 for idx in active_field_indices)
@@ -701,6 +740,7 @@ def _run_field_scan(
             potential_grid,
             bf_vbasis,
             replace(shared_plan, fields=shared_plan.fields[start:stop]),
+            interactions,
             propagation_config,
             dev,
             device_kernels,
@@ -771,34 +811,42 @@ def _same_magnetic_operator(left: PreparedMagneticOperator, right: PreparedMagne
     return True
 
 
-def _resolve_magnetic_incident_channel(selector: IncidentChannelSelector | Mapping[str, int], basis: SpinMagneticChannelBasis) -> int:
+def _resolve_magnetic_incident_channel(selector: IncidentChannelSelector | Mapping[str, float], basis: MagneticChannelBasis) -> int:
     if not isinstance(selector, Mapping):
         return _resolve_incident_channel(selector, basis)
-    keys = ("two_m_X", "parity_X", "alpha_X", "two_m_Y", "parity_Y", "alpha_Y", "l")
+    from pyticc.quantum import doubled
+
+    keys = ("m_X", "parity_X", "alpha_X", "m_Y", "parity_Y", "alpha_Y", "l")
     if set(selector) != set(keys):
         raise ValueError(f"incident_channel must contain exactly {', '.join(keys)}")
-    if any(isinstance(value, bool) or not isinstance(value, Integral) for value in selector.values()):
-        raise ValueError("incident_channel quantum numbers must be integers")
+    for name, value in selector.items():
+        if name in ("m_X", "m_Y"):
+            doubled(value, name, signed=True)
+        elif isinstance(value, bool) or not isinstance(value, Integral):
+            raise ValueError(f"incident_channel.{name} must be an integer")
     for index, channel in enumerate(basis):
         if all(getattr(channel, key) == selector[key] for key in keys):
             return index
     raise ValueError(f"No incident_channel matching {dict(selector)} at B={basis.magnetic_strength:g} a.u.")
 
 
-def scan_magnetic_fields(
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
-    zeeman_X: MagneticConstantsInput | PreparedMagneticOperator,
-    zeeman_Y: MagneticConstantsInput | PreparedMagneticOperator,
+def scan_magnetic(
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
+    zeeman_X: MagneticConstantsInput | PreparedMagneticOperator | None,
+    zeeman_Y: MagneticConstantsInput | PreparedMagneticOperator | None,
     strengths: Sequence[float] | NDArray[np.float64],
     energies: EnergyInput,
     *,
-    two_M: int,
+    M: float,
+    field_terms_X: Sequence[FieldTerm] = (),
+    field_terms_Y: Sequence[FieldTerm] = (),
+    interaction_terms: tuple[TensorTerm, ...] = (),
     system_parity: int,
     lmax: int,
     potential: PESWrapper | LambdaPES | SpinResolvedPES,
     reduced_mass: float,
-    channel_spec: ChannelSpec | None = None,
+    channel: ChannelSpec | None = None,
     boundaries: Sequence[float],
     half_steps: Sequence[float],
     n_theta: int | None = None,
@@ -809,11 +857,11 @@ def scan_magnetic_fields(
     potential_grid: PotentialGrid | None = None,
     propagation: Propagation | None = None,
     molecule_exchange: int = 0,
-    magnetic_strength_unit: MagneticFieldUnit = "au",
+    unit: MagneticFieldUnit = "au",
     energy_mode: ScanEnergyMode | None = None,
-    incident_channel: IncidentChannelSelector | Mapping[str, int] | None = None,
+    incident_channel: IncidentChannelSelector | Mapping[str, float] | None = None,
     storage: StoragePath = None,
-    storage_memory_mb: float = 512.0,
+    memory_mb: float = 512.0,
     compression: CompressionMode = "fast",
     overwrite: bool = False,
     reuse: bool = True,
@@ -822,12 +870,12 @@ def scan_magnetic_fields(
     r"""Scan magnetic-field strengths with shared BF V^K and SF V_c contraction.
 
     Uses PreparedMagneticOperator caching across every field strength, rebuilds
-    only the SpinMagneticMonomerBasis and SpinMagneticChannelBasis per field,
-    and reuses the radial-window streaming propagation engine of scan_fields.
+    only the Magnetic and MagneticChannelBasis per field,
+    and reuses the radial-window streaming propagation engine of scan_electric.
 
     In collision mode, an integer selects an energy-sorted index at each field.
-    To keep fixed channel labels, supply a mapping with two_m_X, parity_X,
-    alpha_X, two_m_Y, parity_Y, alpha_Y and l. Within each (m, parity) block,
+    To keep fixed channel labels, supply a mapping with m_X, parity_X,
+    alpha_X, m_Y, parity_Y, alpha_Y and l. Within each (m, parity) block,
     alpha follows energy order. Use a callable for other tracking conventions.
 
     Formula:
@@ -838,27 +886,29 @@ def scan_magnetic_fields(
 
     Inputs:
         monomer_X, monomer_Y: field-free atom or diatom X and diatom Y
+        interaction_terms: field-independent scalar pair interactions in the field-free monomer order
+        field_terms_X, field_terms_Y: additional bound magnetic operators for each monomer
         zeeman_X, zeeman_Y: monomer constants or prepared magnetic operators
-        strengths, magnetic_strength_unit: signed axial fields in au, T, G, mT or kG
+        strengths, unit: signed axial fields in au, T, G, mT or kG
         energies, energy_mode: one-dimensional total or collision energies in Hartree
         incident_channel: zero-based index, channel labels or basis-to-index callable
-        two_M, system_parity, lmax: doubled projection, parity (+1 or -1), maximum L
+        M, system_parity, lmax: projection, parity (+1 or -1), maximum L
         potential, reduced_mass: field-independent PES and mass in electron masses
-        channel_spec, molecule_exchange: threshold cuts and exchange eigenvalue (0 disables)
+        channel, molecule_exchange: threshold cuts and exchange eigenvalue (0 disables)
         boundaries, half_steps: radial sector boundaries and half steps in bohr
         n_theta, n_theta_X, n_theta_Y, n_phi: angular quadrature orders for 1+2 or 2+2
         processes, potential_grid, propagation: PES workers, optional raw grid and solver settings
-        storage, storage_memory_mb, compression, overwrite, reuse: raw grid persistence settings
+        storage, memory_mb, compression, overwrite, reuse: raw grid persistence settings
 
     Returns:
         FieldScanResult in input field order, with thresholds and total energies in Hartree.
     """
     wall_start = perf_counter()
     cpu_start = process_time()
-    if not isinstance(monomer_X, SpinMonomerBasis) or not isinstance(monomer_Y, SpinMonomerBasis):
-        raise TypeError("scan_magnetic_fields requires two SpinMonomerBasis monomers")
+    if not isinstance(monomer_X, Monomer) or not isinstance(monomer_Y, Monomer):
+        raise TypeError("scan_magnetic requires two Monomer objects")
     if not monomer_Y.is_diatom:
-        raise TypeError("scan_magnetic_fields requires a diatom Y")
+        raise TypeError("scan_magnetic requires a diatom Y")
     atom = monomer_X.is_atom
     if atom and molecule_exchange:
         raise ValueError("Atomic X requires molecule_exchange=0")
@@ -869,7 +919,7 @@ def scan_magnetic_fields(
     if n_theta is not None and (isinstance(n_theta, bool) or not isinstance(n_theta, (int, np.integer)) or n_theta < 1):
         raise ValueError("n_theta must be a positive integer")
     if not np.isfinite(reduced_mass) or reduced_mass <= 0.0:
-        raise ValueError("scan_magnetic_fields requires a positive finite collision reduced mass")
+        raise ValueError("scan_magnetic requires a positive finite collision reduced mass")
     if energy_mode is None:
         inferred: ScanEnergyMode = "collision" if incident_channel is not None else "total"
     else:
@@ -881,15 +931,18 @@ def scan_magnetic_fields(
     if inferred == "total" and incident_channel is not None:
         raise ValueError("incident_channel requires energy_mode='collision'")
 
-    strengths_au = tuple(float(magnetic_field_to_au(value, magnetic_strength_unit)) for value in strengths)
+    strengths_au = tuple(float(magnetic_field_to_au(value, unit)) for value in strengths)
     if not strengths_au:
         raise ValueError("At least one magnetic-field strength is required")
-    channel = ChannelSpec() if channel_spec is None else channel_spec
+    channel_spec = ChannelSpec() if channel is None else channel
     propagation_config = Propagation() if propagation is None else propagation
     requested_energies = get_Etot(energies)
     if inferred == "collision" and np.any(requested_energies <= 0.0):
         raise ValueError("Collision energies must be strictly positive for the incident channel to be open")
 
+    axial_X, axial_Y = _scan_terms(monomer_X, monomer_Y, "Magnetic", field_terms_X, field_terms_Y, molecule_exchange)
+    zeeman_X = magnetic_input(monomer_X, zeeman_X, field_terms_X)
+    zeeman_Y = magnetic_input(monomer_Y, zeeman_Y, field_terms_Y)
     op_X = zeeman_X if isinstance(zeeman_X, PreparedMagneticOperator) else prepare_magnetic_operator(monomer_X, zeeman_X)
     if op_X.monomer is not monomer_X:
         raise ValueError("zeeman_X PreparedMagneticOperator must belong to monomer_X")
@@ -922,26 +975,27 @@ def scan_magnetic_fields(
     per_field_energies: list[NDArray[np.float64]] = []
     per_field_incident: list[int | None] = []
     per_field_threshold: list[float | None] = []
-    share_dressed = monomer_X is monomer_Y and op_X is op_Y
+    share_dressed = monomer_X is monomer_Y and op_X is op_Y and axial_X is axial_Y
     for strength in strengths_au:
-        dressed_X = build_SpinMagneticMonomerBasis(monomer_X, op_X, magnetic_strength=strength)
-        dressed_Y = dressed_X if share_dressed else build_SpinMagneticMonomerBasis(monomer_Y, op_Y, magnetic_strength=strength)
-        system = build_ScattSystem(
+        dressed_X = build_magnetic(monomer_X, op_X, magnetic_strength=strength, axial=axial_X)
+        dressed_Y = dressed_X if share_dressed else build_magnetic(monomer_Y, op_Y, magnetic_strength=strength, axial=axial_Y)
+        system = build_system(
             dressed_X,
             dressed_Y,
-            two_M=two_M,
+            M=M,
             system_parity=system_parity,
             lmax=lmax,
-            channel=channel,
+            channel=channel_spec,
+            interaction_terms=interaction_terms,
             potential=resolved,
             reduced_mass=reduced_mass,
             molecule_exchange=molecule_exchange,
         )
-        if not isinstance(system.basis, SpinMagneticChannelBasis):
-            raise TypeError("scan_magnetic_fields expected SpinMagneticChannelBasis from build_ScattSystem")
+        if not isinstance(system.basis, MagneticChannelBasis):
+            raise TypeError("scan_magnetic expected MagneticChannelBasis from build_system")
         basis = system.basis
         if basis.n_channel == 0 and not basis.molecule_exchange:
-            raise ValueError(f"scan_magnetic_fields requires at least one retained channel at field {strength:g} a.u.")
+            raise ValueError(f"scan_magnetic requires at least one retained channel at field {strength:g} a.u.")
         systems.append(system)
         channels.append(basis)
         if inferred == "total":
@@ -992,7 +1046,7 @@ def scan_magnetic_fields(
         requested_orders=requested_orders,
         processes=processes,
         storage=storage,
-        storage_memory_mb=storage_memory_mb,
+        memory_mb=memory_mb,
         compression=compression,
         overwrite=overwrite,
         reuse=reuse,
@@ -1000,6 +1054,6 @@ def scan_magnetic_fields(
         molecule_exchange=molecule_exchange,
         reduced_mass=float(reduced_mass),
         field_kind="magnetic",
-        field_unit=magnetic_strength_unit,
+        field_unit=unit,
         use_device_kernels=_use_device_kernels,
     )

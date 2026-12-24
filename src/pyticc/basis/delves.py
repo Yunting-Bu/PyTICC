@@ -36,7 +36,7 @@ class DelvesBasis:
     Automatically resolved primitive Delves basis specification.
 
     Members:
-        mass: tuple[float, float, float] - atomic masses (A,B,C) in atomic units
+        masses: tuple[float, float, float] - atomic masses (A,B,C) in atomic units
         Jtot: int - conserved total angular momentum
         system_parity: int - conserved total parity, -1 or 1
         exchange_parity: int - BC exchange parity, -1, 0, or 1
@@ -60,7 +60,7 @@ class DelvesBasis:
             asymptotic diatoms, in Hartree
     """
 
-    mass: tuple[float, float, float]
+    masses: tuple[float, float, float]
     Jtot: int
     system_parity: int
     exchange_parity: int
@@ -356,7 +356,7 @@ def delves_angular_basis(
 
 # ----------------------------------------------------------------------------------------
 def build_delves_qns(
-    mass: Sequence[float],
+    masses: Sequence[float],
     Jtot: int,
     system_parity: int,
     exchange_parity: int,
@@ -389,7 +389,7 @@ def build_delves_qns(
         qns: tuple[tuple[int, int, int], ...] - one-based arrangement and (j,K)
             labels ordered as arrangement, j, K
     """
-    masses = _validate_delves_inputs(mass, Jtot, system_parity, exchange_parity, jmax, K_cut)
+    masses = _validate_delves_inputs(masses, Jtot, system_parity, exchange_parity, jmax, K_cut)
     effective_exchange_parity = exchange_parity
     if not np.isclose(masses[1], masses[2], rtol=1.0e-12, atol=0.0):
         effective_exchange_parity = 0
@@ -526,7 +526,7 @@ def build_delves_channels(
         logger.error(message)
         raise TypeError(message)
     angular_qns = build_delves_qns(
-        diatom_basis.mass,
+        diatom_basis.masses,
         Jtot,
         system_parity,
         exchange_parity,
@@ -551,9 +551,9 @@ def build_delves_channels(
         logger.error(message)
         raise ValueError(message)
     records.sort(key=lambda item: item[0])
-    effective_exchange_parity = exchange_parity if np.isclose(diatom_basis.mass[1], diatom_basis.mass[2], rtol=1.0e-12, atol=0.0) else 0
+    effective_exchange_parity = exchange_parity if np.isclose(diatom_basis.masses[1], diatom_basis.masses[2], rtol=1.0e-12, atol=0.0) else 0
     basis = DelvesBasis(
-        mass=diatom_basis.mass,
+        masses=diatom_basis.masses,
         Jtot=Jtot,
         system_parity=system_parity,
         exchange_parity=effective_exchange_parity,

@@ -40,6 +40,8 @@ def _validate(basis: Basis, factor: Factor) -> None:
         if a in ("orbital", "spin", "total_j") and b in ("orbital", "spin", "total_j"):
             return
     elif basis in PAIRS:
+        if (a, b) == ("C2", "dipole_pair") and PAIRS[basis] == ("diatom", "diatom"):
+            return
         if (a, b) == ("C2", "spin_pair") or (basis == "atom_diatom_fs" and a == "local" and b in ("identity", "lambda_sigma")):
             return
         if a == "L" and pair_rank(basis, b) == 1:

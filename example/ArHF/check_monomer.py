@@ -30,7 +30,7 @@ def main() -> None:
         )
     ) as pes:
         # Prepare the diatomic basis.
-        HF = ticc.prepare_Diatom(
+        HF = ticc.prepare_diatom(
             potential=pes.monomer_Y, mass=ticc.reduced_mass(mass1=m_H, mass2=m_F), **basis
         )
     print(ticc.report.rovib_levels(basis=HF))

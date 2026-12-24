@@ -17,6 +17,7 @@ _STEPS = {
     "channels": 2,
     "approximation": 2,
     "electric": 2,
+    "magnetic": 2,
     "potential_grid": 3,
     "quadrature": 3,
     "propagation": 4,
@@ -28,22 +29,21 @@ _STEPS = {
     "basis_Y": 1,
 }
 _CHOICES = {
-    "mode": ("inelastic", "capture"),
+    "boundary": ("adiabatic", "capture"),
     "device": ("auto", "cpu", "gpu"),
     "method": ("exact", "cs", "nncc"),
     "embedding": ("bisector_z", "bisector_x", "jacobi_z"),
-    "inelastic_boundary": ("auto", "diagonal", "adiabatic"),
     "compression": ("fast", "small", "none"),
 }
 _HINTS = {
-    "two_M": "Twice the conserved space-fixed projection M.",
-    "two_J": "Twice the total angular momentum J.",
+    "M": "Conserved space-fixed projection M.",
+    "Jtot": "Total angular momentum J.",
     "energies_cm": "Energy grid in cm⁻¹ or a quoted filename.",
     "collision_energies_cm": "Collision energy grid in cm⁻¹ or a quoted filename.",
     "energies_eV": "Energy grid in eV.",
-    "radial_boundaries": "Radial interval boundaries in bohr.",
-    "radial_half_steps": "One half-step in bohr per interval.",
-    "memory_limit_mb": "Memory budget in MiB.",
+    "boundaries": "Radial interval boundaries in bohr.",
+    "half_steps": "One half-step in bohr per interval.",
+    "memory_mb": "Memory budget in MiB.",
 }
 
 
@@ -55,7 +55,21 @@ def system_name(data: dict[str, Any]) -> str:
         raise ValueError("Expected a PyTICC calculation input")
     if data.get("type") in ("ABC", "A+BCD", "ABC+DE", "A+BC_Delves"):
         return data["type"]
-    return _resolve_scattering_type(data).value
+    code = _resolve_scattering_type(data).value
+    if code != "spin_resolved":
+        return code
+    spin = data.get("spin", data.get("fine_structure", {}))
+    if not isinstance(spin, dict):
+        raise ValueError("Expected a spin table")
+    if "atom_X" in spin or "atom_X" in data:
+        pair = "A+B"
+    elif "diatom_X" in spin or "diatom_X" in data:
+        pair = "AB+CD"
+    else:
+        pair = "A+BC"
+    if any(isinstance(table, dict) and {"I", "hfs_constants", "hfs_constants_csv"}.intersection(table) for table in spin.values()):
+        return pair + "_hyperfine"
+    return pair + "_fine_structure"
 
 
 def examples() -> dict[str, Path]:
@@ -77,11 +91,13 @@ def _leaves(table: dict[str, Any], group: str = "") -> Iterator[tuple[str, dict[
 
 
 def _step(group: str, key: str) -> int:
+    if group.startswith("spin.interaction."):
+        return 2
     if group:
         return _STEPS.get(group.partition(".")[0], 0)
     if key.startswith(("energies", "collision_energies")) or key.startswith("incident_"):
         return 4
-    if key in ("Jtot", "two_J", "two_M", "system_parity", "reflection_symmetry", "molecule_exchange", "lmax", "jmax", "reduced_mass_amu"):
+    if key in ("Jtot", "M", "system_parity", "reflection_symmetry", "molecule_exchange", "lmax", "jmax", "reduced_mass_amu"):
         return 2
     return 0
 
@@ -110,12 +126,14 @@ def native_fields(project: Project, step: int) -> list[Field]:
         token = str(index)
         project.sections.setdefault("params", {}).setdefault(token, _display(value))
         choices = ("true", "false") if isinstance(value, bool) else _CHOICES.get(key, ())
+        if key == "unit" and group in ("electric", "magnetic"):
+            choices = ("au", "kV/cm") if group == "electric" else ("G", "T", "mT", "kG", "au")
         if _display(value) not in choices:
             choices = ()
         path = isinstance(value, str) and (key.endswith("_csv") or key in ("model", "triatom_total", "path", "file"))
         hint = _HINTS.get(key, "")
-        if group == "electric" and key.startswith("strength"):
-            if any(name.startswith("unit_dipoles") for name in table):
+        if group in ("electric", "magnetic") and key in ("strength", "strengths"):
+            if group == "electric" and any(name.startswith("unit_dipoles") for name in table):
                 hint = "Explicit dipole matrices require a single strength."
             else:
                 hint = "Enter one strength or a TOML array for a field scan."
@@ -160,17 +178,16 @@ def edited_input(project: Project) -> dict[str, Any]:
             table[key] = parsed["value"]
         except ValueError as exc:
             raise ValueError(f"{group or 'System'} / {key}: {exc}") from exc
-    electric = data.get("electric")
-    if isinstance(electric, dict):
-        for unit in ("au", "kv_cm"):
-            one, many = f"strength_{unit}", f"strengths_{unit}"
-            if one in electric and many in electric:
-                raise ValueError("Choose one electric-field strength or a scan")
-            if isinstance(electric.get(one), list):
-                electric[many] = electric.pop(one)
-            elif many in electric and isinstance(electric[many], (float, int)):
-                electric[one] = electric.pop(many)
-            if many in electric and any(name.startswith("unit_dipoles") for name in electric):
+    for section_name in ("electric", "magnetic"):
+        field_cfg = data.get(section_name)
+        if isinstance(field_cfg, dict):
+            if "strength" in field_cfg and "strengths" in field_cfg:
+                raise ValueError(f"Choose one {section_name}-field strength or a scan")
+            if isinstance(field_cfg.get("strength"), list):
+                field_cfg["strengths"] = field_cfg.pop("strength")
+            elif "strengths" in field_cfg and isinstance(field_cfg["strengths"], (float, int)):
+                field_cfg["strength"] = field_cfg.pop("strengths")
+            if section_name == "electric" and "strengths" in field_cfg and any(name.startswith("unit_dipoles") for name in field_cfg):
                 raise ValueError("Field scans require response tables instead of explicit unit dipoles")
     system_name(data)
     return data

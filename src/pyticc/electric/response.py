@@ -184,14 +184,10 @@ def _read_tables(path: str | Path, *, resolved: bool) -> dict[int, ElectricRespo
         reader = csv.DictReader(stream)
         names = [name.strip() for name in reader.fieldnames or ()]
         names = ["mu_z" if key == "mu" else key for key in names]
-        columns = [key for key in names if key != "two_lambda"]
-        if (
-            ("two_lambda" in names) != resolved
-            or len(set(names)) != len(names)
-            or not {"r", "mu_z"} <= set(columns) <= set(ELECTRIC_RESPONSE_COLUMNS)
-        ):
+        columns = [key for key in names if key != "Lambda"]
+        if ("Lambda" in names) != resolved or len(set(names)) != len(names) or not {"r", "mu_z"} <= set(columns) <= set(ELECTRIC_RESPONSE_COLUMNS):
             raise ValueError(
-                f"Invalid response CSV header {names}. Require r, mu_z (or mu){', two_lambda' if resolved else ''}. "
+                f"Invalid response CSV header {names}. Require r, mu_z (or mu){', Lambda' if resolved else ''}. "
                 f"Optional columns are {ELECTRIC_RESPONSE_COLUMNS[2:]}"
             )
         reader.fieldnames = names
@@ -199,9 +195,7 @@ def _read_tables(path: str | Path, *, resolved: bool) -> dict[int, ElectricRespo
             try:
                 if None in row:
                     raise ValueError("extra column")
-                key = int(row["two_lambda"]) if resolved else 0
-                if key % 2:
-                    raise ValueError("two_lambda must be an even integer")
+                key = int(row["Lambda"]) if resolved else 0
                 if key not in grouped:
                     grouped[key] = {name: [] for name in columns}
                 for name in columns:

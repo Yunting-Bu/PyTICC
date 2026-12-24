@@ -5,7 +5,7 @@ import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
-from pyticc.basis.dvr import SineDVR, build_SineDVR
+from pyticc.basis.dvr import SineDVR, build_sine_dvr
 from pyticc.basis.podvr import build_RovibPODVR
 from pyticc.basis.rovib import RovibBasis
 from pyticc.system import MolInnerState, MonomerType
@@ -92,6 +92,7 @@ class DiatomBasis:
 
     rovib: RovibBasis
     energy_zero: float
+    retained: frozenset[tuple[int, int]] | None = None
 
     type = MonomerType.DIATOM
 
@@ -122,6 +123,8 @@ class DiatomBasis:
         """Yield retained rovibrational states below an energy cutoff."""
         for v in range(self.vmax + 1):
             for j in range(self.jmax + 1):
+                if self.retained is not None and (v, j) not in self.retained:
+                    continue
                 energy = float(self.rovib.E_vj[v, j] - self.energy_zero)
                 if np.isfinite(energy) and energy <= E_cut:
                     yield MolInnerState(j=j, v=v, Eint=energy)
@@ -140,7 +143,7 @@ class DiatomBasis:
 
 
 # ----------------------------------------------------------------------------------------
-def build_DiatomBasis(
+def build_diatom_basis(
     dvr: SineDVR,
     *,
     n_podvr: int,
@@ -193,8 +196,8 @@ def prepare_Diatom(
         logger.error(message)
         raise ValueError(message)
 
-    dvr = build_SineDVR(r[0], r[1], n_dvr, mass, potential)
-    return build_DiatomBasis(
+    dvr = build_sine_dvr(r[0], r[1], n_dvr, mass, potential)
+    return build_diatom_basis(
         dvr,
         n_podvr=n_podvr,
         vmax=vmax,

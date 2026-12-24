@@ -19,6 +19,7 @@ _DEFAULTS = {
     "cross_section": "state_to_state",
     "scope": "total",
     "angles": "181",
+    "field_unit": "auto",
     "temperatures": "[1, 10, 100, 300]",
 }
 
@@ -61,7 +62,14 @@ def analysis_fields(project: Project) -> list[Field]:
     return result + [
         Field("analysis", "scope", "Energy filter", ("total", "collision")),
         Field("analysis", "energy_range", "Energy range (cm⁻¹)", placeholder="[min, max] or blank"),
-        Field("analysis", "field_range", "Field range (kV/cm)", placeholder="[min, max] or blank"),
+        Field(
+            "analysis",
+            "field_unit",
+            "Field unit",
+            ("auto", "kV/cm", "G", "mT", "kG", "T", "au"),
+            hint="Auto uses G for magnetic scans and kV/cm for electric scans.",
+        ),
+        Field("analysis", "field_range", "Field range", placeholder="[min, max] or blank"),
         Field("analysis", "J_max", "Maximum J", placeholder="All"),
         Field("analysis", "M_max", "Maximum |M|", placeholder="All"),
     ]
@@ -88,7 +96,10 @@ def _calculate(project: Project) -> Any:
     options = project.sections["analysis"]
     quantity = options["quantity"]
     data = pp.load_smatrix(project.path(options["archive"]))
-    kwargs = dict(initial=_selector(options["initial"]), energy_scope=options["scope"], energy_unit="cm-1", field_unit="kV/cm")
+    unit = options.get("field_unit", "auto")
+    if unit == "auto":
+        unit = "G" if getattr(data[0], "field_kind", None) == "magnetic" else "kV/cm"
+    kwargs = dict(initial=_selector(options["initial"]), energy_scope=options["scope"], energy_unit="cm-1", field_unit=unit)
     for name in ("energy_range", "field_range", "J_max", "M_max"):
         if options.get(name, "").strip():
             kwargs[name] = literal(options[name])
@@ -111,17 +122,19 @@ def _calculate(project: Project) -> Any:
     return ics
 
 
-def _write_table(path: Path, result: Any, quantity: str) -> None:
+def _write_table(path: Path, result: Any, quantity: str, unit: str) -> None:
     from pyticc import AU2CM
 
     axes = result.axes
-    fields = result.strengths("kV/cm")
+    if unit == "auto":
+        unit = "G" if result.initial_state.kind == "magnetic" else "kV/cm"
+    fields = result.strengths(unit)
     columns = {
         "block": "block",
         "final": "final",
         "theta": "theta_rad",
         "phi": "phi_rad",
-        "field": "field_kV_cm",
+        "field": "field_" + unit.replace("/", "_"),
         "temperature": "temperature_K",
     }
     with path.open("w", newline="", encoding="utf-8") as stream:
@@ -157,7 +170,7 @@ def analyze(project: Project, directory: Path) -> None:
     result = _calculate(project)
     quantity = project.get("analysis", "quantity")
     path = directory / "observable.csv"
-    _write_table(path, result, quantity)
+    _write_table(path, result, quantity, project.get("analysis", "field_unit") or "auto")
     reports = {quantity: path.name}
     if result.warnings:
         for warning in result.warnings:

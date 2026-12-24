@@ -18,17 +18,17 @@ def toy_total_pes() -> ticc.TotalPES:
 
 def test_reactive_system_hamiltonian_and_solve_follow_common_flow() -> None:
     pes = toy_total_pes()
-    monomer = ticc.prepare_Delves(
+    monomer = ticc.prepare_delves(
         pes,
         (10.0, 10.0, 10.0),
     )
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         monomer,
         Jtot=0,
         system_parity=1,
         jmax=0,
         channel=ticc.ChannelSpec(exchange_parity_Y=1, E_Y_cut=-0.2, K_cut=0),
-        total_potential=pes,
+        potential=pes,
     )
     assert isinstance(system.basis, ticc.DelvesBasis)
     basis = system.basis
@@ -38,7 +38,7 @@ def test_reactive_system_hamiltonian_and_solve_follow_common_flow() -> None:
 
     result = ticc.solve(hamiltonian, [-0.1], radial_sectors, propagation)
 
-    assert isinstance(monomer, ticc.DelvesMonomer)
+    assert isinstance(monomer, ticc.Delves)
     assert not hasattr(monomer, "jmax")
     assert not hasattr(monomer, "E_max")
     assert not hasattr(monomer, "rho_min")
@@ -61,19 +61,19 @@ def test_reactive_system_hamiltonian_and_solve_follow_common_flow() -> None:
 
 def test_reactive_preparation_validates_energy_zero_and_symmetry() -> None:
     pes = toy_total_pes()
-    monomer = ticc.prepare_Delves(
+    monomer = ticc.prepare_delves(
         pes,
         (10.0, 10.0, 10.0),
     )
 
     try:
-        ticc.build_ScattSystem(
+        ticc.build_system(
             monomer,
             Jtot=0,
             system_parity=1,
             jmax=0,
             channel=ticc.ChannelSpec(exchange_parity_Y=2, E_Y_cut=-0.2, K_cut=0),
-            total_potential=pes,
+            potential=pes,
         )
     except ValueError as error:
         assert "exchange_parity_Y" in str(error)
@@ -81,7 +81,7 @@ def test_reactive_preparation_validates_energy_zero_and_symmetry() -> None:
         raise AssertionError("invalid exchange parity was accepted")
 
     try:
-        ticc.prepare_Delves(
+        ticc.prepare_delves(
             pes,
             (10.0, 10.0, 10.0),
             energy_zero="lowest",
@@ -94,35 +94,35 @@ def test_reactive_preparation_validates_energy_zero_and_symmetry() -> None:
 
 def test_minimum_energy_zero_is_equivalent_to_converted_native_energies() -> None:
     pes = toy_total_pes()
-    minimum_monomer = ticc.prepare_Delves(
+    minimum_monomer = ticc.prepare_delves(
         pes,
         (10.0, 10.0, 10.0),
         energy_zero="minimum",
         scaled_r_step=0.1,
         scaled_r_scan_max=6.0,
     )
-    minimum_system = ticc.build_ScattSystem(
+    minimum_system = ticc.build_system(
         minimum_monomer,
         Jtot=0,
         system_parity=1,
         jmax=0,
         channel=ticc.ChannelSpec(exchange_parity_Y=1, E_Y_cut=0.8, K_cut=0),
-        total_potential=pes,
+        potential=pes,
     )
     minimum_hamiltonian = delves.build_hamiltonian(minimum_system)
 
-    native_monomer = ticc.prepare_Delves(
+    native_monomer = ticc.prepare_delves(
         pes,
-        minimum_monomer.mass,
+        minimum_monomer.masses,
         energy_zero="native",
     )
-    native_system = ticc.build_ScattSystem(
+    native_system = ticc.build_system(
         native_monomer,
         Jtot=0,
         system_parity=1,
         jmax=0,
         channel=ticc.ChannelSpec(exchange_parity_Y=1, E_Y_cut=0.8 + minimum_monomer.energy_zero, K_cut=0),
-        total_potential=pes,
+        potential=pes,
     )
     native_hamiltonian = delves.build_hamiltonian(native_system)
 

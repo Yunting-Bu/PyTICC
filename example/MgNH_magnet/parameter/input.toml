@@ -1,11 +1,11 @@
 type = "A+BC_magnetic"
 atom = "Mg"
 diatom = ["N", "H"]
-two_M = 0
+M = 0
 system_parity = -1
 lmax = 8
 collision_energies_cm = [6.9503480040e-4, 6.9503480040e-3, 6.9503480040e-2]
-incident_channel = { two_m_X = 0, parity_X = 1, alpha_X = 0, two_m_Y = 2, parity_Y = -1, alpha_Y = 0, l = 2 }
+incident_channel = { m_X = 0, parity_X = 1, alpha_X = 0, m_Y = 1, parity_Y = -1, alpha_Y = 0, l = 2 }
 
 [approximation]
 method = "exact"
@@ -21,9 +21,9 @@ n_podvr = 1
 vmax = 0
 
 [spin.diatom]
-two_lambda_abs = 0
-two_S = 2
-two_jmax = 6
+Lambda = 0
+S = 1
+jmax = 3
 reflection_parity = -1
 
 [spin.diatom.constants]
@@ -48,12 +48,11 @@ E_Y_cut_cm = 150.0
 n_theta = 16
 
 [potential_grid]
-radial_boundaries = [4.35, 9.45, 13.25]
-radial_half_steps = [0.0375, 0.02]
+boundaries = [4.35, 9.45, 13.25]
+half_steps = [0.0375, 0.02]
 processes = 1
 
 [propagation]
-mode = "inelastic"
-inelastic_boundary = "adiabatic"
-memory_limit_mb = 256.0
+boundary = "adiabatic"
+memory_mb = 256.0
 device = "cpu"

@@ -23,7 +23,7 @@ from pyticc.magnetic.constants import (
 from pyticc.spin.atom import AtomFSBasis, atomic_reduced_element
 from pyticc.spin.diatom import DiatomFSBasis, FSLevelBlock, FSState
 from pyticc.spin.level import SpinLevelRef
-from pyticc.spin.monomer import SpinCoupledState, SpinMonomerBasis
+from pyticc.spin.monomer import Monomer, SpinCoupledState
 from pyticc.spin.nuclear import NuclearSpinSpec, nuclear_reduced_element, w6
 
 DiatomZeemanInput = DiatomZeemanConstants | DiatomZeemanConstantsTable | Sequence[DiatomZeemanConstants] | str | Path
@@ -202,11 +202,11 @@ def diatom_primitive_magnetic_reduced(
 
 
 def _resolve_diatom_zeeman(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     constants: DiatomZeemanInput,
 ) -> dict[int, DiatomZeemanConstants]:
     if not monomer.is_diatom:
-        raise TypeError("Diatom Zeeman constants require a diatomic SpinMonomerBasis")
+        raise TypeError("Diatom Zeeman constants require a diatomic Monomer")
     fs = monomer.fs
     assert isinstance(fs, DiatomFSBasis)
     levels = sorted({block.v for block in monomer.blocks})
@@ -367,7 +367,7 @@ class PreparedMagneticOperator:
         blocks: reduced moments keyed by vibration and inversion parity
     """
 
-    monomer: SpinMonomerBasis
+    monomer: Monomer
     blocks: Mapping[tuple[int | None, int], PreparedMagneticBlock]
     _subblock_cache: dict[tuple[int, int, tuple[int, ...]], tuple[tuple[SpinLevelRef, ...], NDArray[np.float64], float, NDArray[np.float64]]] = field(
         default_factory=dict,
@@ -386,7 +386,7 @@ class PreparedMagneticOperator:
 
 
 def _field_free_levels(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     block_indices: Sequence[int],
 ) -> tuple[SpinLevelRef, ...]:
     entries: list[tuple[float, int, int, SpinLevelRef]] = []
@@ -399,7 +399,7 @@ def _field_free_levels(
     return tuple(item[3] for item in entries)
 
 
-def _fs_two_j(monomer: SpinMonomerBasis, state: SpinCoupledState) -> int:
+def _fs_two_j(monomer: Monomer, state: SpinCoupledState) -> int:
     fs = monomer.fs
     if isinstance(fs, AtomFSBasis):
         return fs.two_j_levels[state.fs_block]
@@ -408,7 +408,7 @@ def _fs_two_j(monomer: SpinMonomerBasis, state: SpinCoupledState) -> int:
 
 
 def monomer_magnetic_reduced_matrix(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     constants: MagneticConstantsInput,
 ) -> PreparedMagneticOperator:
     r"""Recouple electronic and nuclear moments into hyperfine eigenlevels.
@@ -432,20 +432,20 @@ def monomer_magnetic_reduced_matrix(
         Prepared operator grouped by (v, parity), with rows for bra levels and
         columns for ket levels in Hartree per atomic unit of field.
     """
-    if not isinstance(monomer, SpinMonomerBasis):
-        raise TypeError("monomer_magnetic_reduced_matrix requires a SpinMonomerBasis")
+    if not isinstance(monomer, Monomer):
+        raise TypeError("monomer_magnetic_reduced_matrix requires a Monomer")
     fs = monomer.fs
     if monomer.is_atom:
         if not isinstance(constants, AtomZeemanConstants):
             raise TypeError("Atomic monomer Zeeman operator requires AtomZeemanConstants")
         if not isinstance(fs, AtomFSBasis):
-            raise TypeError("Atomic SpinMonomerBasis must hold an AtomFSBasis")
+            raise TypeError("Atomic Monomer must hold an AtomFSBasis")
         atom_constants = constants
         diatom_constants: dict[int, DiatomZeemanConstants] = {}
         g_I: tuple[float, ...] = (atom_constants.g_I,)
     else:
         if not isinstance(fs, DiatomFSBasis):
-            raise TypeError("Diatomic SpinMonomerBasis must hold a DiatomFSBasis")
+            raise TypeError("Diatomic Monomer must hold a DiatomFSBasis")
         diatom_constants = _resolve_diatom_zeeman(monomer, constants)  # type: ignore[arg-type]
         g_I = next(iter(diatom_constants.values())).g_I
 
@@ -535,7 +535,7 @@ def monomer_magnetic_reduced_matrix(
 
 
 def prepare_magnetic_operator(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     constants: MagneticConstantsInput,
 ) -> PreparedMagneticOperator:
     """Precompute the field-independent reduced magnetic operator for a monomer."""

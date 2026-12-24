@@ -62,7 +62,7 @@ def test_propagate_reads_energies_from_file_and_supports_capture(tmp_path: Path)
         _hamiltonian(lambda RR: np.zeros((np.atleast_1d(RR).size, basis.n_channel, basis.n_channel))),
         energy_file,
         _sectors(3.2),
-        ticc.Propagation(mode="capture"),
+        ticc.Propagation(boundary="capture"),
     )
 
     assert result.shape == (2, basis.n_channel, basis.n_channel)

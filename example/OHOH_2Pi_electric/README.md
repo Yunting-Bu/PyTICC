@@ -9,7 +9,7 @@ python example/OHOH_2Pi_electric/input_run.py
 
 The Python script scans 115 fields from 0 to 10 kV/cm and writes
 `results/ics.csv`. The TOML example reports four fields. Both use
-`scan_fields` at 100 µK above the upper stretched pair threshold.
+`scan_electric` at 100 µK above the upper stretched pair threshold.
 The TOML entrance index 39 applies to this basis only.
 
 ![Elastic ICS for M = 4](plots/ics.png)

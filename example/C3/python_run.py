@@ -10,10 +10,10 @@ else:
     from pes.model import MASSES, RE, potential
 
 
-def run(n: int = 5, lmax: int = 20, j: int = 0, exchange: int = 1) -> ticc.TriatomBasis:
+def run(n: int = 5, lmax: int = 20, j: int = 0, exchange: int = 1) -> ticc.Triatom:
     """Solve with PyTICC using a common absolute energy zero."""
     # Prepare the triatomic rovibrational basis.
-    return ticc.prepare_Triatom(
+    return ticc.prepare_triatom(
         potential=potential,
         r=((1.95, 3.05),) * 2,
         n_dvr=(100, 100),

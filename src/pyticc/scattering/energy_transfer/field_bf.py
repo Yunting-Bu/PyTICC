@@ -41,8 +41,9 @@ from pyticc.scattering.potential import (
     _potential_radial_grid,
     build_potential_grid,
 )
+from pyticc.spin import electric_shared as shared
 from pyticc.spin.channel import SpinChannel, SpinChannelBasis
-from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
 from pyticc.spin.field_transform import (
     ALabel,
     BFVKMatrices,
@@ -53,9 +54,11 @@ from pyticc.spin.field_transform import (
     build_field_transform,
     device_field_transform,
 )
-from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.magnetic_channel import MagneticChannelBasis
+from pyticc.spin.monomer import Monomer
 from pyticc.system import Approx, ScatteringType, ScattSystem
+
+from .field_terms import FieldInteractions
 
 
 @dataclass(frozen=True)
@@ -81,8 +84,8 @@ def _positive_integer(value: int, name: str) -> int:
 
 def resolve_field_potential(
     potential: PESWrapper | LambdaPES | SpinResolvedPES,
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
 ) -> PESWrapper | SpinResolvedPES:
     """Validate a scalar or matrix PES and promote a signed-Lambda PES."""
     if isinstance(potential, LambdaPES):
@@ -97,8 +100,8 @@ def resolve_field_potential(
 
 
 def resolve_bf_quadrature(
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
     *,
     n_theta: int = 24,
     n_theta_X: int = 15,
@@ -141,8 +144,8 @@ def resolve_bf_quadrature(
 
 def resolve_field_quadrature(
     potential_grid: PotentialGrid | None,
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
     potential: PESWrapper | SpinResolvedPES,
     *,
     n_theta: int = 24,
@@ -217,8 +220,8 @@ def prepare_field_bf_vbasis(
     if not transforms:
         raise ValueError("At least one field transform is required")
     monomer_X, monomer_Y = transforms[0].monomer_X, transforms[0].monomer_Y
-    if not isinstance(monomer_X, SpinMonomerBasis) or not isinstance(monomer_Y, SpinMonomerBasis):
-        raise TypeError("BF V^K preparation requires two SpinMonomerBasis monomers")
+    if not isinstance(monomer_X, Monomer) or not isinstance(monomer_Y, Monomer):
+        raise TypeError("BF V^K preparation requires two Monomer objects")
     for item in transforms[1:]:
         if item.monomer_X is not monomer_X or item.monomer_Y is not monomer_Y:
             raise ValueError("All field transforms must use the same field-free monomer objects")
@@ -370,7 +373,7 @@ def extract_field_bf_vk(
 
 def _build_field_hamiltonian(
     system: ScattSystem,
-    channels: FSElectricChannelBasis | SpinMagneticChannelBasis,
+    channels: ElectricChannelBasis | MagneticChannelBasis,
     potential: PESWrapper | SpinResolvedPES,
     quadrature: AngularQuadrature,
     *,
@@ -390,6 +393,9 @@ def _build_field_hamiltonian(
 
     transform = build_field_transform(channels.monomer_X.monomer, channels.monomer_Y.monomer, channels)
     bf_vbasis = prepare_field_bf_vbasis(transform, potential, quadrature=quadrature)
+    plan = shared.build_shared_coupled_plan([transform], bf_vbasis.a_labels) if system.interaction_terms else None
+    interactions = FieldInteractions(plan, quadrature, system.interaction_terms) if plan else None
+    shared_handles = {}
     is_real_pes = isinstance(system.potential, PESWrapper | LambdaPES) or (
         potential_grid is not None and not np.issubdtype(potential_grid.values.dtype, np.complexfloating)
     )
@@ -407,7 +413,11 @@ def _build_field_hamiltonian(
         scalar = radial_array.ndim == 0
         points = np.atleast_1d(radial_array)
         vk = contract_field_bf_vk(bf_vbasis, raw_values(points))
-        vd = assemble_dressed_potential(transform, vk)
+        if interactions is None:
+            vd = assemble_dressed_potential(transform, vk)
+        else:
+            vc = shared.assemble_shared_coupled_blocks(plan, vk)
+            vd = shared.assemble_dressed_from_coupled(plan.fields[0], interactions.add(vc, points))
         return vd[0] if scalar else vd
 
     def device_blocks(
@@ -418,7 +428,10 @@ def _build_field_hamiltonian(
         key = (device.platform, device.id)
         if key not in vbasis_handles:
             vbasis_handles[key] = device_spin_vbasis_by_K(bf_vbasis.vbasis, bf_vbasis.k_slices, device)
-            transform_handles[key] = device_field_transform(transform, bf_vbasis.a_indices_by_K, device)
+            if plan is None:
+                transform_handles[key] = device_field_transform(transform, bf_vbasis.a_indices_by_K, device)
+            else:
+                shared_handles[key] = shared.device_shared_coupled_plan(plan, bf_vbasis.a_indices_by_K, device)
         values = (
             raw_values(radial)
             if potential_grid is None
@@ -426,7 +439,12 @@ def _build_field_hamiltonian(
         )
         vk_dev = contract_spin_vbasis_by_K_device(bf_vbasis.vbasis, vbasis_handles[key], values, device)
         del values
-        vd_dev = assemble_dressed_potential_device(transform_handles[key], vk_dev, device)
+        if interactions is None:
+            vd_dev = assemble_dressed_potential_device(transform_handles[key], vk_dev, device)
+        else:
+            handle = shared_handles[key]
+            vc = shared.assemble_shared_coupled_blocks_device(handle, vk_dev)
+            vd_dev = shared.assemble_dressed_from_coupled_device(handle.fields[0], interactions.add(vc, radial, device), device)
         del vk_dev
         full_indices = tuple(range(channels.n_channel))
         if len(selections) == 1 and selections[0] == full_indices:
@@ -449,9 +467,9 @@ def _build_field_hamiltonian(
 
 
 def _validate_field_cached_grid(
-    basis: FSElectricChannelBasis | SpinMagneticChannelBasis,
-    mon_X: SpinMonomerBasis,
-    mon_Y: SpinMonomerBasis,
+    basis: ElectricChannelBasis | MagneticChannelBasis,
+    mon_X: Monomer,
+    mon_Y: Monomer,
     potential: PESWrapper | SpinResolvedPES,
     scattering_type: ScatteringType,
     grid: PotentialGrid,
@@ -474,9 +492,9 @@ def _validate_field_cached_grid(
 
 
 def _prepare_field_potential(
-    basis: FSElectricChannelBasis | SpinMagneticChannelBasis,
-    mon_X: SpinMonomerBasis,
-    mon_Y: SpinMonomerBasis,
+    basis: ElectricChannelBasis | MagneticChannelBasis,
+    mon_X: Monomer,
+    mon_Y: Monomer,
     potential: PESWrapper | SpinResolvedPES,
     scattering_type: ScatteringType,
     boundaries: Sequence[float],

@@ -17,45 +17,43 @@ def run() -> ticc.ScatteringResult:
     m_O = ticc.element_mass_au(symbol="O")
 
     # Prepare the field-free monomer basis.
-    H2 = ticc.prepare_diatom_monomer(
+    H2 = ticc.prepare_diatom(
         potential=h2_potential,
         r=(0.8, 3.2),
         n_dvr=24,
         n_podvr=2,
         vmax=0,
         mass=ticc.reduced_mass(mass1=m_H, mass2=m_H),
-        two_jmax=2,
-        two_lambda_abs=0,
-        two_S=0,
+        jmax=1,
         constants=ticc.FSConstants.from_unit(unit="cm-1", B=60.8),
     )
-    OH = ticc.prepare_diatom_monomer(
+    OH = ticc.prepare_diatom(
         potential=oh_potential,
         r=(1.2, 3.6),
         n_dvr=24,
         n_podvr=2,
         vmax=0,
         mass=ticc.reduced_mass(mass1=m_O, mass2=m_H),
-        two_jmax=1,
-        two_lambda_abs=2,
-        two_S=1,
+        jmax=0.5,
+        Lambda=1,
+        S=0.5,
         constants=ticc.FSConstants.from_unit(unit="cm-1", A=-139.2, B=18.9),
     )
 
     # Set up the spin-resolved interaction.
     pes = ticc.SpinResolvedPES(
         interaction=interaction,
-        two_total_spins=(1,),
-        orbital_states=(ticc.OrbitalState(two_a_X=0, two_a_Y=-2), ticc.OrbitalState(two_a_X=0, two_a_Y=2)),
+        total_spins=(0.5,),
+        orbital_states=(ticc.OrbitalState(a_X=0, a_Y=-1), ticc.OrbitalState(a_X=0, a_Y=1)),
         monomer_X=h2_potential,
         monomer_Y=oh_potential,
     )
 
     # Build the scattering system.
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         monomer_X=H2,
         monomer_Y=OH,
-        two_J=1,
+        Jtot=0.5,
         system_parity=1,
         channel=ticc.ChannelSpec(E_X_cut=300.0 * ticc.CM2AU, E_Y_cut=300.0 * ticc.CM2AU, K_cut=None),
         potential=pes,
@@ -74,7 +72,7 @@ def run() -> ticc.ScatteringResult:
 
     # Propagate and match the scattering solutions.
     result = ticc.solve(
-        problem=system,
+        system=system,
         Etot=np.array([30.0, 60.0]) * ticc.CM2AU,
         potential_grid=grid,
         propagation=ticc.Propagation(memory_mb=256.0, device="cpu"),

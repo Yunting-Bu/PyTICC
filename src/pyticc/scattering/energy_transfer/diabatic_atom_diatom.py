@@ -12,7 +12,7 @@ import pyticc.matrix.interaction.diabatic_atom_diatom as vmat
 from pyticc._typing import JaxDevice
 from pyticc.basis.angle import gauss_legendre_dvr
 from pyticc.basis.channel import ChannelBasis
-from pyticc.basis.monomer import AtomSpec, DiabaticDiatomBasis
+from pyticc.basis.monomer import AtomSpec, DiabaticDiatom
 from pyticc.pes.diabatic import DiabaticPESWrapper, get_diabatic_potential_grid_atom_diatom
 from pyticc.scattering.hamiltonian import ScattHamiltonian
 from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, _potential_radial_grid, _require_type, build_potential_grid
@@ -50,8 +50,8 @@ def prepare_potential(
     Returns:
         potential_grid: PotentialGrid - state-resolved raw PES values and grids
     """
-    if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, DiabaticDiatomBasis):
-        message = "Diabatic potential preparation requires AtomSpec and DiabaticDiatomBasis monomers"
+    if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, DiabaticDiatom):
+        message = "Diabatic potential preparation requires AtomSpec and DiabaticDiatom monomers"
         logger.error(message)
         raise TypeError(message)
     if not isinstance(system.potential, DiabaticPESWrapper) or not isinstance(system.basis, ChannelBasis):
@@ -117,8 +117,8 @@ def build_hamiltonian(
     Returns:
         hamiltonian: ScattHamiltonian - exact diabatic channel Hamiltonian
     """
-    if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, DiabaticDiatomBasis):
-        message = "Diabatic atom-diatom Hamiltonian requires AtomSpec and DiabaticDiatomBasis monomers"
+    if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, DiabaticDiatom):
+        message = "Diabatic atom-diatom Hamiltonian requires AtomSpec and DiabaticDiatom monomers"
         logger.error(message)
         raise TypeError(message)
     if not isinstance(system.potential, DiabaticPESWrapper):
@@ -134,7 +134,7 @@ def build_hamiltonian(
         logger.error(message)
         raise ValueError(message)
     if not isinstance(system.basis, ChannelBasis):
-        message = "Diabatic atom-diatom Hamiltonian requires channels prepared by build_ScattSystem"
+        message = "Diabatic atom-diatom Hamiltonian requires channels prepared by build_system"
         logger.error(message)
         raise TypeError(message)
 

@@ -19,10 +19,10 @@ from pyticc.electric.response import (
 @dataclass(frozen=True)
 class ElectronicElectricResponseTable:
     r"""
-    Electric-response functions resolved by signed doubled Lambda.
+    Electric-response functions resolved by signed Lambda.
 
     Formula:
-        For every retained signed projection two_lambda = 2 Lambda, the table
+        For every retained signed projection Lambda, the table
         stores the tabulated columns
 
         mu_z(r) and optional diagonal and off-diagonal alpha and beta components.
@@ -32,7 +32,7 @@ class ElectronicElectricResponseTable:
 
     Members:
         components: tuple[tuple[int, ElectricResponseTable], ...] - sorted
-            (two_lambda, response table) pairs
+            (Lambda, response table) pairs
     """
 
     components: tuple[tuple[int, ElectricResponseTable], ...]
@@ -40,38 +40,38 @@ class ElectronicElectricResponseTable:
     def __post_init__(self) -> None:
         if not self.components:
             raise ValueError("ElectronicElectricResponseTable requires at least one component")
-        for two_lambda, table in self.components:
-            if isinstance(two_lambda, bool) or not isinstance(two_lambda, int) or two_lambda % 2:
-                raise ValueError(f"two_lambda must be an even integer, but got {two_lambda!r}")
+        for Lambda, table in self.components:
+            if isinstance(Lambda, bool) or not isinstance(Lambda, int):
+                raise ValueError(f"Lambda must be an integer, but got {Lambda!r}")
             if not isinstance(table, ElectricResponseTable):
                 raise TypeError("Electronic response components must be ElectricResponseTable objects")
-        keys = tuple(two_lambda for two_lambda, _ in self.components)
+        keys = tuple(Lambda for Lambda, _ in self.components)
         if len(set(keys)) != len(keys):
-            raise ValueError("Electronic response components must have unique two_lambda values")
+            raise ValueError("Electronic response components must have unique Lambda values")
         object.__setattr__(self, "components", tuple(sorted(self.components, key=lambda item: item[0])))
 
     @property
-    def two_lambda_values(self) -> tuple[int, ...]:
-        """Return the available signed doubled Lambda values."""
-        return tuple(two_lambda for two_lambda, _ in self.components)
+    def lambda_values(self) -> tuple[int, ...]:
+        """Return the available signed Lambda values."""
+        return tuple(Lambda for Lambda, _ in self.components)
 
-    def table(self, two_lambda: int) -> ElectricResponseTable:
-        """Return the component table for one signed doubled Lambda."""
+    def table(self, Lambda: int) -> ElectricResponseTable:
+        """Return the component table for one signed Lambda."""
         for key, table in self.components:
-            if key == two_lambda:
+            if key == Lambda:
                 return table
-        message = f"two_lambda={two_lambda} is unavailable; available components are {self.two_lambda_values}"
+        message = f"Lambda={Lambda} is unavailable; available components are {self.lambda_values}"
         logger.error(message)
         raise KeyError(message)
 
     def evaluate(self, r: ArrayLike) -> dict[int, ElectricResponseValues]:
         """Interpolate every component at the requested bond lengths."""
-        return {two_lambda: table.evaluate(r) for two_lambda, table in self.components}
+        return {Lambda: table.evaluate(r) for Lambda, table in self.components}
 
 
 # ----------------------------------------------------------------------------------------
 def load_electronic_response_csv(path: str | Path) -> ElectronicElectricResponseTable:
-    """Load r, two_lambda, mu_z (alias mu) and optional response columns in atomic units."""
+    """Load r, Lambda, mu_z (alias mu) and optional response columns in atomic units."""
     return ElectronicElectricResponseTable(tuple(_read_tables(path, resolved=True).items()))
 
 
@@ -80,6 +80,6 @@ def load_response_csv(path: str | Path) -> ElectricResponseTable | ElectronicEle
     csv_path = Path(path).expanduser()
     with csv_path.open(newline="", encoding="utf-8-sig") as stream:
         header = tuple(name.strip() for name in next(csv.reader(stream), ()))
-    if "two_lambda" in header:
+    if "Lambda" in header:
         return load_electronic_response_csv(csv_path)
     return load_electric_response_csv(csv_path)

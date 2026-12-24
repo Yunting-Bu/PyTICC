@@ -48,6 +48,6 @@ def interaction(r: float) -> np.ndarray:
 
 pes = SpinResolvedPES(
     interaction=interaction,
-    two_total_spins=(2,),
-    orbital_states=orbital_product_states(monomer_X=(-2, 0, 2), monomer_Y=(0,)),
+    total_spins=(1,),
+    orbital_states=orbital_product_states(monomer_X=(-1, 0, 1), monomer_Y=(0,)),
 )

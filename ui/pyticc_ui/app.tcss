@@ -55,7 +55,9 @@ ModalScreen { align: center middle; background: #242a31 20%; }
 #directory-tree { height: 1fr; }
 #path-error { display: none; height: 2; color: #9c3b22; }
 #text-prompt { width: 70%; height: 12; }
-#job-dialog { height: 13; }
+#job-selection { height: 1fr; }
+#job-info, #entrance-summary { height: auto; max-height: 5; overflow-y: auto; color: #245b7b; margin-top: 1; }
+#entrance-dialog, #job-dialog { width: 96%; padding: 0 1; }
 #entrance-table { height: 1fr; }
 #energy-code { height: 1fr; margin: 1 0; border: solid #c8cfd8; }
 #energy-summary { height: 5; }
@@ -74,3 +76,39 @@ Screen.narrow .dialog { width: 96%; padding: 0 1; }
 #console.idle { height: 2; }
 #console.idle #log, #console.idle #progress { display: none; }
 #navigation Button:focus { text-style: bold underline; }
+
+Screen.home #headline, Screen.home #section-title, Screen.home #navigation,
+Screen.home #small-navigation, Screen.home #step-actions, Screen.home #console, Screen.home Footer { display: none; }
+Screen.home #form { align: center middle; margin: 0; }
+#welcome { width: 54; max-width: 100%; height: auto; padding: 1 2; }
+#welcome-title { height: 1; color: #62449a; text-style: bold; }
+#welcome-caption { height: 2; color: #526171; }
+#welcome Button { width: 100%; height: 3; content-align: left middle; padding: 0 1; }
+#welcome Button:focus { border: tall #7559a6; text-style: bold; }
+#welcome #start-arhf { background: #684b9a; color: white; }
+#welcome #start-arhf:focus, #welcome #start-arhf:hover { background: #553686; border: tall #553686; }
+#welcome Select { width: 100%; margin-bottom: 1; }
+#welcome SelectCurrent { height: 1; border: none; padding: 0 1; }
+#welcome .welcome-note { color: #526171; height: auto; margin-bottom: 1; }
+#welcome-quit { margin-top: 1; color: #637181; height: 1; }
+#start-title { height: 1; text-style: bold; }
+#operator-form { height: 1fr; }
+#operator-form Select, #operator-form Input { margin-bottom: 1; }
+#op-values { height: auto; }
+#op-message { height: auto; max-height: 4; color: #523586; }
+#op-use { background: #684b9a; color: white; }
+#operator-dialog { width: 100%; height: 100%; padding: 1 2; border: none; }
+#op-palette { height: auto; }
+.op-group { height: auto; min-height: 1; margin-bottom: 1; overflow-x: auto; scrollbar-size-horizontal: 1; }
+.op-group Static { width: 15; color: #245b7b; text-style: bold; }
+.op-group Button { width: auto; min-width: 4; height: 1; padding: 0; text-align: center; content-align: center middle; margin-right: 1; border: none; background: #e1e6ee; color: #253348; }
+#op-add { background: #d9cdee; color: #523586; text-style: bold; }
+#op-add:hover, #op-add:focus, .op-group Button:hover, .op-group Button:focus { background: #684b9a; color: white; text-style: bold; }
+#operator-form SelectCurrent, #operator-form Input, #operator-form Input:focus { height: 1; padding: 0 1; border: none; }
+#operator-form Input:focus { background: #e9e2f6; }
+#operator-form .form-note { margin-bottom: 0; }
+#operator-dialog .dialog-title { height: 1; text-style: bold; }
+#operator-dialog .dialog-actions, #operator-dialog .dialog-actions Button { height: 1; border: none; }
+#operator-dialog .dialog-actions { margin-top: 1; }
+OperatorEditor.short .op-group { margin-bottom: 0; }
+OperatorEditor.short #operator-dialog { padding: 0 1; }

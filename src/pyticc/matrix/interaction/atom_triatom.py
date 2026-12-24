@@ -9,13 +9,13 @@ from numpy.typing import NDArray
 
 from pyticc.basis.angle import norm_reduced_wigner_d, norm_YjK
 from pyticc.basis.channel import ChannelBasis
-from pyticc.basis.triatom import TriatomBasis, _grid_expansion
+from pyticc.basis.triatom import Triatom, _grid_expansion
 from pyticc.matrix.interaction import VBasisBF
 
 
 # ----------------------------------------------------------------------------------------
 def _triatom_grid_wavefunction(
-    triatom: TriatomBasis,
+    triatom: Triatom,
     j: int,
     K: int,
     t: int,
@@ -34,7 +34,7 @@ def _triatom_grid_wavefunction(
     include square-root quadrature weights and have that five-dimensional shape.
     """
     if triatom.radial_1 is None or triatom.radial_2 is None:
-        message = "Atom-triatom interaction preparation requires radial PODVR data in TriatomBasis"
+        message = "Atom-triatom interaction preparation requires radial PODVR data in Triatom"
         logger.error(message)
         raise ValueError(message)
 
@@ -84,7 +84,7 @@ def _triatom_grid_wavefunction(
 # ----------------------------------------------------------------------------------------
 def prepare(
     basis: ChannelBasis,
-    triatom: TriatomBasis,
+    triatom: Triatom,
     cos_theta_1: NDArray[np.float64],
     theta_weights_1: NDArray[np.float64],
     cos_theta_2: NDArray[np.float64],
@@ -112,7 +112,7 @@ def prepare(
 
     Inputs:
         basis: ChannelBasis - complete atom-triatom channel basis
-        triatom: TriatomBasis - contracted triatomic eigenstates and radial PODVR data
+        triatom: Triatom - contracted triatomic eigenstates and radial PODVR data
         cos_theta_1: NDArray[np.float64] - triatomic bend quadrature grids, shape
             (n_theta_1,)
         theta_weights_1: NDArray[np.float64] - bend quadrature weights, shape
@@ -131,7 +131,7 @@ def prepare(
             (n_channel_K, n_r1 * n_r2 * n_theta_1 * n_theta_2 * n_phi)
     """
     if triatom.radial_1 is None or triatom.radial_2 is None:
-        message = "Atom-triatom interaction preparation requires radial PODVR data in TriatomBasis"
+        message = "Atom-triatom interaction preparation requires radial PODVR data in Triatom"
         logger.error(message)
         raise ValueError(message)
 

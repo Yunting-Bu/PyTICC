@@ -12,6 +12,7 @@ from .registry import BASES
 
 if TYPE_CHECKING:
     from .api import Result
+    from .field import FieldResult
 
 
 def _quote(text: str) -> str:
@@ -19,7 +20,7 @@ def _quote(text: str) -> str:
     return '"' + "".join({"\\": r"\\", '"': r"\""}.get(ch, f"\\u{ord(ch):04x}" if ord(ch) < 32 or ord(ch) == 127 else ch) for ch in text) + '"'
 
 
-def _definition(result: Result) -> str:
+def _definition(result: Result | FieldResult) -> str:
     lines = [f"basis = {_quote(result.basis)}", "", "[operators]"]
     lines.extend(f"{_quote(name)} = {_quote(source)}" for name, source in result.definitions)
     return "\n".join(lines) + "\n"
@@ -96,7 +97,7 @@ def validate(result: Result) -> str:
         return _check(result, Path(tmp), "auto", True)
 
 
-def export(result: Result, path: Path, backend: str, optimize: bool) -> Path:
+def export(result: Result | FieldResult, path: Path, backend: str, optimize: bool) -> Path:
     """Publish the five files only after numerical and TOML checks pass."""
     if path.exists() or path.is_symlink():
         raise FileExistsError(path)
@@ -104,10 +105,18 @@ def export(result: Result, path: Path, backend: str, optimize: bool) -> Path:
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         directory = Path(tmp) / "plugin"
         directory.mkdir()
-        report = _check(result, directory, backend, optimize)
+        from .field import FieldResult
+
+        if isinstance(result, FieldResult):
+            from .field_codegen import write_field_kernel
+
+            manifest, report = write_field_kernel(result, directory, backend, optimize)
+        else:
+            report = _check(result, directory, backend, optimize)
+            manifest = _manifest(result, backend)
         for name, source in (
             ("definition.toml", _definition(result)),
-            ("plugin.toml", _manifest(result, backend)),
+            ("plugin.toml", manifest),
             ("derivation.md", result.markdown),
             ("validation.md", report),
         ):

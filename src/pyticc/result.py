@@ -7,11 +7,11 @@ from pyticc.basis.channel import ChannelBasis, OpenClosedChannels
 from pyticc.basis.kblock import KBlock
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.spin.channel import SpinChannelBasis
-from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
 from pyticc.system import Approx
 
 LogDArray = NDArray[np.float64] | NDArray[np.complex128]
-ScatteringBasis = ChannelBasis | SpinChannelBasis | FSElectricChannelBasis
+ScatteringBasis = ChannelBasis | SpinChannelBasis | ElectricChannelBasis
 FieldFreeBasis = ChannelBasis | SpinChannelBasis
 
 
@@ -77,14 +77,14 @@ class ReactiveScatteringResult:
     Jtot: int | None = None
     system_parity: int | None = None
     exchange_parity: int = 0
-    mass: tuple[float, float, float] | None = None
+    masses: tuple[float, float, float] | None = None
 
     @property
     def arrangement_reduced_masses(self) -> tuple[float, float, float] | None:
         """Return translational reduced masses (mu_1, mu_2, mu_3) for A+BC, B+CA, C+AB."""
-        if self.mass is None:
+        if self.masses is None:
             return None
-        mA, mB, mC = self.mass
+        mA, mB, mC = self.masses
         total = mA + mB + mC
         return (mA * (mB + mC) / total, mB * (mC + mA) / total, mC * (mA + mB) / total)
 

@@ -10,7 +10,7 @@ from pyticc.basis.angle import clebsch_gordan_half, norm_reduced_wigner_d_half
 from pyticc.spin.atom import AtomFSBasis
 from pyticc.spin.channel import SpinChannelBasis
 from pyticc.spin.diatom import DiatomFSBasis
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.monomer import Monomer
 
 AmplitudeKey = tuple[int, int, int, int, int, int, int, int]
 MonomerAmpKey = tuple[int, int, int, int]  # (two_a, two_sigma, two_I, two_kappa_I)
@@ -49,7 +49,7 @@ class AngularQuadrature:
             object.__setattr__(self, name, n_arr)
             object.__setattr__(self, f"{name}_weights" if name == "phi" else f"theta_weights_{name[-1]}", w_arr)
 
-    def validate_for(self, monomer_X: SpinMonomerBasis, monomer_Y: SpinMonomerBasis) -> None:
+    def validate_for(self, monomer_X: Monomer, monomer_Y: Monomer) -> None:
         """Ensure provided angular grids match the monomer kinds."""
         if monomer_X.is_diatom and self.theta_X is None:
             raise ValueError("Diatomic monomer X requires theta_X quadrature")
@@ -67,7 +67,7 @@ class AngularQuadrature:
 
 
 def _atom_monomer_amplitude(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     block_idx: int,
     tau: int,
     two_kappa_f: int,
@@ -106,7 +106,7 @@ def _atom_monomer_amplitude(
 
 
 def _diatom_monomer_amplitude(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     block_idx: int,
     tau: int,
     two_kappa_f: int,
@@ -120,7 +120,6 @@ def _diatom_monomer_amplitude(
     """Return weighted A^i_{zeta f kappa_f; (Lambda, Sigma), (I, kappa_I)}(r, theta[, phi])."""
     fs = monomer.fs
     assert isinstance(fs, DiatomFSBasis)
-    vib = fs.vib
     block = monomer.blocks[block_idx]
     prim_coeffs = block.primitive_coefficients[:, tau]
     result: dict[MonomerAmpKey, NDArray[np.complex128] | NDArray[np.float64]] = {}
@@ -129,7 +128,7 @@ def _diatom_monomer_amplitude(
             continue
         s = prim.fs_state
         two_I = prim.two_I
-        radial = vib.wavefunctions[:, s.v]
+        radial = fs.radial_two_j(s.v, s.two_j)
         for two_kappa_I in range(-two_I, two_I + 1, 2):
             two_kappa_j = two_kappa_f - two_kappa_I
             if abs(two_kappa_j) > s.two_j or (s.two_j - two_kappa_j) % 2:

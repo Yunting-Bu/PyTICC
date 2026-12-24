@@ -12,10 +12,11 @@ from loguru import logger
 from numpy.typing import NDArray
 
 from pyticc.energy import EnergyInput, get_Etot
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.monomer import Monomer
 
 if TYPE_CHECKING:
     from pyticc.basis.channel import OpenClosedChannels
+    from pyticc.system import ChannelSpec
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,11 @@ class SpinChannel:
     two_fXY: int
     two_K: int
     E_int: float
+
+    @property
+    def fXY(self) -> float:
+        """Return the coupled monomer angular momentum in units of hbar."""
+        return self.two_fXY / 2
 
     @property
     def K(self) -> float:
@@ -69,8 +75,8 @@ class SpinChannelBasis(Sequence[SpinChannel]):
     """Unified parity-adapted BF channel basis for fixed (J, P)."""
 
     channels: tuple[SpinChannel, ...]
-    monomer_X: SpinMonomerBasis
-    monomer_Y: SpinMonomerBasis
+    monomer_X: Monomer
+    monomer_Y: Monomer
     two_J: int
     system_parity: int
     exchange: ExchangeAdaptation | None = None
@@ -97,7 +103,11 @@ class SpinChannelBasis(Sequence[SpinChannel]):
         energies = get_Etot(total_energies)
         return OpenClosedChannels(self.E_int[np.newaxis, :] < energies[:, np.newaxis])
 
-    def signed_K_components(self, index: int) -> tuple[tuple[int, float], ...]:
+    def signed_K_components(self, index: int) -> tuple[tuple[float, float], ...]:
+        """Return (signed K, expansion coefficient) pairs for a channel."""
+        return tuple((k / 2, c) for k, c in self.signed_two_K_components(index))
+
+    def signed_two_K_components(self, index: int) -> tuple[tuple[int, float], ...]:
         """Return normalized signed-K expansion ((2K, w+), (-2K, w-)) for one channel."""
         c = self.channels[index]
         if c.two_K == 0:
@@ -128,11 +138,21 @@ def _integer(value: int, name: str, *, allowed: tuple[int, ...] | None = None) -
     return result
 
 
-def _monomer_levels(monomer: SpinMonomerBasis, cutoff: float) -> tuple[tuple[int, int, float], ...]:
+def _monomer_levels(monomer: Monomer, cutoff: float, selection: ChannelSpec | None, side: str) -> tuple[tuple[int, int, float], ...]:
     if not np.isfinite(monomer.energy_zero):
         raise ValueError("Monomer energy_zero must be finite")
+    vmin = getattr(selection, f"vmin_{side}", 0)
+    parity = getattr(selection, f"exchange_parity_{side}", 0)
+    if isinstance(vmin, tuple) or isinstance(parity, tuple):
+        raise ValueError("Single-term monomers require scalar vmin and exchange_parity")
+    if parity and (monomer.is_atom or monomer.has_nuclear_spin or monomer.two_S or monomer.two_lambda_abs):
+        raise ValueError("Select nuclear exchange symmetry in the monomer for structured states")
     levels = []
     for index, block in enumerate(monomer.blocks):
+        if block.v is not None and block.v < vmin:
+            continue
+        if parity and (-1) ** (block.two_f // 2) != parity:
+            continue
         for tau, relative in enumerate(block.relative_energies):
             energy = float((block.reference_energy - monomer.energy_zero) + relative)
             if not np.isfinite(energy):
@@ -148,7 +168,7 @@ def adapt_molecule_exchange(basis: SpinChannelBasis, eta: int) -> SpinChannelBas
     if basis.exchange is not None:
         raise ValueError("Channel basis is already exchange adapted")
     if basis.monomer_X is not basis.monomer_Y:
-        raise ValueError("Exchange adaptation requires the same SpinMonomerBasis object for X and Y")
+        raise ValueError("Exchange adaptation requires the same Monomer object for X and Y")
     source = tuple(basis)
     lookup = {(c.block_X, c.tau_X, c.block_Y, c.tau_Y, c.two_fXY, c.two_K): i for i, c in enumerate(source)}
     if len(lookup) != len(source):
@@ -178,8 +198,8 @@ def adapt_molecule_exchange(basis: SpinChannelBasis, eta: int) -> SpinChannelBas
 
 
 def build_spin_channels(
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
     two_J: int,
     system_parity: int,
     *,
@@ -187,11 +207,16 @@ def build_spin_channels(
     E_Y_cut: float = np.inf,
     two_K_cut: int | None = None,
     molecule_exchange: int = 0,
+    selection: ChannelSpec | None = None,
 ) -> SpinChannelBasis:
-    """Build normalized parity-adapted BF channels for any two SpinMonomerBasis monomers."""
-    if not isinstance(monomer_X, SpinMonomerBasis) or not isinstance(monomer_Y, SpinMonomerBasis):
-        raise TypeError("build_spin_channels requires two SpinMonomerBasis monomers")
+    """Build normalized parity-adapted BF channels for any two Monomer objects."""
+    if not isinstance(monomer_X, Monomer) or not isinstance(monomer_Y, Monomer):
+        raise TypeError("build_spin_channels requires two Monomer objects")
     two_J = _integer(two_J, "two_J")
+    if not monomer_X.blocks or not monomer_Y.blocks:
+        raise ValueError("A monomer selection retained no levels")
+    if (monomer_X.blocks[0].two_f + monomer_Y.blocks[0].two_f - two_J) % 2:
+        raise ValueError(f"Jtot={two_J / 2:g} is incompatible with the monomer angular momenta")
     system_parity = _integer(system_parity, "system_parity", allowed=(-1, 1))
     molecule_exchange = _integer(molecule_exchange, "molecule_exchange", allowed=(-1, 0, 1))
     if two_K_cut is not None:
@@ -199,11 +224,11 @@ def build_spin_channels(
     if np.isnan(E_X_cut) or np.isnan(E_Y_cut):
         raise ValueError("Monomer threshold cutoffs cannot be NaN")
 
-    levels_X = _monomer_levels(monomer_X, E_X_cut)
-    levels_Y = _monomer_levels(monomer_Y, E_Y_cut)
+    levels_X = _monomer_levels(monomer_X, E_X_cut, selection, "X")
+    levels_Y = _monomer_levels(monomer_Y, E_Y_cut, selection, "Y")
     if molecule_exchange:
         if monomer_X is not monomer_Y:
-            raise ValueError("Exchange adaptation requires the same SpinMonomerBasis object for X and Y")
+            raise ValueError("Exchange adaptation requires the same Monomer object for X and Y")
         if {(i, t) for i, t, _ in levels_X} != {(i, t) for i, t, _ in levels_Y}:
             raise ValueError("Exchange adaptation requires identical retained monomer states (exchange-closed cutoffs)")
 

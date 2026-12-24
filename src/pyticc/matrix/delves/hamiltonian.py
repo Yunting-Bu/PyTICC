@@ -48,7 +48,7 @@ def _get_channel_Hmat_delves_grid(
     radial = {qn: sine_values @ block[1] for qn, block in blocks.items()}
     H = np.zeros((coefficients.shape[1], coefficients.shape[1]), dtype=np.float64)
     S = np.zeros_like(H)
-    reduced_mass, _ = mass_scale(basis.mass)
+    reduced_mass, _ = mass_scale(basis.masses)
     radial_factor = 1.0 / (2.0 * reduced_mass * rho**2)
     for (j_a, K_a), (rows, c_a) in blocks.items():
         H[rows, rows] += reference_energies[rows]
@@ -115,7 +115,7 @@ def get_Hmat_delves(
     angular_qns = _delves_arrangement_qns(basis, arrangement)
     theta, theta_weights, sine_values = delves_theta_basis(basis, rho)
     cos_gamma, gamma_weights, angular_values = delves_angular_basis(basis)
-    potential = get_Vgrid_delves(total_pes, rho, arrangement, theta, cos_gamma, basis.mass)
+    potential = get_Vgrid_delves(total_pes, rho, arrangement, theta, cos_gamma, basis.masses)
     return _get_Hmat_delves_grid(
         basis,
         rho,
@@ -172,7 +172,7 @@ def _get_Hmat_delves_grid(
     if not coriolis:
         return 0.5 * (H + H.T)
 
-    reduced_mass, _ = mass_scale(basis.mass)
+    reduced_mass, _ = mass_scale(basis.masses)
     radial_factor = 1.0 / (2.0 * reduced_mass * rho**2)
     inverse_cosine = sine_values.T @ (theta_weights[:, None] * sine_values / np.cos(theta[:, None]) ** 2)
     total_rotation = basis.Jtot * (basis.Jtot + 1)
@@ -250,7 +250,7 @@ def get_Hmat_delves_K(
     j_values = _delves_K_j_values(basis, arrangement, K)
     theta, theta_weights, sine_values = delves_theta_basis(basis, rho)
     cos_gamma, gamma_weights, angular_values = delves_angular_basis(basis)
-    potential = get_Vgrid_delves(total_pes, rho, arrangement, theta, cos_gamma, basis.mass)
+    potential = get_Vgrid_delves(total_pes, rho, arrangement, theta, cos_gamma, basis.masses)
     return _get_Hmat_delves_K_grid(
         basis,
         rho,
@@ -322,7 +322,7 @@ def _get_Hmat_delves_K_grid(
     potential: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Construct one fixed-K block from a previously evaluated PES grid."""
-    reduced_mass, _ = mass_scale(basis.mass)
+    reduced_mass, _ = mass_scale(basis.masses)
     radial_factor = 1.0 / (2.0 * reduced_mass * rho**2)
     inverse_cosine = sine_values.T @ (theta_weights[:, None] * sine_values / np.cos(theta[:, None]) ** 2)
     inverse_sine = sine_values.T @ (theta_weights[:, None] * sine_values / np.sin(theta[:, None]) ** 2)

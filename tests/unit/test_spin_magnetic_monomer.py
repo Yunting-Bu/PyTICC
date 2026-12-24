@@ -16,7 +16,7 @@ from pyticc.spin.monomer import build_spin_monomer, prepare_atom, prepare_struct
 from pyticc.spin.nuclear import NuclearSpinSpec, w3
 
 
-def _oh_monomer(*, two_j_values=(1, 3), hfs: HFSConstants | None = None) -> ticc.SpinMonomerBasis:
+def _oh_monomer(*, two_j_values=(1, 3), hfs: HFSConstants | None = None) -> ticc.Monomer:
     grid = 1.8
     mass = 1000.0
     vib = VibPODVR(np.array([grid]), np.array([0.0]), np.ones((1, 1)))
@@ -29,7 +29,7 @@ def _oh_monomer(*, two_j_values=(1, 3), hfs: HFSConstants | None = None) -> ticc
         Q=-0.039 * ticc.CM2AU,
     )
     fs = build_diatom_fs_basis(vib, two_j_values, 2, 1, constants)
-    return build_spin_monomer(fs, nuclear=NuclearSpinSpec((1, 0)), hfs_constants=hfs)
+    return build_spin_monomer(fs, nuclear=NuclearSpinSpec((0.5, 0.0)), hfs_constants=hfs)
 
 
 def _ladder_matrices(two_j: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -100,7 +100,7 @@ def _direct_atom_matrix(
 def _check_breit_rabi_rb87_all_projections() -> None:
     """87Rb(2S1/2,I=3/2) reproduces the exact two-level Breit-Rabi formula."""
     a_hfs = 0.01
-    nuclear = NuclearSpinSpec((3,))
+    nuclear = NuclearSpinSpec((1.5,))
     mon = prepare_atom(
         two_L=0,
         two_S=1,
@@ -119,9 +119,9 @@ def _check_breit_rabi_rb87_all_projections() -> None:
     mu_n = NUCLEAR_MAGNETON_AU
     for x in (0.01, 0.7, 10.0):
         field = x * delta_e / (zc.g_S * mu_b + zc.g_I * mu_n)
-        basis = ticc.build_SpinMagneticMonomerBasis(mon, zc, magnetic_strength=field)
+        basis = ticc.prepare_magnetic(mon, zc, strength=field)
         for m in (-2, -1, 0, 1, 2):
-            energies = basis.block(2 * m, 1).relative_energies
+            energies = basis.block(m, 1).relative_energies
             if abs(m) <= i_val - 0.5:
                 expected = np.sort(
                     [
@@ -142,10 +142,10 @@ def _check_open_shell_atoms_lande_slopes_and_paschen_back_direct_basis() -> None
     """Check Lande g factors, g_f slopes, and direct uncoupled diagonalization for O and Cl."""
     # Lande g_j reduced-element check for O(3P, L=1, S=1).
     o_constants = ticc.AtomZeemanConstants(g_L=1.0, g_S=2.00231930436256, g_I=0.0)
-    fs_o = ticc.build_atom_fs_basis(2, 2, 1, (0, 2, 4), [0.0, 0.01, 0.02], unit="au", energy_zero=0.0)
+    fs_o = ticc.spin.build_atom_fs_basis(2, 2, 1, (0, 2, 4), [0.0, 0.01, 0.02], unit="au", energy_zero=0.0)
     for two_j, energy in ((0, 0.0), (2, 0.01), (4, 0.02)):
         j = two_j / 2.0
-        reduced = ticc.atom_electronic_magnetic_reduced(fs_o, two_j, two_j, o_constants)
+        reduced = ticc.magnetic.atom_electronic_magnetic_reduced(fs_o, two_j, two_j, o_constants)
         if two_j == 0:
             assert reduced == 0.0
             continue
@@ -157,7 +157,7 @@ def _check_open_shell_atoms_lande_slopes_and_paschen_back_direct_basis() -> None
         _ = energy
 
     # O(3P, I=5/2) with HFS and strong/weak magnetic fields matches direct uncoupled basis.
-    nuclear_o = NuclearSpinSpec((5,))
+    nuclear_o = NuclearSpinSpec((2.5,))
     hfs_o = AtomHFSConstants(orbital=2.0e-4, fermi=1.5e-4)
     o = prepare_atom(
         two_L=2,
@@ -171,7 +171,7 @@ def _check_open_shell_atoms_lande_slopes_and_paschen_back_direct_basis() -> None
         energy_zero=0.0,
     )
     for field in (1.0e-5, 0.05):
-        basis = ticc.build_SpinMagneticMonomerBasis(o, o_constants, magnetic_strength=field)
+        basis = ticc.prepare_magnetic(o, o_constants, strength=field)
         for two_m in (-1, 0, 1, 3):
             energies = []
             for block in basis.blocks:
@@ -182,7 +182,7 @@ def _check_open_shell_atoms_lande_slopes_and_paschen_back_direct_basis() -> None
 
     # Cl(2P, j=3/2,1/2, I=3/2) with HFS: check g_f slope and direct uncoupled diagonalization.
     cl_constants = ticc.AtomZeemanConstants(g_L=1.0, g_S=2.00231930436256, g_I=0.821)
-    nuclear_cl = NuclearSpinSpec((3,))
+    nuclear_cl = NuclearSpinSpec((1.5,))
     hfs_cl = AtomHFSConstants(orbital=2.0e-4, fermi=3.0e-4)
     cl = prepare_atom(
         two_L=2,
@@ -196,18 +196,18 @@ def _check_open_shell_atoms_lande_slopes_and_paschen_back_direct_basis() -> None
         energy_zero=0.0,
     )
     for field in (2.0e-6, 0.03):
-        basis = ticc.build_SpinMagneticMonomerBasis(cl, cl_constants, magnetic_strength=field)
+        basis = ticc.prepare_magnetic(cl, cl_constants, strength=field)
         for two_m in (0, 1, 2):
             if two_m not in {k[0] for k in basis.two_m_parity_keys}:
                 continue
-            block = basis.block(two_m, 1)
+            block = basis.block(two_m / 2, 1)
             expected = np.linalg.eigvalsh(_direct_atom_matrix(2, 1, nuclear_cl, hfs_cl, [0.0, 0.005], (1, 3), cl_constants, field, two_m))
             np.testing.assert_allclose(block.relative_energies, np.sort(expected), atol=1e-13, rtol=0.0)
     # Weak-field hyperfine Lande g_f from Eq. (28) matches numerical m slopes.
     prepared = ticc.prepare_magnetic_operator(cl, cl_constants)
-    weak = ticc.build_SpinMagneticMonomerBasis(cl, prepared, magnetic_strength=1.0e-8)
+    weak = ticc.prepare_magnetic(cl, prepared, strength=1.0e-8)
     delta = 1.0e-8
-    strong_shifted = ticc.build_SpinMagneticMonomerBasis(cl, prepared, magnetic_strength=1.0e-8 + delta)
+    strong_shifted = ticc.prepare_magnetic(cl, prepared, strength=1.0e-8 + delta)
     gf_values = []
     for block_index, block in enumerate(cl.blocks):
         if len(block.relative_energies) == 0 or block.two_f == 0:
@@ -215,7 +215,7 @@ def _check_open_shell_atoms_lande_slopes_and_paschen_back_direct_basis() -> None
         for tau in range(len(block.relative_energies)):
             f = block.two_f / 2.0
             red = prepared.block(block.v, block.parity).matrix
-            ref = ticc.SpinMagneticLevelRef(block_index, tau)
+            ref = ticc.SpinLevelRef(block_index, tau)
             idx = prepared.block(block.v, block.parity).index(ref)
             gf = -red[idx, idx] / (BOHR_MAGNETON_AU * sqrt(f * (f + 1.0) * (block.two_f + 1)))
             gf_values.append(gf)
@@ -225,8 +225,8 @@ def _check_open_shell_atoms_lande_slopes_and_paschen_back_direct_basis() -> None
         m_val = two_m / 2.0
         if abs(m_val) <= 0.5:
             continue
-        b1 = weak.block(two_m, parity).relative_energies
-        b2 = strong_shifted.block(two_m, parity).relative_energies
+        b1 = weak.block(two_m / 2, parity).relative_energies
+        b2 = strong_shifted.block(two_m / 2, parity).relative_energies
         # The sorted eigenvalues avoid level-crossing issues except degeneracies; slopes are finite.
         assert np.all(np.isfinite(b1)) and np.all(np.isfinite(b2))
     _ = strong_shifted
@@ -281,13 +281,13 @@ def _check_oh_diatom_zeeman_symmetry_doublet_and_direct_primitive() -> None:
         g_r_e_prime=0.44,
         g_I=(5.58569, 0.0),
     )
-    basis_p = ticc.build_SpinMagneticMonomerBasis(mon, zc, magnetic_strength=1.0e-3)
-    basis_n = ticc.build_SpinMagneticMonomerBasis(mon, zc, magnetic_strength=-1.0e-3)
+    basis_p = ticc.prepare_magnetic(mon, zc, strength=1.0e-3)
+    basis_n = ticc.prepare_magnetic(mon, zc, strength=-1.0e-3)
 
     # Time reversal E(-m, B) = E(+m, -B) and Hermitian projected Hamiltonian.
     for two_m, parity in basis_p.two_m_parity_keys:
-        positive = basis_p.block(two_m, parity).relative_energies
-        negative = basis_n.block(-two_m, parity).relative_energies
+        positive = basis_p.block(two_m / 2, parity).relative_energies
+        negative = basis_n.block(-two_m / 2, parity).relative_energies
         np.testing.assert_allclose(positive, negative, atol=1e-15, rtol=0.0)
 
     # Direct primitive reduced-element cross-check for the five terms independent of g_r_e_prime.
@@ -328,8 +328,8 @@ def _check_oh_diatom_zeeman_symmetry_doublet_and_direct_primitive() -> None:
             assert np.max(np.abs(h_matrix - h_matrix.conj().T)) < 1e-13
     # Lambda-doublet parity slope splitting under weak field.
     weak_field = 1.0e-5
-    weak_p = ticc.build_SpinMagneticMonomerBasis(mon, zc, magnetic_strength=weak_field)
-    weak_0 = ticc.build_SpinMagneticMonomerBasis(mon, zc, magnetic_strength=0.0)
+    weak_p = ticc.prepare_magnetic(mon, zc, strength=weak_field)
+    weak_0 = ticc.prepare_magnetic(mon, zc, strength=0.0)
     slopes = {}
     for parity in (-1, 1):
         block_p = weak_p.block(0, parity)
@@ -346,7 +346,7 @@ def _check_magnetic_monomer_degenerate_limits_and_nuclear_coupling() -> None:
     """Check B=0 restoration, I=0, homonuclear I conservation, heteronuclear I mixing, and identity atom."""
     mon = _oh_monomer(hfs=HFSConstants(fermi=(0.001, 0.0)))
     zc = ticc.DiatomZeemanConstants.closed_shell(g_r=1e-3, g_I=(0.0, 0.0))
-    zero = ticc.build_SpinMagneticMonomerBasis(mon, zc, magnetic_strength=0.0)
+    zero = ticc.prepare_magnetic(mon, zc, strength=0.0)
     for block in zero.blocks:
         expected = []
         parity, two_m = block.parity, block.two_m
@@ -363,27 +363,27 @@ def _check_magnetic_monomer_degenerate_limits_and_nuclear_coupling() -> None:
     # strip nuclear spin from the monomer by rebuilding without it
     fs = bare.fs
     bare_no_nuc = build_spin_monomer(fs, nuclear=None)
-    no_nuc = ticc.build_SpinMagneticMonomerBasis(bare_no_nuc, zc, magnetic_strength=1.0e-4)
+    no_nuc = ticc.prepare_magnetic(bare_no_nuc, zc, strength=1.0e-4)
     assert all(parity in (-1, 1) for _, parity in no_nuc.two_m_parity_keys)
 
     # Homonuclear equal g_I has diagonal nuclear reduced elements in I.
-    homo = NuclearSpinSpec((1, 1), exchange_parity=1)
+    homo = NuclearSpinSpec((0.5, 0.5), exchange_parity=1)
     for two_I in homo.two_I_values:
         for two_Ip in homo.two_I_values:
-            val = ticc.nuclear_magnetic_reduced(homo, two_Ip, two_I, (2.5, 2.5))
+            val = ticc.magnetic.nuclear_magnetic_reduced(homo, two_Ip, two_I, (2.5, 2.5))
             if two_I != two_Ip:
                 assert val == 0.0
     with pytest.raises(ValueError):
-        ticc.nuclear_magnetic_reduced(homo, 0, 0, (2.5, 1.0))
+        ticc.magnetic.nuclear_magnetic_reduced(homo, 0, 0, (2.5, 1.0))
 
     # Heteronuclear g_I1 != g_I2 produces I' != I nuclear coupling.
-    hetero = NuclearSpinSpec((1, 1))
-    off_diagonal = ticc.nuclear_magnetic_reduced(hetero, 0, 2, (2.5, 1.0))
+    hetero = NuclearSpinSpec((0.5, 0.5))
+    off_diagonal = ticc.magnetic.nuclear_magnetic_reduced(hetero, 0, 2, (2.5, 1.0))
     assert abs(off_diagonal) > 1e-5
 
     # Structureless atom has identity expansion and exact zero field energies.
     structureless = prepare_structureless_atom()
-    identity = ticc.build_SpinMagneticMonomerBasis(structureless, ticc.AtomZeemanConstants(), magnetic_strength=1.0)
+    identity = ticc.prepare_magnetic(structureless, ticc.AtomZeemanConstants(), strength=1.0)
     assert identity.is_identity_expansion
     assert identity.two_m_parity_keys == ((0, 1),)
     np.testing.assert_allclose(identity.block(0, 1).relative_energies, [0.0], atol=1e-15)
@@ -397,13 +397,13 @@ def _check_magnetic_monomer_degenerate_limits_and_nuclear_coupling() -> None:
         two_j_levels=(1,),
         level_energies=0.0,
         unit="au",
-        nuclear=NuclearSpinSpec((1,)),
+        nuclear=NuclearSpinSpec((0.5,)),
         hfs_constants=AtomHFSConstants(fermi=0.001),
         energy_zero=0.0,
     )
-    unchanged = ticc.build_SpinMagneticMonomerBasis(atom, zero_constants, magnetic_strength=0.1)
-    reference = ticc.build_SpinMagneticMonomerBasis(atom, zero_constants, magnetic_strength=0.0)
-    for key in unchanged.two_m_parity_keys:
+    unchanged = ticc.prepare_magnetic(atom, zero_constants, strength=0.1)
+    reference = ticc.prepare_magnetic(atom, zero_constants, strength=0.0)
+    for key in unchanged.m_parity_keys:
         np.testing.assert_allclose(unchanged.block(*key).relative_energies, reference.block(*key).relative_energies, atol=1e-15)
     assert unchanged.is_identity_expansion
 

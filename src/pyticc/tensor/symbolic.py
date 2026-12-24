@@ -18,7 +18,7 @@ def _factor(node: Factor, basis: str) -> sp.Expr:
         if a == "local":
             return sp.Function("Project")(lam * sigma if b == "lambda_sigma" else sp.S.One)
         if a == "C2":
-            return sp.Symbol("M_dd") / (-sp.sqrt(6))
+            return sp.Symbol("M_electric" if b == "dipole_pair" else "M_dd") / (-sp.sqrt(6))
         if basis == "atom_fs":
             orb = sp.Symbol("l")
             square = {"orbital": orb * (orb + 1), "spin": s * (s + 1), "total_j": j * (j + 1)}

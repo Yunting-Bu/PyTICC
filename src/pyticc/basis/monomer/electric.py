@@ -1,4 +1,4 @@
-"""Electric-field-dressed diatomic fine/hyperfine monomer basis."""
+"""Electric-field-dressed atomic and diatomic eigenstates."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -11,10 +11,12 @@ from loguru import logger
 from numpy.typing import ArrayLike, NDArray
 
 from pyticc.basis.dvr import phase_fix
+from pyticc.basis.monomer.axial import Axial
 from pyticc.constants import ElectricFieldUnit, electric_field_to_au
 from pyticc.electric import ElectricResponseTable, ElectronicElectricResponseTable, load_response_csv
+from pyticc.quantum import doubled
 from pyticc.spin.level import SpinLevelRef
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.monomer import Monomer
 from pyticc.spin.nuclear import w3, w6
 
 
@@ -26,12 +28,8 @@ def _readonly_array(values: ArrayLike, dtype: np.dtype | type = np.float64) -> N
 
 
 # ----------------------------------------------------------------------------------------
-FSElectricLevelRef = SpinLevelRef
-
-
-# ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
-class DiatomFSElectricBlock:
+class ElectricBlock:
     r"""
     One fixed-two_m electric-field-dressed fine-structure block.
 
@@ -58,7 +56,7 @@ class DiatomFSElectricBlock:
 
     Members:
         two_m: int - twice the conserved SF projection
-        levels: tuple[FSElectricLevelRef, ...] - field-free levels in
+        levels: tuple[SpinLevelRef, ...] - field-free levels in
             ascending field-free energy order
         energies: NDArray[np.float64] - absolute dressed energies, shape (D,)
         relative_energies: NDArray[np.float64] - energies minus the monomer
@@ -68,15 +66,43 @@ class DiatomFSElectricBlock:
     """
 
     two_m: int
-    levels: tuple[FSElectricLevelRef, ...]
+    levels: tuple[SpinLevelRef, ...]
     energies: NDArray[np.float64]
     relative_energies: NDArray[np.float64]
-    coefficients: NDArray[np.float64]
+    _coefficients: NDArray[np.float64] | None = field(default=None, repr=False)
+
+    @property
+    def coefficients(self) -> NDArray[np.float64]:
+        """Return the expansion matrix, materializing an atomic identity only on demand."""
+        if self._coefficients is not None:
+            return self._coefficients
+        identity = np.eye(self.n_state)
+        identity.setflags(write=False)
+        return identity
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "energies", _readonly_array(self.energies))
-        object.__setattr__(self, "relative_energies", _readonly_array(self.relative_energies))
-        object.__setattr__(self, "coefficients", _readonly_array(self.coefficients))
+        if isinstance(self.two_m, bool) or not isinstance(self.two_m, Integral):
+            raise ValueError(f"two_m must be an integer, but got {self.two_m!r}")
+        energies = _readonly_array(self.energies)
+        relative_energies = _readonly_array(self.relative_energies)
+        n = len(self.levels)
+        if energies.ndim != 1 or energies.size != n:
+            raise ValueError(f"energies must have shape ({n},), but got {energies.shape}")
+        if relative_energies.shape != (n,):
+            raise ValueError(f"relative_energies must have shape ({n},), but got {relative_energies.shape}")
+        object.__setattr__(self, "two_m", int(self.two_m))
+        object.__setattr__(self, "energies", energies)
+        object.__setattr__(self, "relative_energies", relative_energies)
+        if self._coefficients is not None:
+            coefficients = _readonly_array(self._coefficients)
+            if coefficients.shape != (n, n):
+                raise ValueError(f"coefficients must have shape ({n}, {n}), but got {coefficients.shape}")
+            object.__setattr__(self, "_coefficients", coefficients)
+
+    @property
+    def m(self) -> float:
+        """Return the signed projection on the field axis."""
+        return self.two_m / 2
 
     @property
     def n_state(self) -> int:
@@ -86,40 +112,74 @@ class DiatomFSElectricBlock:
 
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
-class DiatomFSElectricBasis:
+class Electric:
     r"""
-    Electric-field-dressed diatomic fine-structure eigenstates grouped by two_m.
+    Atomic or diatomic eigenstates in an electric field, grouped by projection.
+
+    Without custom terms a fixed-parity atom retains its field-free energies
+    and identity expansion, so its blocks can be reused at every strength.
 
     Members:
-        monomer: SpinMonomerBasis - underlying field-free fine-structure basis
-        blocks: tuple[DiatomFSElectricBlock, ...] - dressed blocks in ascending
+        monomer: Monomer - underlying field-free fine-structure basis
+        blocks: tuple[ElectricBlock, ...] - dressed blocks in ascending
             two_m order
         energy_zero: float - common absolute energy zero, in atomic units
-        electric_strength: float - electric-field strength in atomic units
+        axial: additional fixed-m interactions in Hartree
+        electric_strength: float | None - signed field in atomic units, or None for a field-independent atom shared across a scan
         response_table: ElectricResponseTable | ElectronicElectricResponseTable |
             None - electric response data through first hyperpolarizability
-        dipole_integrals: NDArray[np.float64] - vibrational matrix elements
+        dipole_integrals: NDArray[np.float64] | None - diatomic vibrational matrix elements
             <v'|-E_field mu_z(r)|v>, shape (n_v, n_v)
     """
 
-    monomer: SpinMonomerBasis
-    blocks: tuple[DiatomFSElectricBlock, ...]
+    monomer: Monomer
+    blocks: tuple[ElectricBlock, ...]
     energy_zero: float
-    electric_strength: float
-    response_table: ElectricResponseTable | ElectronicElectricResponseTable | None
-    dipole_integrals: NDArray[np.float64]
+    electric_strength: float | None = None
+    response_table: ElectricResponseTable | ElectronicElectricResponseTable | None = None
+    dipole_integrals: NDArray[np.float64] | None = None
+    _axial: Axial | None = field(default=None, repr=False, compare=False)
     _induced: tuple[tuple[int, int, NDArray[np.float64]], ...] = field(default=(), repr=False)
-    _block_map: dict[int, DiatomFSElectricBlock] = field(init=False, repr=False, compare=False)
+    _block_map: dict[int, ElectricBlock] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not self.monomer.is_diatom:
-            raise TypeError("DiatomFSElectricBasis requires a diatomic SpinMonomerBasis")
+        if not isinstance(self.monomer, Monomer):
+            raise TypeError("Electric requires a Monomer")
         if not isfinite(self.energy_zero):
             raise ValueError("energy_zero must be finite")
-        if not isfinite(self.electric_strength):
+        if self.electric_strength is None:
+            if not self.is_atom:
+                raise ValueError("Diatomic electric states require a field strength")
+        elif not isfinite(self.electric_strength):
             raise ValueError("electric_strength must be finite")
-        object.__setattr__(self, "dipole_integrals", _readonly_array(self.dipole_integrals))
-        object.__setattr__(self, "_block_map", {block.two_m: block for block in self.blocks})
+        if self.is_atom:
+            if self.dipole_integrals is not None or self.response_table is not None or self._induced:
+                raise ValueError("Fixed-parity atoms do not take a diatomic electric response")
+        elif self.dipole_integrals is None:
+            raise ValueError("Diatomic electric states require dipole integrals")
+        else:
+            object.__setattr__(self, "dipole_integrals", _readonly_array(self.dipole_integrals))
+        block_map = {block.two_m: block for block in self.blocks}
+        if len(block_map) != len(self.blocks):
+            raise ValueError("Electric blocks must have unique two_m values")
+        if any((block._coefficients is None) != self.is_identity_expansion for block in self.blocks):
+            raise ValueError("Only fixed-parity atom blocks may omit the expansion matrix")
+        object.__setattr__(self, "_block_map", block_map)
+
+    @property
+    def is_atom(self) -> bool:
+        """Return whether the field-free monomer is an atom."""
+        return self.monomer.is_atom
+
+    @property
+    def is_diatom(self) -> bool:
+        """Return whether the field-free monomer is a diatom."""
+        return self.monomer.is_diatom
+
+    @property
+    def is_identity_expansion(self) -> bool:
+        """Only unperturbed atomic levels use the implicit identity."""
+        return self.is_atom and self._axial is None
 
     @property
     def two_m_values(self) -> tuple[int, ...]:
@@ -129,60 +189,65 @@ class DiatomFSElectricBasis:
     @property
     def two_j_max(self) -> int:
         """Return the largest doubled field-free angular momentum j."""
+        if self.is_atom:
+            return max(self.monomer.fs.two_j_levels)
         return max(prim.fs_state.two_j for block in self.monomer.blocks for prim in block.primitive_states)
 
-    def block(self, two_m: int) -> DiatomFSElectricBlock:
-        """Get one fixed-two_m dressed block."""
-        if isinstance(two_m, bool) or not isinstance(two_m, Integral):
-            message = f"two_m must be an integer, but got {two_m!r}"
-            logger.error(message)
-            raise ValueError(message)
-        key = int(two_m)
+    @property
+    def m_values(self) -> tuple[float, ...]:
+        """Return all retained signed projections."""
+        return tuple(b.m for b in self.blocks)
+
+    def block(self, m: float) -> ElectricBlock:
+        """Return one fixed-m electric block."""
+        key = doubled(m, "m", signed=True)
         try:
             return self._block_map[key]
         except KeyError:
-            message = f"two_m={key} is unavailable; available blocks are {self.two_m_values}"
-            logger.error(message)
-            raise KeyError(message) from None
+            raise KeyError(f"Unavailable m={m}. Available projections: {self.m_values}") from None
 
-    def relative_energies(self, two_m: int) -> NDArray[np.float64]:
+    def relative_energies(self, m: float) -> NDArray[np.float64]:
         """Get one block's dressed energies relative to energy_zero."""
-        return self.block(two_m).relative_energies
+        return self.block(m).relative_energies
 
-    def stark_matrix(self, two_m: int) -> NDArray[np.float64]:
+    def stark_matrix(self, m: float) -> NDArray[np.float64]:
         """Return the full Stark matrix in the field-free level basis, in Hartree."""
-        block = self.block(two_m)
+        block = self.block(m)
         result = np.zeros((len(block.levels), len(block.levels)))
+        if self._axial is not None:
+            result += self._axial.matrix(block.levels, block.two_m, self.electric_strength)
+        if self.dipole_integrals is None:
+            return result
         for rank, abs_q, radial in ((1, 0, self.dipole_integrals), *self._induced):
             index, reduced = _reduced_matrix(self.monomer, radial, rank, abs_q)
-            result += _matrix_for_two_m(self.monomer, block.levels, index, reduced, two_m, rank)
+            result += _matrix_for_two_m(self.monomer, block.levels, index, reduced, block.two_m, rank)
         return result
 
 
 # ----------------------------------------------------------------------------------------
-def available_two_m_values(monomer: SpinMonomerBasis) -> tuple[int, ...]:
+def available_two_m_values(monomer: Monomer) -> tuple[int, ...]:
     """Return every doubled SF projection admitted by the field-free levels.
 
     Inputs:
-        monomer: SpinMonomerBasis - atomic or diatomic fine-structure monomer
+        monomer: Monomer - atomic or diatomic fine-structure monomer
 
     Returns:
         two_m_values: tuple[int, ...] - allowed doubled projections in
             ascending order
     """
-    if not isinstance(monomer, SpinMonomerBasis):
-        raise TypeError("available_two_m_values requires a SpinMonomerBasis")
+    if not isinstance(monomer, Monomer):
+        raise TypeError("available_two_m_values requires a Monomer")
     two_f_set = {block.two_f for block in monomer.blocks}
     return tuple(sorted({two_m for two_f in two_f_set for two_m in range(-two_f, two_f + 1, 2)}))
 
 
 # ----------------------------------------------------------------------------------------
 def _reduced_matrix(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     radial: NDArray[np.float64],
     rank: int,
     abs_q: int,
-) -> tuple[dict[FSElectricLevelRef, int], NDArray[np.float64]]:
+) -> tuple[dict[SpinLevelRef, int], NDArray[np.float64]]:
     r"""Recouple a rovibronic tensor to the field-free hyperfine eigenbasis.
 
     Formula:
@@ -191,13 +256,13 @@ def _reduced_matrix(
         Braces denote a Wigner 6-j symbol. For I=0, f=j and the factor is unity.
         The outer block prefactor supplies the f multiplicities in either case.
     """
-    level_index: dict[FSElectricLevelRef, int] = {}
+    level_index: dict[SpinLevelRef, int] = {}
     block_slices: list[slice] = []
     pos = 0
     for block_idx, block in enumerate(monomer.blocks):
         size = int(block.energies.size)
         for tau in range(size):
-            level_index[FSElectricLevelRef(block_idx, tau)] = pos + tau
+            level_index[SpinLevelRef(block_idx, tau)] = pos + tau
         block_slices.append(slice(pos, pos + size))
         pos += size
 
@@ -225,11 +290,8 @@ def _reduced_matrix(
                 continue
             if abs(b_bra.two_f - b_ket.two_f) > 2 * rank or b_bra.two_f + b_ket.two_f < 2 * rank:
                 continue
-            rad = float(radial[b_bra.v, b_ket.v])
-            if rad == 0.0:
-                continue
             ek = primitives[bj]
-            prefactor = rad * sqrt((b_bra.two_f + 1) * (b_ket.two_f + 1))
+            prefactor = sqrt((b_bra.two_f + 1) * (b_ket.two_f + 1))
             acc = np.zeros((b_bra.energies.size, b_ket.energies.size), dtype=np.float64)
             for (lam, sigma, two_I), rows in eb.items():
                 two_q = 2 * lam if abs_q else 0
@@ -246,7 +308,8 @@ def _reduced_matrix(
                                 * sqrt((jp + 1) * (j + 1))
                                 * w6(jp, b_bra.two_f, two_I, b_ket.two_f, j, 2 * rank)
                             )
-                        acc += ang * np.outer(bra, ket)
+                        rad = radial[b_bra.v, b_ket.v] if radial.ndim == 2 else radial[b_bra.v, jp // 2, b_ket.v, j // 2]
+                        acc += rad * ang * np.outer(bra, ket)
             block_val = prefactor * acc
             sk = block_slices[bj]
             reduced[sb, sk] = block_val
@@ -260,9 +323,9 @@ def _reduced_matrix(
 
 # ----------------------------------------------------------------------------------------
 def _matrix_for_two_m(
-    monomer: SpinMonomerBasis,
-    levels: tuple[FSElectricLevelRef, ...],
-    level_index: dict[FSElectricLevelRef, int],
+    monomer: Monomer,
+    levels: tuple[SpinLevelRef, ...],
+    level_index: dict[SpinLevelRef, int],
     reduced: NDArray[np.float64],
     two_m: int,
     rank: int,
@@ -308,20 +371,23 @@ def _resolve_response_table(
 
 
 def prepare_dipole_integrals(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     response: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None,
 ) -> NDArray[np.float64]:
-    """Return field-independent vibrational permanent-dipole matrix <v'|mu_z(r)|v>."""
-    if not isinstance(monomer, SpinMonomerBasis) or not monomer.is_diatom:
-        raise TypeError("prepare_dipole_integrals requires a diatomic SpinMonomerBasis")
+    """Return field-independent vibrational permanent-dipole matrix with axes (v', v) or (v', j', v, j) for numerical rotation."""
+    if not isinstance(monomer, Monomer) or not monomer.is_diatom:
+        raise TypeError("prepare_dipole_integrals requires a diatomic Monomer")
     return _radial_terms(monomer, _resolve_response_table(response), dipole_only=True)[1, 1, 0]
 
 
 def _radial_terms(monomer, table, *, dipole_only=False):
     """Return PODVR integrals by (field power, tensor rank, |q|), omitting the overall minus sign."""
-    waves = monomer.vib.wavefunctions
+    rv = monomer.fs.rovib
+    waves = monomer.vib.wavefunctions if rv is None else rv.WF_vj
+    axes = waves.shape[1:]
     if table is None:
-        return {(1, 1, 0): np.zeros((waves.shape[1], waves.shape[1]))}
+        return {(1, 1, 0): np.zeros(axes + axes)}
+    waves = waves.reshape(waves.shape[0], -1)
     values = table.evaluate(monomer.vib.grids)
     components = list(values.values()) if isinstance(values, dict) else [values]
     mu = components[0].mu_z
@@ -361,7 +427,7 @@ def _radial_terms(monomer, table, *, dipole_only=False):
         if key != (1, 1, 0) and not np.any(curve):
             continue
         matrix = np.einsum("gv,g,gw->vw", waves, curve, waves, optimize=True)
-        integrals[key] = 0.5 * (matrix + matrix.T)
+        integrals[key] = (0.5 * (matrix + matrix.T)).reshape(axes + axes)
     return integrals
 
 
@@ -379,11 +445,11 @@ class PreparedDipoleOperator:
         coefficients_by_two_m: matrices multiplying -E**power for each projection
     """
 
-    monomer: SpinMonomerBasis = field(repr=False)
+    monomer: Monomer = field(repr=False)
     response_table: ElectricResponseTable | ElectronicElectricResponseTable | None
     radial: dict[tuple[int, int, int], NDArray[np.float64]]
     common_reference: float
-    levels_by_two_m: dict[int, tuple[FSElectricLevelRef, ...]]
+    levels_by_two_m: dict[int, tuple[SpinLevelRef, ...]]
     energies_by_two_m: dict[int, NDArray[np.float64]]
     coefficients_by_two_m: dict[int, dict[int, NDArray[np.float64]]]
 
@@ -394,12 +460,12 @@ class PreparedDipoleOperator:
 
 
 def prepare_dipole_operator(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     response: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None,
 ) -> PreparedDipoleOperator:
     """Precompute Stark matrices through cubic field order for all projections."""
-    if not isinstance(monomer, SpinMonomerBasis) or not monomer.is_diatom:
-        raise TypeError("prepare_dipole_operator requires a diatomic SpinMonomerBasis")
+    if not isinstance(monomer, Monomer) or not monomer.is_diatom:
+        raise TypeError("prepare_dipole_operator requires a diatomic Monomer")
     table = _resolve_response_table(response)
     return _prepare_operator(monomer, table, _radial_terms(monomer, table), available_two_m_values(monomer))
 
@@ -416,12 +482,12 @@ def _prepare_operator(monomer, response_table, radial, projections):
     common_reference = min(block.reference_energy for block in monomer.blocks)
     available_nonneg = tuple(sorted({abs(two_m) for two_m in projections}))
 
-    levels_by_two_m: dict[int, tuple[FSElectricLevelRef, ...]] = {}
+    levels_by_two_m: dict[int, tuple[SpinLevelRef, ...]] = {}
     energies_by_two_m: dict[int, NDArray[np.float64]] = {}
     coefficients = {}
     for abs_two_m in available_nonneg:
         selected = [
-            (float(block.reference_energy - common_reference) + float(relative), FSElectricLevelRef(block_idx, tau))
+            (float(block.reference_energy - common_reference) + float(relative), SpinLevelRef(block_idx, tau))
             for block_idx, block in enumerate(monomer.blocks)
             if abs_two_m <= block.two_f and (block.two_f - abs_two_m) % 2 == 0
             for tau, relative in enumerate(block.relative_energies)
@@ -454,8 +520,8 @@ def _prepare_operator(monomer, response_table, radial, projections):
     )
 
 
-def build_DiatomFSElectricBasis(
-    monomer: SpinMonomerBasis,
+def build_diatom_electric(
+    monomer: Monomer,
     response: ElectricResponseTable | ElectronicElectricResponseTable | str | Path | None = None,
     *,
     electric_strength: float,
@@ -464,7 +530,8 @@ def build_DiatomFSElectricBasis(
     energy_zero: float | None = None,
     unit_dipoles: NDArray[np.float64] | None = None,
     dipole_operator: PreparedDipoleOperator | None = None,
-) -> DiatomFSElectricBasis:
+    axial: Axial | None = None,
+) -> Electric:
     r"""
     Build electric-field-dressed fine-structure blocks for one diatom.
 
@@ -497,11 +564,12 @@ def build_DiatomFSElectricBasis(
         projections.
 
     Inputs:
-        monomer: SpinMonomerBasis - field-free diatomic fine-structure basis
+        monomer: Monomer - field-free diatomic fine-structure basis
             with optional nuclear spin
         response: ElectricResponseTable | ElectronicElectricResponseTable |
             str | Path | None - response table, state-resolved table,
             scalar/resolved CSV path, or None for a zero response
+        axial: additional fixed-m interactions in Hartree
         electric_strength: float - signed electric field in the selected unit
         electric_strength_unit: ElectricFieldUnit - input unit, au or kV/cm
         two_m_values: Sequence[int] | None - doubled SF projections to build;
@@ -509,15 +577,15 @@ def build_DiatomFSElectricBasis(
         energy_zero: float | None - common absolute energy zero; None uses the
             lowest field-dressed monomer eigenenergy
         unit_dipoles: NDArray | None - field-independent matrix
-            <v'|mu_z(r)|v>, shape (n_v, n_v), as an alternative to response
+            <v'|mu_z(r)|v>, axes (v', v) or (v', j', v, j) for numerical rotation, as an alternative to response
         dipole_operator: PreparedDipoleOperator | None - precomputed fixed-m
             matrices for the same monomer, as an alternative to the other dipole inputs
 
     Returns:
-        basis: DiatomFSElectricBasis - dressed blocks grouped by two_m
+        basis: Electric - dressed blocks grouped by two_m
     """
-    if not isinstance(monomer, SpinMonomerBasis) or not monomer.is_diatom:
-        message = "Fine-structure electric monomer construction requires a diatomic SpinMonomerBasis"
+    if not isinstance(monomer, Monomer) or not monomer.is_diatom:
+        message = "Fine-structure electric monomer construction requires a diatomic Monomer"
         logger.error(message)
         raise TypeError(message)
     strength = electric_field_to_au(electric_strength, electric_strength_unit)
@@ -526,7 +594,7 @@ def build_DiatomFSElectricBasis(
         raise ValueError("Specify at most one of response, unit_dipoles, and dipole_operator")
     if dipole_operator is not None:
         if dipole_operator.monomer is not monomer:
-            raise ValueError("dipole_operator must belong to the same SpinMonomerBasis object")
+            raise ValueError("dipole_operator must belong to the same Monomer object")
         response_table = dipole_operator.response_table
     else:
         response_table = _resolve_response_table(response)
@@ -548,15 +616,16 @@ def build_DiatomFSElectricBasis(
         logger.error(message)
         raise ValueError(message)
 
-    n_v = monomer.vib.wavefunctions.shape[1]
+    rv = monomer.fs.rovib
+    axes = (monomer.vib.wavefunctions.shape[1],) if rv is None else rv.E_vj.shape
     if dipole_operator is None:
         if unit_dipoles is not None:
             unit_arr = np.asarray(unit_dipoles, dtype=np.float64)
-            if unit_arr.shape != (n_v, n_v) or not np.all(np.isfinite(unit_arr)):
-                message = f"unit_dipoles must be a finite array with shape {(n_v, n_v)}, but got {unit_arr.shape}"
+            if unit_arr.shape != axes + axes or not np.all(np.isfinite(unit_arr)):
+                message = f"unit_dipoles must be a finite array with shape {axes + axes}, but got {unit_arr.shape}"
                 logger.error(message)
                 raise ValueError(message)
-            radial = {(1, 1, 0): 0.5 * (unit_arr + unit_arr.T)}
+            radial = {(1, 1, 0): 0.5 * (unit_arr + np.moveaxis(unit_arr, tuple(range(len(axes))), tuple(range(len(axes), 2 * len(axes)))))}
         else:
             radial = _radial_terms(monomer, response_table if strength else None)
         dipole_operator = _prepare_operator(monomer, response_table, radial, available if energy_zero is None else requested)
@@ -564,19 +633,21 @@ def build_DiatomFSElectricBasis(
     common_reference = dipole_operator.common_reference
 
     # Cache solved non-negative |two_m| blocks: (levels, eigenvalues_relative, eigenvectors_pos)
-    solved_pos: dict[int, tuple[tuple[FSElectricLevelRef, ...], NDArray[np.float64], NDArray[np.float64]]] = {}
+    solved_pos: dict[int, tuple[tuple[SpinLevelRef, ...], NDArray[np.float64], NDArray[np.float64]]] = {}
 
-    def solve_nonneg(abs_two_m: int) -> tuple[tuple[FSElectricLevelRef, ...], NDArray[np.float64], NDArray[np.float64]]:
+    def solve_nonneg(abs_two_m: int) -> tuple[tuple[SpinLevelRef, ...], NDArray[np.float64], NDArray[np.float64]]:
         if abs_two_m in solved_pos:
             return solved_pos[abs_two_m]
         levels = dipole_operator.levels_by_two_m[abs_two_m]
         level_energies = dipole_operator.energies_by_two_m[abs_two_m]
         coefficients = dipole_operator.coefficients_by_two_m[abs_two_m]
-        if not strength or not coefficients:
+        if not strength or (not coefficients and axial is None):
             eigenvalues = level_energies.copy()
             eigenvectors = np.eye(len(levels), dtype=np.float64)
         else:
-            hamiltonian = sum(-(strength**power) * matrix for power, matrix in coefficients.items())
+            hamiltonian = sum((-(strength**power) * matrix for power, matrix in coefficients.items()), start=np.zeros((len(levels), len(levels))))
+            if axial is not None:
+                hamiltonian += axial.matrix(levels, abs_two_m, strength)
             hamiltonian[np.diag_indices(len(levels))] += level_energies
             hamiltonian = 0.5 * (hamiltonian + hamiltonian.T)
             eigenvalues, eigenvectors = np.linalg.eigh(hamiltonian)
@@ -596,7 +667,7 @@ def build_DiatomFSElectricBasis(
             raise ValueError("energy_zero must be finite")
         zero_relative = zero - common_reference
 
-    blocks: list[DiatomFSElectricBlock] = []
+    blocks: list[ElectricBlock] = []
     for two_m in requested:
         abs_two_m = abs(two_m)
         levels, eigenvalues, eigenvectors_pos = solve_nonneg(abs_two_m)
@@ -610,12 +681,12 @@ def build_DiatomFSElectricBasis(
             eigenvectors = eigenvectors_pos
 
         blocks.append(
-            DiatomFSElectricBlock(
+            ElectricBlock(
                 two_m=two_m,
                 levels=levels,
                 energies=common_reference + eigenvalues,
                 relative_energies=eigenvalues - zero_relative,
-                coefficients=eigenvectors,
+                _coefficients=eigenvectors,
             )
         )
 
@@ -625,13 +696,14 @@ def build_DiatomFSElectricBasis(
         sum(block.n_state for block in blocks),
         strength,
     )
-    return DiatomFSElectricBasis(
+    return Electric(
         monomer=monomer,
         blocks=tuple(blocks),
         energy_zero=zero,
         electric_strength=strength,
         response_table=response_table,
         dipole_integrals=dipole_integrals,
+        _axial=axial,
         _induced=tuple(
             (rank, abs_q, _readonly_array(-(strength**power) * matrix))
             for (power, rank, abs_q), matrix in dipole_operator.radial.items()
@@ -641,3 +713,94 @@ def build_DiatomFSElectricBasis(
 
 
 # ----------------------------------------------------------------------------------------
+def available_atom_two_m_values(monomer: Monomer) -> tuple[int, ...]:
+    """Return every doubled projection admitted by the field-free atom levels."""
+    if not isinstance(monomer, Monomer) or monomer.kind != "atom":
+        raise TypeError("available_atom_two_m_values requires an atomic Monomer")
+    return available_two_m_values(monomer)
+
+
+def build_atom_electric(
+    monomer: Monomer,
+    *,
+    two_m_values: Sequence[int] | None = None,
+    energy_zero: float | None = None,
+    electric_strength: float | None = None,
+    axial: Axial | None = None,
+) -> Electric:
+    r"""
+    Build fixed-two_m atom blocks with optional axial tensor interactions.
+
+    The electric field does not couple states inside one fixed-parity atomic
+    LS term through a permanent dipole. With custom terms the matrix
+    H_ab(m) = E_a delta_ab + axial_ab(m) is diagonalized in each block.
+
+    Inputs:
+        monomer: Monomer - field-free atomic fine-structure basis
+            with optional nuclear spin
+        two_m_values: Sequence[int] | None - doubled projections to build;
+            None builds every projection admitted by the field-free levels
+        energy_zero: float | None - atom energy zero; None keeps monomer.energy_zero
+        axial: additional fixed-m interactions in Hartree
+        electric_strength: float | None - signed field in atomic units or None to reuse the same atom at every field
+
+    Returns:
+        basis: Electric - atom blocks grouped by two_m
+    """
+    if not isinstance(monomer, Monomer) or monomer.kind != "atom":
+        raise TypeError("build_atom_electric requires an atomic Monomer")
+    available = available_atom_two_m_values(monomer)
+    if two_m_values is None:
+        requested = available
+    else:
+        if any(isinstance(value, bool) or not isinstance(value, Integral) for value in two_m_values):
+            raise ValueError("two_m_values must contain integers")
+        requested = tuple(sorted({int(value) for value in two_m_values}))
+    unknown = tuple(value for value in requested if value not in available)
+    if unknown:
+        raise ValueError(f"two_m values {unknown} are unavailable; available values are {available}")
+    if not requested:
+        raise ValueError("No atom field-free projections survived the selection")
+    zero = float(monomer.energy_zero if energy_zero is None else energy_zero)
+    if not isfinite(zero):
+        raise ValueError("energy_zero must be finite")
+    common_reference = min(float(block.reference_energy) for block in monomer.blocks)
+    zero_relative = zero - common_reference
+
+    blocks: list[ElectricBlock] = []
+    for two_m in requested:
+        selected: list[tuple[float, SpinLevelRef]] = []
+        for block_idx, block in enumerate(monomer.blocks):
+            if abs(two_m) > block.two_f or (block.two_f - two_m) % 2:
+                continue
+            offset = float(block.reference_energy - common_reference)
+            for tau, relative in enumerate(block.relative_energies):
+                selected.append((offset + float(relative), SpinLevelRef(block_idx, tau)))
+        if not selected:
+            continue
+        selected.sort(key=lambda entry: (entry[0], entry[1].block, entry[1].tau))
+        levels = tuple(entry[1] for entry in selected)
+        level_energies = np.asarray([entry[0] for entry in selected], dtype=np.float64)
+        vectors = None
+        if axial is not None:
+            if electric_strength is None:
+                raise ValueError("Custom atomic Stark terms require an electric strength")
+            matrix = axial.matrix(levels, abs(two_m), electric_strength)
+            level_energies, vectors = np.linalg.eigh(np.diag(level_energies) + matrix)
+            vectors = phase_fix(vectors)
+            if two_m < 0:
+                signs = [monomer.blocks[lvl.block].parity * (-1) ** ((monomer.blocks[lvl.block].two_f - abs(two_m)) // 2) for lvl in levels]
+                vectors = np.asarray(signs)[:, None] * vectors
+        atom_energies = common_reference + level_energies
+        blocks.append(
+            ElectricBlock(
+                two_m=two_m,
+                levels=levels,
+                energies=atom_energies,
+                _coefficients=vectors,
+                relative_energies=level_energies - zero_relative,
+            )
+        )
+    if not blocks:
+        raise ValueError("No atom blocks survived the projection selection")
+    return Electric(monomer=monomer, blocks=tuple(blocks), energy_zero=zero, electric_strength=electric_strength, _axial=axial)

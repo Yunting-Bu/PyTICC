@@ -42,8 +42,8 @@ def _single(R, coords):
 pes = ticc.SpinResolvedPES(
     interaction=_single,
     interaction_many=_many,
-    two_total_spins=(0, 2),
-    orbital_states=ticc.orbital_product_states((-2, 2), (-2, 2)),
+    total_spins=(0, 1),
+    orbital_states=ticc.orbital_product_states((-1, 1), (-1, 1)),
     monomer_X=oh_potential,
     monomer_Y=oh_potential,
 )

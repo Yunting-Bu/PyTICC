@@ -9,14 +9,14 @@ from pyticc.basis.channel import Channel, ChannelBasis, ChannelSpec, build_Chann
 from pyticc.basis.monomer import AtomSpec
 from pyticc.basis.podvr import VibPODVR
 from pyticc.basis.rovib import RovibBasis
-from pyticc.basis.triatom import TriatomBasis, TriatomBlock, get_triatom_expansion
+from pyticc.basis.triatom import Triatom, TriatomBlock, get_triatom_expansion
 from pyticc.matrix.interaction import contract
 from pyticc.pes.adiabatic import PESWrapper, get_Vgrid_atom_triatom, get_Vgrid_triatom_diatom
 from pyticc.scattering import atom_triatom, triatom_diatom
 from pyticc.system import MolInnerState, ScattSystem
 
 
-def make_triatom() -> TriatomBasis:
+def make_triatom() -> Triatom:
     """Build a minimal normalized j=0,1 triatomic basis for interaction tests."""
     radial_1 = VibPODVR(grids=np.array([2.0]), energies=np.array([0.0]), wavefunctions=np.ones((1, 1)))
     radial_2 = VibPODVR(grids=np.array([2.2]), energies=np.array([0.0]), wavefunctions=np.ones((1, 1)))
@@ -24,7 +24,7 @@ def make_triatom() -> TriatomBasis:
     qn = np.array([[0, 0, 0, 0]], dtype=np.int64)
     coefficients = np.ones((1, 1))
     t_indices = np.array([0], dtype=np.int64)
-    return TriatomBasis(
+    return Triatom(
         Eint=np.array([[0.0], [0.01]]),
         jmax=1,
         tmax=0,
@@ -45,7 +45,7 @@ def _check_prepared_triatom_retains_both_K0_parities_with_shared_state_labels() 
         r_1, r_2, theta = coordinates
         return 0.02 * (r_1 - 2.0) ** 2 + 0.03 * (r_2 - 2.2) ** 2 + 0.01 * (theta - 1.8) ** 2
 
-    triatom = ticc.prepare_Triatom(
+    triatom = ticc.prepare_triatom(
         potential,
         r=((1.2, 2.8), (1.4, 3.0)),
         n_dvr=(12, 12),
@@ -85,7 +85,7 @@ def _check_prepared_triatom_retains_both_K0_parities_with_shared_state_labels() 
         ),
         energy_zero=0.0,
     )
-    system = ticc.build_ScattSystem(triatom, diatom, Jtot=1, system_parity=1)
+    system = ticc.build_system(triatom, diatom, Jtot=1, system_parity=1)
     assert system.scattering_type is ticc.ScatteringType.TRIATOM_DIATOM
     assert isinstance(system.basis, ChannelBasis)
     basis = system.basis
@@ -158,7 +158,7 @@ def _check_K0_grid_wavefunction_uses_fortran_adapted_positive_omega_basis() -> N
     radial_2 = VibPODVR(grids=np.array([2.2]), energies=np.array([0.0]), wavefunctions=np.ones((1, 1)))
     qn = np.array([[1, 1, 0, 0]], dtype=np.int64)
     block = TriatomBlock(j=1, K=0, qn=qn, coefficients=np.ones((1, 1)), t_indices=np.array([0], dtype=np.int64))
-    triatom = TriatomBasis(
+    triatom = Triatom(
         Eint=np.array([[np.inf], [0.0]]),
         jmax=1,
         tmax=0,
@@ -292,7 +292,7 @@ def _check_solve_atom_triatom_completes_minimal_exact_calculation() -> None:
     def interaction(R: float, coordinates: np.ndarray) -> np.ndarray:
         return np.zeros(coordinates.shape[1])
 
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         ticc.prepare_atom(),
         triatom,
         Jtot=0,
@@ -343,13 +343,13 @@ def _check_triatom_diatom_projection_and_minimal_solve() -> None:
         np.array([1.4]),
         np.array([0.5]),
         np.array([0.6]),
-        workspace_memory_mb=0.01,
+        memory_mb=0.01,
     )
     assert coordinate_grid.shape == (2, 2, 1, 1, 1, 2, 1, 1, 1)
     np.testing.assert_allclose(coordinate_grid[1, 0, 0, 0, 0, 1, 0, 0, 0], 5.0 + 1.0 + 6.0 + 0.1 + 0.2 + 0.4 + 1.4 + 0.5 + 0.6)
 
     channel = ChannelSpec(E_X_cut=0.005, E_Y_cut=0.005)
-    constant_system = ticc.build_ScattSystem(
+    constant_system = ticc.build_system(
         triatom,
         diatom,
         Jtot=1,
@@ -365,7 +365,7 @@ def _check_triatom_diatom_projection_and_minimal_solve() -> None:
         n_alpha_Y=4,
         n_beta_Y=3,
         wavefunction_cutoff=0.0,
-        contraction_memory_mb=0.1,
+        memory_mb=0.1,
     )
     complete_matrix = hamiltonian.V(4.0)
     np.testing.assert_allclose(complete_matrix, 1.75 * np.eye(constant_system.n_channel), atol=1.0e-13)
@@ -374,7 +374,7 @@ def _check_triatom_diatom_projection_and_minimal_solve() -> None:
     for indices, block_matrix in zip(overlapping_blocks, block_matrices, strict=True):
         np.testing.assert_allclose(block_matrix[0], complete_matrix[np.ix_(indices, indices)], atol=1.0e-13)
 
-    zero_system = ticc.build_ScattSystem(
+    zero_system = ticc.build_system(
         triatom,
         diatom,
         Jtot=0,
@@ -410,7 +410,7 @@ def _check_triatom_diatom_rotation_matches_fortran_convention() -> None:
         coefficients=np.ones((1, 1)),
         t_indices=np.array([0], dtype=np.int64),
     )
-    triatom = TriatomBasis(
+    triatom = Triatom(
         Eint=np.array([[np.inf], [np.inf], [0.0]]),
         jmax=2,
         tmax=0,
@@ -472,7 +472,7 @@ def _check_spectrum(exchange: int) -> None:
         return 0.2 * ((a - 1.8) ** 2 + (b - 1.8) ** 2) + 0.07 * (theta - 1.85) ** 2
 
     z, x = [
-        ticc.prepare_Triatom(
+        ticc.prepare_triatom(
             potential,
             r=((1.2, 2.8),) * 2,
             n_dvr=(24, 24),
@@ -513,7 +513,7 @@ def _check_jacobi_frame_and_spectrum() -> None:
         return 0.05 * ((R - 2.86) ** 2 + (r - 1.11) ** 2) + 0.02 * np.cos(theta) ** 2
 
     full, even, odd = [
-        ticc.prepare_Triatom(
+        ticc.prepare_triatom(
             potential,
             r=((1.5, 4.5), (0.3, 2.0)),
             n_dvr=(24, 24),
@@ -549,7 +549,7 @@ def _check_iterative_monomer() -> None:
 
     for frame, exchange in (("bisector_x", -1), ("bisector_z", 1), ("jacobi_z", 1)):
         full, low = [
-            ticc.prepare_Triatom(
+            ticc.prepare_triatom(
                 potential,
                 r=((1.1, 2.9),) * 2,
                 n_dvr=(20, 20),

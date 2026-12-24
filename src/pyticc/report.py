@@ -22,8 +22,9 @@ from pyticc._report_channels import rovib_levels as rovib_levels
 from pyticc._report_channels import spin_levels as spin_levels
 from pyticc.basis.channel import Channel, ChannelBasis
 from pyticc.constants import AU2CM, AU2KVCM, magnetic_field_from_au
+from pyticc.quantum import doubled
 from pyticc.result import CoupledStatesResult, ReactiveScatteringResult, ScatteringResult
-from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis, SpinMagneticChannelBasis
+from pyticc.spin import ElectricChannelBasis, MagneticChannelBasis, SpinChannelBasis
 from pyticc.system import MolInnerState
 
 if TYPE_CHECKING:
@@ -167,7 +168,7 @@ def _smatrix_spin(result: ScatteringResult | CoupledStatesResult, energy_indices
 
 # ----------------------------------------------------------------------------------------
 def _matches_fs_electric(
-    basis: FSElectricChannelBasis,
+    basis: ElectricChannelBasis,
     channel,
     two_j_X: set[int] | None,
     two_m_X: set[int] | None,
@@ -207,7 +208,7 @@ def _smatrix_fs_electric(
     l_prime: QuantumSelection = None,
     m_l_prime: QuantumSelection = None,
 ) -> str:
-    basis = cast(FSElectricChannelBasis, result.basis)
+    basis = cast(ElectricChannelBasis, result.basis)
     show_atom_j = basis.is_atom_diatom and not basis.monomer_X.monomer.has_nuclear_spin
     if basis.reflection_symmetry and any(x is not None for x in (two_m_X, two_m_Y, m_l, two_m_X_prime, two_m_Y_prime, m_l_prime)):
         raise ValueError("Signed projection filters require unadapted channels. Reconstruct both reflection sectors first.")
@@ -327,7 +328,7 @@ def _smatrix_fs_magnetic(
     l_prime: QuantumSelection = None,
     m_l_prime: QuantumSelection = None,
 ) -> str:
-    basis = cast(SpinMagneticChannelBasis, result.basis)
+    basis = cast(MagneticChannelBasis, result.basis)
     initial_filters = (
         _selection(two_m_X, "two_m_X"),
         _selection(alpha_X, "alpha_X"),
@@ -721,6 +722,16 @@ def field_scan(scan: FieldScanResult) -> str:
     return header_line + "\n" + _table(headers, rows)
 
 
+AngularSelection: TypeAlias = float | Sequence[float] | None
+
+
+def _angular_filter(values: AngularSelection, name: str) -> QuantumSelection:
+    if values is None:
+        return None
+    items = (values,) if isinstance(values, (float, int)) else values
+    return tuple(doubled(x, name, signed=name.startswith("m")) for x in items)
+
+
 def smatrix(
     result: ScatteringResult | CoupledStatesResult | ReactiveScatteringResult | FieldScanResult,
     *,
@@ -737,29 +748,27 @@ def smatrix(
     j_prime: QuantumSelection = None,
     state_X: QuantumSelection = None,
     v_X: QuantumSelection = None,
-    j_X: QuantumSelection = None,
+    j_X: AngularSelection = None,
     state_Y: QuantumSelection = None,
     v_Y: QuantumSelection = None,
     j_Y: QuantumSelection = None,
     j_couple: QuantumSelection = None,
     state_X_prime: QuantumSelection = None,
     v_X_prime: QuantumSelection = None,
-    j_X_prime: QuantumSelection = None,
+    j_X_prime: AngularSelection = None,
     state_Y_prime: QuantumSelection = None,
     v_Y_prime: QuantumSelection = None,
     j_Y_prime: QuantumSelection = None,
     j_couple_prime: QuantumSelection = None,
-    two_j_X: QuantumSelection = None,
-    two_m_X: QuantumSelection = None,
+    m_X: AngularSelection = None,
     alpha_X: QuantumSelection = None,
-    two_m_Y: QuantumSelection = None,
+    m_Y: AngularSelection = None,
     alpha_Y: QuantumSelection = None,
     l: QuantumSelection = None,  # noqa: E741 - l is the conventional end-over-end angular momentum.
     m_l: QuantumSelection = None,
-    two_j_X_prime: QuantumSelection = None,
-    two_m_X_prime: QuantumSelection = None,
+    m_X_prime: AngularSelection = None,
     alpha_X_prime: QuantumSelection = None,
-    two_m_Y_prime: QuantumSelection = None,
+    m_Y_prime: AngularSelection = None,
     alpha_Y_prime: QuantumSelection = None,
     l_prime: QuantumSelection = None,
     m_l_prime: QuantumSelection = None,
@@ -796,9 +805,9 @@ def smatrix(
         state_X_prime, v_X_prime, j_X_prime, state_Y_prime, v_Y_prime,
             j_Y_prime, j_couple_prime: QuantumSelection - diatom-diatom
             final-state filters
-        two_j_X, two_m_X, alpha_X, two_m_Y, alpha_Y, l, m_l: QuantumSelection -
-            external-field initial-channel filters (two_j_X applies to A+BC_electric without atomic nuclear spin)
-        two_j_X_prime, two_m_X_prime, alpha_X_prime, two_m_Y_prime,
+        j_X, m_X, alpha_X, m_Y, alpha_Y, l, m_l: QuantumSelection -
+            external-field initial-channel filters (j_X applies to A+BC_electric without atomic nuclear spin)
+        j_X_prime, m_X_prime, alpha_X_prime, m_Y_prime,
             alpha_Y_prime, l_prime, m_l_prime: QuantumSelection - external-field
             final-channel filters
         arrangement, K: QuantumSelection - Delves initial-channel filters
@@ -841,17 +850,15 @@ def smatrix(
         ("j_couple_prime", j_couple_prime),
     )
     electric_filters = (
-        ("two_j_X", two_j_X),
-        ("two_m_X", two_m_X),
+        ("m_X", m_X),
         ("alpha_X", alpha_X),
-        ("two_m_Y", two_m_Y),
+        ("m_Y", m_Y),
         ("alpha_Y", alpha_Y),
         ("l", l),
         ("m_l", m_l),
-        ("two_j_X_prime", two_j_X_prime),
-        ("two_m_X_prime", two_m_X_prime),
+        ("m_X_prime", m_X_prime),
         ("alpha_X_prime", alpha_X_prime),
-        ("two_m_Y_prime", two_m_Y_prime),
+        ("m_Y_prime", m_Y_prime),
         ("alpha_Y_prime", alpha_Y_prime),
         ("l_prime", l_prime),
         ("m_l_prime", m_l_prime),
@@ -878,7 +885,7 @@ def smatrix(
         )
         blocks_out: list[str] = [field_scan(result)]
         for idx, point in enumerate(result.points):
-            if isinstance(point.result.basis, SpinMagneticChannelBasis):
+            if isinstance(point.result.basis, MagneticChannelBasis):
                 label = f"B={magnetic_field_from_au(point.strength_au, 'T'):.6e} T ({point.strength_au:.6e} a.u.)"
                 header = f"\n--- Field [{idx}] {label} ---"
                 blocks_out.append(header + "\n" + _smatrix_fs_magnetic(point.result, energy_indices))
@@ -887,7 +894,7 @@ def smatrix(
                 blocks_out.append(header + "\n" + _smatrix_fs_electric(point.result, energy_indices))
         return "\n".join(blocks_out)
 
-    if isinstance(result, ScatteringResult) and isinstance(result.basis, SpinMagneticChannelBasis):
+    if isinstance(result, ScatteringResult) and isinstance(result.basis, MagneticChannelBasis):
         _reject_filters(
             "magnetic-field",
             (
@@ -898,8 +905,6 @@ def smatrix(
                 ("v_prime", v_prime),
                 ("j_prime", j_prime),
                 *diatom_filters,
-                ("two_j_X", two_j_X),
-                ("two_j_X_prime", two_j_X_prime),
                 *delves_filters,
                 ("block_index", block_index),
             ),
@@ -907,25 +912,25 @@ def smatrix(
         return _smatrix_fs_magnetic(
             result,
             energy_indices,
-            two_m_X=two_m_X,
+            two_m_X=_angular_filter(m_X, "m_X"),
             alpha_X=alpha_X,
-            two_m_Y=two_m_Y,
+            two_m_Y=_angular_filter(m_Y, "m_Y"),
             alpha_Y=alpha_Y,
             l=l,
             m_l=m_l,
-            two_m_X_prime=two_m_X_prime,
+            two_m_X_prime=_angular_filter(m_X_prime, "m_X_prime"),
             alpha_X_prime=alpha_X_prime,
-            two_m_Y_prime=two_m_Y_prime,
+            two_m_Y_prime=_angular_filter(m_Y_prime, "m_Y_prime"),
             alpha_Y_prime=alpha_Y_prime,
             l_prime=l_prime,
             m_l_prime=m_l_prime,
         )
 
-    if isinstance(result, ScatteringResult) and isinstance(result.basis, FSElectricChannelBasis):
+    if isinstance(result, ScatteringResult) and isinstance(result.basis, ElectricChannelBasis):
         is_atom_diatom = result.basis.is_atom_diatom
         context = "A+BC_electric" if is_atom_diatom else "AB+CD_electric"
         disallowed_electric = (
-            () if is_atom_diatom and not result.basis.monomer_X.monomer.has_nuclear_spin else (("two_j_X", two_j_X), ("two_j_X_prime", two_j_X_prime))
+            () if is_atom_diatom and not result.basis.monomer_X.monomer.has_nuclear_spin else (("j_X", j_X), ("j_X_prime", j_X_prime))
         )
         _reject_filters(
             context,
@@ -936,7 +941,7 @@ def smatrix(
                 ("state_prime", state_prime),
                 ("v_prime", v_prime),
                 ("j_prime", j_prime),
-                *diatom_filters,
+                *(item for item in diatom_filters if item[0] not in ("j_X", "j_X_prime")),
                 *disallowed_electric,
                 *delves_filters,
                 ("block_index", block_index),
@@ -945,17 +950,17 @@ def smatrix(
         return _smatrix_fs_electric(
             result,
             energy_indices,
-            two_j_X=two_j_X,
-            two_m_X=two_m_X,
+            two_j_X=_angular_filter(j_X, "j_X"),
+            two_m_X=_angular_filter(m_X, "m_X"),
             alpha_X=alpha_X,
-            two_m_Y=two_m_Y,
+            two_m_Y=_angular_filter(m_Y, "m_Y"),
             alpha_Y=alpha_Y,
             l=l,
             m_l=m_l,
-            two_j_X_prime=two_j_X_prime,
-            two_m_X_prime=two_m_X_prime,
+            two_j_X_prime=_angular_filter(j_X_prime, "j_X_prime"),
+            two_m_X_prime=_angular_filter(m_X_prime, "m_X_prime"),
             alpha_X_prime=alpha_X_prime,
-            two_m_Y_prime=two_m_Y_prime,
+            two_m_Y_prime=_angular_filter(m_Y_prime, "m_Y_prime"),
             alpha_Y_prime=alpha_Y_prime,
             l_prime=l_prime,
             m_l_prime=m_l_prime,

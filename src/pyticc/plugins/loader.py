@@ -8,6 +8,7 @@ from typing import Any, cast
 
 from pyticc.constants import ENERGY_TO_AU, EnergyUnit, energy_to_au
 from pyticc.tensor.compiler import Operator, TensorTerm
+from pyticc.tensor.field import FieldResult, FieldTerm
 
 from .runtime import bind
 
@@ -36,7 +37,7 @@ def load_plugin(
     unit: EnergyUnit = "au",
     parameters_csv: str | Path | None = None,
     expected: tuple[str, ...] | None = None,
-) -> tuple[TensorTerm, ...]:
+) -> tuple[TensorTerm, ...] | tuple[FieldTerm, ...]:
     """Load executable Python from a trusted, explicitly selected plugin directory.
 
     Inputs:
@@ -55,7 +56,15 @@ def load_plugin(
         raise ValueError("Unsupported PyTICC plugin format")
     if expected is not None and meta.get("basis") not in expected:
         raise ValueError(f"Wrong plugin basis, expected {expected}")
-    kernels = runpy.run_path(str(directory / "kernel.py"))["KERNELS"]
+    module = runpy.run_path(str(directory / "kernel.py"))
+    if meta["basis"] in ("Electric", "Magnetic"):
+        if parameters_csv is not None:
+            raise ValueError("Bind field parameters directly, without a vibrational CSV")
+        model = module.get("MODEL")
+        if not isinstance(model, FieldResult) or model.basis != meta["basis"] or module.get("manifest_terms", lambda: None)() != meta.get("terms"):
+            raise ValueError("Field plugin manifest and kernel disagree")
+        return module["bind"](parameters or {}, unit=unit)
+    kernels = module["KERNELS"]
     if not kernels or any(not isinstance(op, Operator) or op.basis != meta["basis"] for _, _, op in kernels):
         raise ValueError("Plugin basis and kernel disagree")
     if [(x["parameter"], x["kind"]) for x in meta["terms"]] != [(name, kind) for name, kind, _ in kernels]:
@@ -67,7 +76,7 @@ def load_plugin(
     return bind(kernels, parameters or {}, unit)
 
 
-def configured_terms(table: dict[str, Any], base: Path, expected: tuple[str, ...]) -> tuple[TensorTerm, ...]:
+def configured_terms(table: dict[str, Any], base: Path, expected: tuple[str, ...]) -> tuple[TensorTerm, ...] | tuple[FieldTerm, ...]:
     """Resolve explicitly enabled spin plugins relative to the parent calculation TOML."""
     result = []
     entries = table.get("plugins", [])

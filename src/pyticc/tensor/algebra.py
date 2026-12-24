@@ -120,7 +120,7 @@ class Coupling:
 def _rank(tensor: str | Coupling) -> int:
     if isinstance(tensor, Coupling):
         return tensor.rank
-    if tensor not in ("j", "S", "N", "l", "S_X", "S_Y", "l_X", "l_Y", "I1", "I2"):
+    if tensor not in ("j", "S", "N", "l", "S_X", "S_Y", "mu_X", "mu_Y", "l_X", "l_Y", "I1", "I2"):
         raise ValueError(f"Unknown molecular vector {tensor!r}")
     return 1
 

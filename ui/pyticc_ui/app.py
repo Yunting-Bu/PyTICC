@@ -25,7 +25,8 @@ from .forms import FieldRow, control_id, element_values
 from .input_dialogs import ExamplePicker, InputEditor, StatePicker
 from .jobs import Job, recent_jobs, start_job
 from .native import edited_input, examples, system_name
-from .schema import SYSTEMS, Field, fields, new_monomer, new_project
+from .operators import OperatorEditor, targets
+from .schema import MODELS, SYSTEMS, Field, fields, geometry, model_name, new_monomer, new_project
 
 STEPS = ("Project / PES", "Monomers", "Channels", "PES grid", "Propagation", "Results", "Post-process")
 RUN_STAGES = (
@@ -73,6 +74,7 @@ class PyTICCApp(App[None]):
         self._report_label = ""
         self._report_page = 0
         self._report_file: Path | None = None
+        self._details = False
         self._form_key: tuple[str, int, str, bool] | None = None
         self._context_options: dict[str, list[tuple[str, str]]] = {}
 
@@ -98,6 +100,8 @@ class PyTICCApp(App[None]):
                 yield VerticalScroll(id="form")
                 yield TextArea("", read_only=True, soft_wrap=False, show_line_numbers=False, id="report")
                 with Horizontal(id="step-actions"):
+                    yield Button("Operator…", id="operator")
+                    yield Button("More settings", id="details")
                     yield Button("New", id="new-project")
                     yield Button("Open…", id="open-project")
                     yield Button("Examples…", id="examples")
@@ -142,16 +146,20 @@ class PyTICCApp(App[None]):
             self.capture_inputs()
         self._rendering = True
         try:
+            home = not self.project.system and self.step == 0
+            self.workspace_screen.set_class(home, "home")
             self.workspace_screen.query_one("#console").set_class(self.job is None, "idle")
             self.workspace_screen.query_one("#headline", Static).update(
                 f"PyTICC  {self.project.name or '(new project)'}  {self.project.source or '(unsaved)'}{' *' if self.dirty else ''}"
             )
             title = STEPS[self.step]
-            if self.project.native is not None and self.step == 2 and "electric" in self.project.native:
-                title = "Channels / Electric field"
+            if self.step == 2 and self.project.system.endswith(("_electric", "_magnetic")):
+                title = f"Channels / {self.project.system.rsplit('_', 1)[1].title()} field"
             self.workspace_screen.query_one("#section-title", Static).update(title)
             self.workspace_screen.query_one("#system-context", Static).update(
-                f"{self.project.system}\n{self.project.get('channels', 'approx')}" if self.project.system else ""
+                f"{geometry(self.project.system)}\n{model_name(self.project.system) or self.project.get('channels', 'approx')}"
+                if self.project.system
+                else ""
             )
             for index in range(len(STEPS)):
                 for prefix in ("step", "small-step"):
@@ -166,17 +174,28 @@ class PyTICCApp(App[None]):
             self.workspace_screen.query_one("#report", TextArea).display = show_report
             await self._update_form(show_report, force=not capture)
             native = self.project.native is not None
+            compact = self.step == 0 and not self._details and self.project.system != "Archive"
             for identifier, visible in {
-                "examples": self.step == 0 and bool(examples()),
+                "details": (self.step == 0 and not home and self.project.system != "Archive")
+                or (
+                    self.step in (1, 2)
+                    and not native
+                    and not show_report
+                    and any(item.key == "extra" or item.key.endswith("_plugins") for item in fields(self.project, self.step, self.side))
+                ),
+                "operator": not show_report and bool(targets(self.project, self.step, self.side)),
+                "examples": self.step == 0 and not compact and bool(examples()),
+                "tasks": not compact or self.job is not None,
                 "edit-input": native and self.step < 5,
-                "save-input": native and self.step == 0,
+                "save-input": native and self.step == 0 and not compact,
                 "states": self.step == 6,
                 "analyze": self.step == 6,
             }.items():
                 self.workspace_screen.query_one(f"#{identifier}").display = visible
+            self.workspace_screen.query_one("#details", Button).label = "Less" if self._details else "More settings"
             context.display = self.step == 5 or self.step == 1 and not native
             self.workspace_screen.query_one("#new-project").display = self.step == 0
-            self.workspace_screen.query_one("#open-project").display = self.step == 0
+            self.workspace_screen.query_one("#open-project").display = self.step == 0 and not compact
             self.workspace_screen.query_one("#edit-energies").display = self.step == 4 and (not native or self._energy_field() is not None)
             self.workspace_screen.query_one("#select-entrance").display = self.step == 4 and self.project.get("energy", "kind") == "collision"
             for identifier in ("export-report", "export-matrices", "report-previous", "report-next"):
@@ -228,16 +247,57 @@ class PyTICCApp(App[None]):
                     control.value = value
             self._context_options[identifier] = options
 
+    async def _show_home(self, form: VerticalScroll) -> None:
+        """Offer a ready example, an existing file or a blank system without loading a model."""
+        self._fields = {}
+        self._form_key = None
+        await form.remove_children()
+        available = examples()
+        items = [Static("PyTICC", id="welcome-title"), Static("Quantum scattering calculations", id="welcome-caption")]
+        if "ArHF" in available:
+            items.append(Button("Open Ar + HF example", id="start-arhf"))
+            items.append(Static("Review the input, then press F5 to run.", classes="welcome-note"))
+        if available:
+            items.append(Select([(name, name) for name in available], prompt="Browse examples", id="start-examples", compact=True))
+        items.extend(
+            [
+                Button("Open file…    Ctrl+O", id="start-open"),
+                Static("Calculation input, saved project or S matrix", classes="welcome-note"),
+                Static("Start from scratch", id="start-title"),
+                Select([(name, name) for name in MODELS], prompt="Choose a collision system", id="field-project-system", compact=True),
+            ]
+        )
+        items.append(Static("Ctrl+Q  Quit", id="welcome-quit"))
+        await form.mount(Vertical(*items, id="welcome"))
+        form.scroll_home(animate=False)
+        form.query_one(Button).focus()
+
     async def _update_form(self, show_report: bool, *, force: bool) -> None:
         """Add or remove dependent fields without rebuilding unaffected rows."""
         form = self.workspace_screen.query_one("#form", VerticalScroll)
-        key = (self.project.system if self.step != 0 else "", self.step, self.side if self.step == 1 else "", show_report)
+        if not self.project.system and self.step == 0:
+            await self._show_home(form)
+            return
+        key = (geometry(self.project.system) if self.step == 0 else self.project.system, self.step, self.side if self.step == 1 else "", show_report)
         if force or key != self._form_key:
             await form.remove_children()
             self._form_key = key
             if not show_report:
                 await form.mount(Static("", id="form-notes", classes="form-note", markup=False))
         definitions = [] if show_report else fields(self.project, self.step, self.side)
+        if self.step in (1, 2) and not self._details and self.project.native is None:
+            definitions = [
+                item
+                for item in definitions
+                if (item.key != "extra" and not item.key.endswith("_plugins")) or self.project.get(item.section, item.key).strip() not in ("", "{}")
+            ]
+        if self.step == 0 and not self._details and self.project.system != "Archive":
+            if self.project.native is not None:
+                definitions = [item for item in definitions if item.section == "params" and item.group == "System"]
+            else:
+                optional = {"name", "workdir", "lapack", "data_files", "kwargs"}
+                definitions = [item for item in definitions if item.key not in optional]
+                definitions = [replace(item, hint="") if item.key in ("system", "workspace", "directory") else item for item in definitions]
         self._fields = {}
         group = ""
         for definition in definitions:
@@ -274,7 +334,12 @@ class PyTICCApp(App[None]):
             yield "Offline archive. Open another input or use Post-process to compute observables."
         elif self.project.native is not None:
             if self.step == 0:
-                yield f"{self.project.system}  /  Native input. F5 runs the complete calculation. Only run trusted models and plugins."
+                system = self.project.system
+                title = " · ".join(filter(None, (geometry(system), model_name(system))))
+                yield f"{self.project.name}  ·  {title}    F5 runs the full calculation."
+                if not self._details:
+                    yield f"Results: {self.project.get('output', 'directory')}    More settings for paths and PES."
+                yield "Only run trusted inputs and plugins."
             elif not self._fields:
                 yield "No parameters in this section. Use TOML… to add optional settings."
             else:
@@ -282,8 +347,8 @@ class PyTICCApp(App[None]):
         elif self.step == 0:
             if not self.project.system:
                 yield "Open an input or choose Examples… for current PyTICC systems. Select a system below for staged preparation."
-            elif self.project.system == "hyperfine":
-                yield "Hyperfine scattering uses the spin-resolved solver. Configure nuclear spins and constants for both monomers."
+            elif self.project.system.endswith("_hyperfine"):
+                yield "Set the nuclear spins and hyperfine constants on Monomers for each partner with nuclear spin."
         elif self.step == 1:
             yield f"{self.monomer_label(self.side)} / {self.project.get(f'monomer_{self.side}', 'kind')}"
         elif self.step == 3 and self.project.system == "A+BC_Delves":
@@ -292,7 +357,14 @@ class PyTICCApp(App[None]):
             if self.project.get("energy", "source") == "python":
                 yield "Python-generated values are preserved when applied. Use Python... to edit or preview."
             if self.project.get("energy", "kind") == "collision":
-                yield "Etot = Ecoll + entrance threshold, using the channel basis energy zero."
+                yield "Etot = Ecoll + E_int"
+                if self.project.get("energy", "reference") == "selected":
+                    from .cache import basis_key
+
+                    if self.project.get("energy", "entrance_key").partition(":")[0] == basis_key(self.project):
+                        yield self.project.get("energy", "entrance_label") or "Entrance channel selected."
+                    else:
+                        yield "Build channels and choose Entrance… for the current basis."
 
     def monomer_label(self, side: str) -> str:
         """Name both the actual species and its X/Y arrangement role."""
@@ -330,9 +402,26 @@ class PyTICCApp(App[None]):
         identifier = event.button.id or ""
         if identifier.startswith(("step-", "small-step-")):
             await self.action_step(int(identifier.rsplit("-", 1)[1]))
+        elif identifier == "start-arhf":
+            self._open_path(examples()["ArHF"])
+        elif identifier == "operator":
+            self.capture_inputs()
+
+            def attached(path: str | None) -> None:
+                if path:
+                    self._fields = {}
+                    self._form_key = None
+                    self.dirty = True
+                    self.notify(f"Attached {path}. Ctrl+S saves the project.")
+                    self.run_worker(self.render_workspace())
+
+            self.push_screen(OperatorEditor(self.project, targets(self.project, self.step, self.side)), attached)
+        elif identifier == "details":
+            self._details = not self._details
+            await self.render_workspace()
         elif identifier == "new-project":
             await self.action_new()
-        elif identifier == "open-project":
+        elif identifier in ("open-project", "start-open"):
             self.action_open()
         elif identifier.startswith("browse-"):
             key = "field-" + identifier.removeprefix("browse-")
@@ -365,6 +454,11 @@ class PyTICCApp(App[None]):
             if not artifacts.get("channels"):
                 self.notify("Build channels first.", severity="warning")
             else:
+                from .cache import basis_key
+
+                if artifacts.get("basis_key") != basis_key(self.project):
+                    self.notify("Build channels for the current basis first.", severity="warning")
+                    return
                 self.push_screen(EntrancePicker(artifacts), self.apply_entrance)
         elif identifier == "tasks":
             jobs = recent_jobs(self.project)
@@ -393,8 +487,11 @@ class PyTICCApp(App[None]):
         """Apply one changed input and retain a consistent dirty flag."""
         if self.project.get(field.section, field.key) == value:
             return False
-        if (field.section, field.key) == ("project", "system"):
-            self.change_system(value)
+        if field.section == "project" and field.key == "geometry":
+            options = MODELS[value]
+            self.change_system(options.get(model_name(self.project.system), next(iter(options.values()))))
+        elif field.section == "project" and field.key == "model":
+            self.change_system(MODELS[geometry(self.project.system)][value])
         else:
             self.project.set(field.section, field.key, value)
         self.dirty = True
@@ -421,6 +518,18 @@ class PyTICCApp(App[None]):
             return
         identifier = event.select.id or ""
         if event.value is Select.NULL and identifier in ("monomer-side", "monomer-view", "report-choice"):
+            return
+        if identifier == "start-examples" and event.value is not Select.NULL:
+            self._open_path(examples()[str(event.value)])
+            return
+        if identifier == "field-project-system" and not self.project.system and event.value is not Select.NULL:
+            if self.project.workspace is None:
+                self.project.workspace = Path.cwd()
+            if not self.project.get("output", "directory"):
+                self.project.set("output", "directory", "results")
+            self.change_system(next(iter(MODELS[str(event.value)].values())))
+            self.dirty = True
+            await self.render_workspace()
             return
         if identifier == "monomer-side":
             if str(event.value) == self.side:
@@ -471,18 +580,61 @@ class PyTICCApp(App[None]):
 
     def change_system(self, value: str) -> None:
         """Retain compatible monomers and reset fields belonging to another type."""
+        if value != self.project.system:
+            if self.project.get("monomer_X", "kind") == "Atom":
+                for key in ("field_plugins", "zeeman", "m_values", "atom_structure"):
+                    self.project.set("monomer_X", key, "")
+            for key in ("strength", "field_unit", "reflection_symmetry", "interaction_plugins"):
+                self.project.set("channels", key, "")
         self.project.system = value
         if not value:
+            self._details = False
             self.step = 0
             return
         self.project.set("pes", "representation", "scalar")
         for side, kind in zip(("X", "Y"), SYSTEMS[value].kinds, strict=True):
             section = f"monomer_{side}"
-            if kind and self.project.get(section, "kind") != kind:
-                self.project.sections[section] = new_monomer(kind, side)
+            previous = self.project.get(section, "kind")
+            if kind and previous != kind:
+                old = self.project.sections.get(section, {})
+                updated = new_monomer(kind, side)
+                if previous in ("Atom", "FS atom", "HFS atom") and kind in ("FS atom", "HFS atom", "Atom"):
+                    for key in (
+                        "elements",
+                        "label",
+                        "masses_amu",
+                        "L",
+                        "S",
+                        "atom_parity",
+                        "j_levels",
+                        "level_energies",
+                        "level_unit",
+                        "structureless",
+                    ):
+                        updated[key] = old.get(key, "")
+                elif previous.lower().endswith("diatom") and kind.lower().endswith("diatom"):
+                    for key in (
+                        "elements",
+                        "label",
+                        "masses_amu",
+                        "r",
+                        "n_dvr",
+                        "n_podvr",
+                        "vmax",
+                        "jmax",
+                        "j_values",
+                        "Lambda",
+                        "S",
+                        "reflection_parity",
+                        "constants",
+                    ):
+                        updated[key] = old.get(key, "")
+                self.project.sections[section] = updated
         self.project.sections["quadrature"] = {key: self.project.get("quadrature", key) for key in SYSTEMS[value].quadrature}
         self.project.set("energy", "entrance_key", "")
-        if value == "A+BC_Delves":
+        if value.endswith(("_electric", "_magnetic")):
+            self.project.set("channels", "approx", "exact")
+        elif value == "A+BC_Delves":
             self.project.set("pes", "representation", "total")
             self.project.set("channels", "approx", "exact")
         elif value == "A+BC_diabatic":
@@ -490,8 +642,10 @@ class PyTICCApp(App[None]):
             self.project.set("channels", "approx", "exact")
         elif value == "A+BC_fine_structure":
             self.project.set("pes", "representation", "lambda")
-        elif value in ("A+B_fine_structure", "A+BC_both_fs", "AB+CD_fine_structure"):
+        elif value.startswith("A+B_"):
             self.project.set("pes", "loader", "python")
+        elif value == "A+BC_both_fs":
+            self.project.set("pes", "representation", "lambda")
 
     def browse_field(self, field: Field) -> None:
         """Return selected paths directly to their corresponding scientific fields."""
@@ -550,11 +704,12 @@ class PyTICCApp(App[None]):
             self.notify(f"Applied {grid.count} energies.")
             self.run_worker(self.render_workspace())
 
-    def apply_entrance(self, value: str | None) -> None:
+    def apply_entrance(self, value: tuple[str, str] | None) -> None:
         """Retain a checked channel identity for collision-energy conversion."""
         if value:
             self.project.set("energy", "reference", "selected")
-            self.project.set("energy", "entrance_key", value)
+            self.project.set("energy", "entrance_key", value[0])
+            self.project.set("energy", "entrance_label", value[1])
             self.dirty = True
             self.notify("Entrance state selected.")
             self.run_worker(self.render_workspace())
@@ -601,7 +756,7 @@ class PyTICCApp(App[None]):
             self._last_artifacts = ""
             self._last_status = ""
             self.workspace_screen.query_one("#log", RichLog).clear()
-            self.workspace_screen.query_one("#status", Static).update(f"Starting {target} / {self.job.directory.name}")
+            self.workspace_screen.query_one("#status", Static).update(f"Starting {self.job.title}")
         except Exception as error:
             self.notify(str(error), severity="error")
 
@@ -649,7 +804,7 @@ class PyTICCApp(App[None]):
             elif status == "complete":
                 if self.job is self._active_job and self.step == 6 and state.get("target") == "analysis" and self.screen is self.workspace_screen:
                     await self.action_step(5)
-                self.notify(f"Completed / {self.job.directory}")
+                self.notify(f"Completed · {self.job.title}")
 
     def select_job(self, job: Job | None) -> None:
         """Inspect persisted task artifacts without relabeling them as current inputs."""
@@ -685,7 +840,7 @@ class PyTICCApp(App[None]):
         self.workspace_screen.query_one("#report-next", Button).disabled = len(lines) <= page_size
         self.workspace_screen.query_one("#report-previous", Button).disabled = self._report_page == 0
         reader.load_text("".join(lines[:page_size]))
-        self.workspace_screen.query_one("#section-title", Static).update(f"{label} / task {self.job.directory.name} / page {self._report_page + 1}")
+        self.workspace_screen.query_one("#section-title", Static).update(f"{label} · {self.job.title} · p. {self._report_page + 1}")
 
     def export(self, matrices: bool) -> None:
         """Export unchanged reports or a complex matrix archive with its channel metadata."""
@@ -760,6 +915,7 @@ class PyTICCApp(App[None]):
         async with self._render_lock:
             self._fields = {}
             self.project = project
+            self._details = False
             self.dirty = False
             self.step, self.side, self.monoview = (6 if project.system == "Archive" else 0), "X", "parameters"
             self.job = next(iter(recent_jobs(project)), None)

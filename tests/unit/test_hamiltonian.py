@@ -29,18 +29,18 @@ def _hamiltonian() -> ticc.ScattHamiltonian:
     )
 
 
-def _electric_monomer() -> ticc.DiatomFSElectricBasis:
+def _electric_monomer() -> ticc.Electric:
     vib = VibPODVR(grids=np.array([1.5]), energies=np.array([0.02]), wavefunctions=np.ones((1, 1)))
     fs = build_diatom_fs_basis(vib, (0,), 0, 0, FSConstants(B=0.0))
     free = build_spin_monomer(fs, energy_zero=0.01)
-    return ticc.build_DiatomFSElectricBasis(free, None, electric_strength=1.0e-3, energy_zero=0.01)
+    return ticc.prepare_electric(free, None, strength=1.0e-3, energy_zero=0.01)
 
 
 def _electric_system(pes: ticc.PESWrapper) -> ticc.ScattSystem:
-    return ticc.build_ScattSystem(
-        ticc.prepare_structureless_atom(),
+    return ticc.build_system(
+        ticc.prepare_atom(),
         _electric_monomer(),
-        two_M=0,
+        M=0,
         lmax=1,
         potential=pes,
         reduced_mass=2.0,
@@ -85,7 +85,7 @@ def test_system_build_hamiltonian_solve_flow() -> None:
     )
     diatom = ticc.DiatomBasis(rovib=rovib, energy_zero=0.0)
     potential = ticc.PESWrapper(interaction=lambda R, coordinates: np.zeros(coordinates.shape[1]))
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         ticc.AtomSpec(),
         diatom,
         Jtot=0,
@@ -125,7 +125,7 @@ def _check_build_hamiltonian_electric_assembles_threshold_centrifugal_and_intera
     hamiltonian = build_electric_hamiltonian(_electric_system(pes), n_theta=4)
 
     assert isinstance(hamiltonian, ticc.ScattHamiltonian)
-    assert isinstance(hamiltonian.basis, ticc.FSElectricChannelBasis)
+    assert isinstance(hamiltonian.basis, ticc.ElectricChannelBasis)
     assert hamiltonian.basis.two_M == 0
     assert [(channel.l, channel.m_l, channel.two_m_Y) for channel in hamiltonian.basis] == [(0, 0, 0), (1, 0, 0)]
     np.testing.assert_allclose(hamiltonian.E_int, [0.01, 0.01])
@@ -166,7 +166,7 @@ def _check_solve_electric_propagates_and_matches_in_the_same_basis() -> None:
     )
 
     assert isinstance(result, ticc.ScatteringResult)
-    assert isinstance(result.basis, ticc.FSElectricChannelBasis)
+    assert isinstance(result.basis, ticc.ElectricChannelBasis)
     np.testing.assert_allclose(result.asymptotic_transform, np.eye(2))
     np.testing.assert_allclose(result.L, [0.0, 1.0])
     np.testing.assert_allclose(result.Y_asymptotic, result.Y_propagated)

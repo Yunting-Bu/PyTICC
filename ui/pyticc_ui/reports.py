@@ -46,18 +46,23 @@ def relative_levels(monomer: Any, block: Any) -> np.ndarray:
 
 def level_report(monomer: Any) -> str:
     """Use PyTICC's level formatters and explicit adapters for other monomer types."""
-    from pyticc import AU2CM, DiatomFSElectricBasis, TriatomBasis, report
-    from pyticc.basis.monomer import AtomSpec, DiabaticDiatomBasis, DiatomBasis
-    from pyticc.spin import SpinMonomerBasis
+    from pyticc import AU2CM, Electric, Magnetic, Triatom, report
+    from pyticc.basis.monomer import AtomSpec, DiabaticDiatom, DiatomBasis
+    from pyticc.spin import Monomer
 
-    if isinstance(monomer, DiatomBasis | DiabaticDiatomBasis | TriatomBasis):
+    if isinstance(monomer, DiatomBasis | DiabaticDiatom | Triatom):
         return report.rovib_levels(monomer)
-    if isinstance(monomer, SpinMonomerBasis):
-        return report.spin_levels(monomer)
-    if isinstance(monomer, DiatomFSElectricBasis):
+    if isinstance(monomer, Monomer):
+        return report.rovib_levels(monomer)
+    if isinstance(monomer, Electric | Magnetic):
+        magnetic = isinstance(monomer, Magnetic)
         return format_table(
-            ["2m", "alpha", "E_int/cm-1"],
-            [[b.two_m, i, f"{energy * AU2CM:.8f}"] for b in monomer.blocks for i, energy in enumerate(b.relative_energies)],
+            ["m", *(["parity"] if magnetic else []), "alpha", "E_int/cm-1"],
+            [
+                [b.m, *([b.parity] if magnetic else []), i, f"{energy * AU2CM:.8f}"]
+                for b in monomer.blocks
+                for i, energy in enumerate(b.relative_energies)
+            ],
         )
     if isinstance(monomer, AtomSpec):
         return format_table(["j", "E_int/cm-1"], [[0, "0.00000000"]])
@@ -81,6 +86,60 @@ def lowest_level(monomer: Any) -> float:
     raise ValueError("Select an explicit entrance state for this monomer representation")
 
 
+def entrance_cells(record: dict[str, Any], system: str) -> dict[str, str]:
+    """Show physical quantum numbers and a one-based channel number, leaving the stored key intact."""
+    from pyticc.constants import AU2CM
+
+    state = record["identity"]
+    cells = {}
+    single = system in ("A+BC", "A+BCD", "A+BC_diabatic", "A+BC_fine_structure")
+    plain = system in ("A+BC", "AB+CD")
+    angular = "f" if system.endswith("hyperfine") else "j"
+
+    def number(key: str) -> float | None:
+        if "two_" + key in state:
+            return state["two_" + key] / 2
+        return state.get(key)
+
+    for side in ("X", "Y"):
+        if side == "X" and single:
+            continue
+        suffix = "_" + side
+        block = state.get(side, state.get("mis" + suffix, {}))
+        for key, label in (("electronic_state", "state"), ("v", "v"), ("t", "t")):
+            if key in block:
+                cells[label + suffix] = str(block[key])
+        if "j" in block or "f" in block:
+            cells[angular + suffix] = f"{block.get('j', block.get('f')):g}"
+        if not plain:
+            for key, label in (("tau", "τ"), ("epsilon", "ε")):
+                if key in block:
+                    cells[label + suffix] = str(block[key])
+        for key, label in (("m", "m"), ("parity", "ε"), ("alpha", "α")):
+            value = number(key + suffix)
+            if value is not None:
+                cells[label + suffix] = f"{value:g}"
+    for key, label in (
+        ("arrangement", "a"),
+        ("v", "v"),
+        ("j", "j"),
+        ("fXY", angular + "_XY"),
+        ("j_couple", "j_XY"),
+        ("K", "K"),
+        ("l", "l"),
+        ("m_l", "m_l"),
+    ):
+        value = number(key)
+        if value is not None and not (label.endswith("_XY") and single):
+            cells[label] = f"{value:g}"
+    threshold = record["threshold"] * AU2CM
+    if single:
+        cells = {key.removesuffix("_Y"): value for key, value in cells.items()}
+    precise = system.endswith("hyperfine") or system.endswith(("_magnetic", "_electric")) or 0 < abs(threshold) < 1e-5
+    energy = f"{threshold:.12f}".rstrip("0").rstrip(".") if precise else f"{threshold:.6f}"
+    return {"n": str(record["index"] + 1), "E_int (cm⁻¹)": energy, **cells}
+
+
 def channel_records(basis: Any) -> list[dict[str, Any]]:
     """Store channel identities and thresholds without serializing Python objects."""
 
@@ -95,7 +154,10 @@ def channel_records(basis: Any) -> list[dict[str, Any]]:
             if isinstance(data, np.generic):
                 data = data.item()
             if isinstance(data, str | int | float | bool):
-                result[item.name] = data
+                if item.name.startswith("two_"):
+                    result[item.name[4:]] = data / 2
+                else:
+                    result[item.name] = data
             elif dataclasses.is_dataclass(data):
                 result[item.name] = scalar_fields(data)
         return result
@@ -131,7 +193,7 @@ def channel_records(basis: Any) -> list[dict[str, Any]]:
                         "tau": getattr(channel, f"tau_{side}", getattr(channel, "tau", None)),
                     }
                 elif level_index is not None and monomer is not None:
-                    identity[side] = {"j": monomer.two_j_levels[level_index] / 2, "epsilon": monomer.atom_parity}
+                    identity[side] = {"j": monomer.j_levels[level_index] / 2, "epsilon": monomer.atom_parity}
         records.append(
             {"index": index, "threshold": float(energy), "identity": identity, "key": hashlib.sha256(tomli_w.dumps(identity).encode()).hexdigest()}
         )
@@ -170,11 +232,11 @@ def save_text_report(directory: Path, label: str, filename: str, text: str, repo
 
 def save_result(result: Any, directory: Path, reports: dict[str, str]) -> dict[str, Any]:
     """Archive complex matrices by energy and approximation block and reuse core reports."""
-    from pyticc import FieldScanResult, TriatomBasis, postprocess, report
+    from pyticc import FieldScanResult, Triatom, postprocess, report
     from pyticc.result import CoupledStatesResult
 
     metadata = {"result_type": type(result).__name__}
-    if isinstance(result, TriatomBasis):
+    if isinstance(result, Triatom):
         save_text_report(directory, "Triatom levels", "levels.txt", report.rovib_levels(result), reports)
         return metadata
     archive = postprocess.save_smatrix(directory / "smatrix.ptsm", result)

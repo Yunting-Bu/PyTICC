@@ -1,6 +1,6 @@
 diatom_X = ["O", "H"]
 diatom_Y = ["O", "H"]
-two_M = 8
+M = 4
 lmax = 2
 molecule_exchange = 1
 # Upper stretched s wave, zero-based index for this basis. Collision energy 100 µK.
@@ -12,7 +12,8 @@ E_X_cut_cm = 1.0
 E_Y_cut_cm = 1.0
 
 [electric]
-strengths_kv_cm = [1.27, 3.85, 6.05, 10.0]
+unit = "kV/cm"
+strengths = [1.27, 3.85, 6.05, 10.0]
 response_X_csv = "oh_ele.csv"
 response_Y_csv = "oh_ele.csv"
 
@@ -27,11 +28,11 @@ n_podvr = 1
 vmax = 0
 
 [spin.diatom_X]
-two_lambda_abs = 2
-two_S = 1
-two_j_values = [3]
+Lambda = 1
+S = 0.5
+j_values = [1.5]
 constants = { unit = "MHz", A = -4168639.13, B = 555660.97, gamma = -3574.88, P = 7053.09846, Q = -1159.99165 }
-nuclear_two_spins = [0, 1]
+I = [0, 0.5]
 hfs_constants = { unit = "MHz", orbital = [0, 86.1116], fermi = [0, -73.2537], spin_dipole = [0, 43.547], spin_dipole_offdiag = [0, 56.6838], spin_rotation = [0, -0.09971] }
 
 [basis_Y]
@@ -41,11 +42,11 @@ n_podvr = 1
 vmax = 0
 
 [spin.diatom_Y]
-two_lambda_abs = 2
-two_S = 1
-two_j_values = [3]
+Lambda = 1
+S = 0.5
+j_values = [1.5]
 constants = { unit = "MHz", A = -4168639.13, B = 555660.97, gamma = -3574.88, P = 7053.09846, Q = -1159.99165 }
-nuclear_two_spins = [0, 1]
+I = [0, 0.5]
 hfs_constants = { unit = "MHz", orbital = [0, 86.1116], fermi = [0, -73.2537], spin_dipole = [0, 43.547], spin_dipole_offdiag = [0, 56.6838], spin_rotation = [0, -0.09971] }
 
 [quadrature]
@@ -54,11 +55,11 @@ n_theta_Y = 4
 n_phi = 10
 
 [potential_grid]
-radial_boundaries = [25.0,50.0,100.0,200.0,500.0,1000.0,3000.0,10000.0,60000.0]
-radial_half_steps = [0.08,0.2,0.5,1.0,2.0,4.0,10.0,20.0]
+boundaries = [25.0,50.0,100.0,200.0,500.0,1000.0,3000.0,10000.0,60000.0]
+half_steps = [0.08,0.2,0.5,1.0,2.0,4.0,10.0,20.0]
 processes = 1
 
 [propagation]
-mode = "capture"
+boundary = "capture"
 device = "cpu"
-memory_limit_mb = 256.0
+memory_mb = 256.0

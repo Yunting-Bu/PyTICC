@@ -77,7 +77,7 @@ def _contexts(basis: str) -> Iterator[Evaluator | runtime.ChannelContext]:
 
         def make(kind: str):
             fs = atom if kind == "atom" else diatom
-            nuclear = NuclearSpinSpec((2,) if kind == "atom" else (2, 2)) if basis.endswith("_hfs") else None
+            nuclear = NuclearSpinSpec((1,) if kind == "atom" else (1, 1)) if basis.endswith("_hfs") else None
             return build_spin_monomer(fs, nuclear=nuclear, two_f_values=(3,) if nuclear else None)
 
         x, y = map(make, PAIRS[basis])
@@ -87,7 +87,7 @@ def _contexts(basis: str) -> Iterator[Evaluator | runtime.ChannelContext]:
             yield runtime.ChannelContext(channels, quad)
         return
     fs = atom if basis == "atom_hfs" else diatom
-    nuclear = NuclearSpinSpec((2,) if basis == "atom_hfs" else (2, 2))
+    nuclear = NuclearSpinSpec((1,) if basis == "atom_hfs" else (1, 1))
     monomer = build_spin_monomer(fs, nuclear=nuclear, two_f_values=(1, 3))
     for block in monomer.blocks:
         yield hyperfine_block(fs, nuclear, block.coupled_states, block.two_f)

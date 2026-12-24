@@ -8,7 +8,7 @@ from pyticc.basis.channel import ChannelBasis
 from pyticc.scattering import diabatic_atom_diatom
 
 
-def _diabatic_basis() -> ticc.DiabaticDiatomBasis:
+def _diabatic_basis() -> ticc.DiabaticDiatom:
     def monomer(offset: float):
         def potential(r: NDArray[np.float64]) -> NDArray[np.float64]:
             return 0.03 * (r - 2.0) ** 2 + offset
@@ -16,10 +16,10 @@ def _diabatic_basis() -> ticc.DiabaticDiatomBasis:
         return potential
 
     dvrs = (
-        ticc.build_SineDVR(1.0, 4.0, 24, 900.0, monomer(0.0)),
-        ticc.build_SineDVR(1.0, 4.0, 24, 900.0, monomer(0.01)),
+        ticc.build_sine_dvr(1.0, 4.0, 24, 900.0, monomer(0.0)),
+        ticc.build_sine_dvr(1.0, 4.0, 24, 900.0, monomer(0.01)),
     )
-    return ticc.build_DiabaticDiatomBasis(dvrs, n_podvr=6, vmax=0, jmax=0, mass=900.0)
+    return ticc.build_diabatic_diatom(dvrs, n_podvr=6, vmax=0, jmax=0, mass=900.0)
 
 
 def _pes(coupling: float, n_state: int = 2) -> ticc.DiabaticPESWrapper:
@@ -36,14 +36,14 @@ def _pes(coupling: float, n_state: int = 2) -> ticc.DiabaticPESWrapper:
 
 
 def _solve(
-    diatom: ticc.DiabaticDiatomBasis,
+    diatom: ticc.DiabaticDiatom,
     pes: ticc.DiabaticPESWrapper,
     *,
     n_theta: int = 6,
     propagation: ticc.Propagation | None = None,
     channel: ticc.ChannelSpec | None = None,
 ) -> ticc.ScatteringResult:
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         ticc.prepare_atom(),
         diatom,
         Jtot=0,
@@ -107,7 +107,7 @@ def test_solve_diabatic_atom_diatom_uses_half_angle_rule_when_all_states_have_ex
 
 def test_build_diabatic_atom_diatom_validates_electronic_state_count() -> None:
     with pytest.raises(ValueError, match="electronic states"):
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             ticc.prepare_atom(),
             _diabatic_basis(),
             Jtot=0,

@@ -11,20 +11,20 @@ import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
-from pyticc.basis.monomer.delves import DelvesMonomer
+from pyticc.basis.monomer.delves import Delves
 from pyticc.constants import AMU2AU
 from pyticc.pes.adiabatic import PESWrapper
 from pyticc.pes.diabatic import DiabaticPESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
 from pyticc.pes.spin_resolved import SpinResolvedPES
 from pyticc.pes.total import TotalPES
+from pyticc.quantum import doubled
 from pyticc.spin.interactions import EleNucDD
 
 if TYPE_CHECKING:
-    from pyticc.basis.monomer.atom_electric_fs import AtomFSElectricBasis
-    from pyticc.basis.monomer.diatom_electric_fs import DiatomFSElectricBasis
-    from pyticc.basis.monomer.spin_magnetic import SpinMagneticMonomerBasis
-    from pyticc.spin.monomer import SpinMonomerBasis
+    from pyticc.basis.monomer.electric import Electric
+    from pyticc.basis.monomer.magnetic import Magnetic
+    from pyticc.spin.monomer import Monomer
     from pyticc.tensor import TensorTerm
 
 ELEMENT_MASS_AMU: dict[str, float] = {
@@ -138,7 +138,7 @@ class ChannelSpec:
     exchange_parity_Y: int | tuple[int, ...] = 0
     E_X_cut: float = math.inf
     E_Y_cut: float = math.inf
-    K_cut: int | None = None
+    K_cut: float | None = None
 
     def __post_init__(self) -> None:
         for name, values in (("vmin_X", self.vmin_X), ("vmin_Y", self.vmin_Y)):
@@ -151,26 +151,23 @@ class ChannelSpec:
                 raise ValueError(f"{name} must contain only -1, 0, or 1, but got {values!r}")
         if any(np.isnan(value) or np.isneginf(value) for value in (self.E_X_cut, self.E_Y_cut)):
             raise ValueError(f"Energy cutoffs must be finite or positive infinity, but got E_X_cut={self.E_X_cut}, E_Y_cut={self.E_Y_cut}")
-        if self.K_cut is not None and self.K_cut < 0:
-            raise ValueError(f"K_cut must be non-negative, but got K_cut={self.K_cut}")
+        if self.K_cut is not None:
+            doubled(self.K_cut, "K_cut")
 
 
 @dataclass(frozen=True)
 class ScattSystem:
     """Physical definition of one scattering block."""
 
-    monomer_X: MonomerSpec | SpinMonomerBasis | DelvesMonomer | DiatomFSElectricBasis | AtomFSElectricBasis | SpinMagneticMonomerBasis
-    monomer_Y: MonomerSpec | SpinMonomerBasis | DiatomFSElectricBasis | SpinMagneticMonomerBasis | None = None
+    monomer_X: MonomerSpec | Monomer | Delves | Electric | Magnetic
+    monomer_Y: MonomerSpec | Monomer | Electric | Magnetic | None = None
     scattering_type: ScatteringType | None = None
-    Jtot: int | None = None
-    two_J: int | None = None
+    Jtot: float | None = None
     system_parity: int | None = None
-    M: int | None = None
-    two_M: int | None = None
+    M: float | None = None
     approx: Approx = Approx.EXACT
     K_delta: int = 1
-    potential: PESWrapper | LambdaPES | DiabaticPESWrapper | SpinResolvedPES | None = None
-    total_potential: TotalPES | None = None
+    potential: PESWrapper | LambdaPES | DiabaticPESWrapper | SpinResolvedPES | TotalPES | None = None
     reduced_mass: float | None = None
     channel_spec: ChannelSpec | None = None
     basis: ChannelBasisSpec | None = None
@@ -186,15 +183,29 @@ class ScattSystem:
             raise ValueError("dd_ele_ele_coeff must be finite")
         object.__setattr__(self, "dd_ele_ele_coeff", coefficient)
         if self.interaction_terms:
-            from pyticc.spin.monomer import SpinMonomerBasis
+            from pyticc.basis.monomer import Electric, Magnetic
+            from pyticc.spin.monomer import Monomer
+            from pyticc.tensor.compiler import TensorTerm
             from pyticc.tensor.registry import channel_id
 
             x, y = self.monomer_X, self.monomer_Y
+            field_pair = self.scattering_type in (
+                ScatteringType.ATOM_DIATOM_ELECTRIC,
+                ScatteringType.DIATOM_DIATOM_ELECTRIC,
+                ScatteringType.ATOM_DIATOM_MAGNETIC,
+                ScatteringType.DIATOM_DIATOM_MAGNETIC,
+            )
+            if field_pair:
+                x = x.monomer if isinstance(x, (Electric, Magnetic)) else x
+                y = y.monomer if isinstance(y, (Electric, Magnetic)) else y
             if (
-                self.scattering_type is not ScatteringType.SPIN_RESOLVED
-                or not isinstance(x, SpinMonomerBasis)
-                or not isinstance(y, SpinMonomerBasis)
-                or any(term.operator.basis != channel_id(x, y) for term in self.interaction_terms)
+                (not field_pair and self.scattering_type is not ScatteringType.SPIN_RESOLVED)
+                or not isinstance(x, Monomer)
+                or not isinstance(y, Monomer)
+                or any(
+                    not isinstance(term, TensorTerm) or term.operator.basis != channel_id(x, y) or not callable(term.coefficient)
+                    for term in self.interaction_terms
+                )
             ):
                 raise ValueError("interaction_terms require matching field-free monomer order and FS/HFS channel type")
             object.__setattr__(self, "interaction_terms", tuple(self.interaction_terms))
@@ -229,26 +240,20 @@ class ScattSystem:
             if self.scattering_type not in (None, ScatteringType.DIATOM_DIATOM_ELECTRIC, ScatteringType.ATOM_DIATOM_ELECTRIC):
                 raise ValueError("reflection_symmetry supports only AB+CD_electric or A+BC_electric")
             if self.two_M is not None and self.two_M != 0:
-                raise ValueError("reflection_symmetry requires two_M=0")
+                raise ValueError("reflection_symmetry requires M=0")
         if self.scattering_type in (ScatteringType.ATOM_DIATOM_MAGNETIC, ScatteringType.DIATOM_DIATOM_MAGNETIC):
             if self.two_M is None or self.system_parity is None:
-                raise ValueError(f"{self.scattering_type.value} requires two_M and system_parity")
+                raise ValueError(f"{self.scattering_type.value} requires M and system_parity")
             if self.reflection_symmetry:
                 raise ValueError(f"{self.scattering_type.value} does not support reflection_symmetry")
-            if self.Jtot is not None or self.two_J is not None or self.M is not None:
-                raise ValueError(f"{self.scattering_type.value} uses two_M, system_parity, and lmax, not Jtot, two_J, or M")
+            if self.Jtot is not None:
+                raise ValueError(f"{self.scattering_type.value} requires M, system_parity and lmax without Jtot")
             if self.scattering_type is ScatteringType.ATOM_DIATOM_MAGNETIC and self.molecule_exchange:
                 raise ValueError("Atom-diatom magnetic scattering does not support molecule_exchange")
-        if self.Jtot is not None and self.Jtot < 0:
-            raise ValueError(f"Invalid Jtot {self.Jtot}. Must be non-negative.")
-        if self.two_M is not None:
-            if isinstance(self.two_M, bool) or not isinstance(self.two_M, Integral):
-                raise ValueError(f"Invalid two_M {self.two_M}. Must be an integer.")
-            object.__setattr__(self, "two_M", int(self.two_M))
-        if self.two_J is not None and self.two_J < 0:
-            raise ValueError(f"Invalid two_J {self.two_J}. Must be non-negative.")
-        if self.Jtot is not None and self.two_J is not None:
-            raise ValueError("Specify Jtot for closed-shell channels or two_J for spin-resolved channels, not both")
+        if self.Jtot is not None:
+            doubled(self.Jtot, "Jtot")
+        if self.M is not None:
+            doubled(self.M, "M", signed=True)
         if self.system_parity is not None and self.system_parity not in (-1, 1):
             raise ValueError(f"Invalid system_parity {self.system_parity}. Must be -1 or 1.")
         if self.K_delta < 1:
@@ -257,46 +262,54 @@ class ScattSystem:
             raise ValueError(f"Invalid reduced_mass {self.reduced_mass}. Must be positive.")
 
     @property
+    def two_J(self) -> int | None:
+        """Return twice the physical total angular momentum for angular algebra."""
+        return None if self.Jtot is None else doubled(self.Jtot, "Jtot")
+
+    @property
+    def two_M(self) -> int | None:
+        """Return twice the conserved projection for field channels."""
+        return None if self.M is None else doubled(self.M, "M", signed=True)
+
+    @property
     def n_channel(self) -> int:
         if self.basis is None:
-            raise ValueError("Scattering channels have not been prepared; use build_ScattSystem")
+            raise ValueError("Scattering channels have not been prepared; use build_system")
         return self.basis.n_channel
 
 
 def _infer_scattering_type(
-    monomer_X: MonomerSpec | SpinMonomerBasis | DelvesMonomer | DiatomFSElectricBasis | AtomFSElectricBasis | SpinMagneticMonomerBasis,
-    monomer_Y: MonomerSpec | SpinMonomerBasis | DiatomFSElectricBasis | SpinMagneticMonomerBasis | None = None,
+    monomer_X: MonomerSpec | Monomer | Delves | Electric | Magnetic,
+    monomer_Y: MonomerSpec | Monomer | Electric | Magnetic | None = None,
     *,
-    total_potential: TotalPES | None = None,
+    potential: PESWrapper | LambdaPES | DiabaticPESWrapper | SpinResolvedPES | TotalPES | None = None,
 ) -> ScatteringType:
-    from pyticc.basis.monomer import AtomSpec, DiabaticDiatomBasis
-    from pyticc.basis.monomer.atom_electric_fs import AtomFSElectricBasis
-    from pyticc.basis.monomer.diatom_electric_fs import DiatomFSElectricBasis
-    from pyticc.basis.monomer.spin_magnetic import SpinMagneticMonomerBasis
-    from pyticc.spin.monomer import SpinMonomerBasis
+    from pyticc.basis.monomer import AtomSpec, DiabaticDiatom
+    from pyticc.basis.monomer.electric import Electric
+    from pyticc.basis.monomer.magnetic import Magnetic
+    from pyticc.spin.monomer import Monomer
 
-    if isinstance(monomer_X, DelvesMonomer):
-        if monomer_Y is not None or not isinstance(total_potential, TotalPES):
-            raise TypeError("A DelvesMonomer can be inferred only with monomer_Y=None and a TotalPES")
+    if isinstance(monomer_X, Delves):
+        if monomer_Y is not None or not isinstance(potential, TotalPES):
+            raise TypeError("A Delves can be inferred only with monomer_Y=None and a TotalPES")
         return ScatteringType.ATOM_DIATOM_DELVES
-    if isinstance(monomer_X, SpinMagneticMonomerBasis) and isinstance(monomer_Y, SpinMagneticMonomerBasis):
+    if isinstance(monomer_X, Magnetic) and isinstance(monomer_Y, Magnetic):
         if monomer_X.is_atom and monomer_Y.is_diatom:
             return ScatteringType.ATOM_DIATOM_MAGNETIC
         if monomer_X.is_diatom and monomer_Y.is_diatom:
             return ScatteringType.DIATOM_DIATOM_MAGNETIC
         raise TypeError("Magnetic scattering requires an atom+diatom or diatom+diatom monomer pair")
-    if isinstance(monomer_X, AtomFSElectricBasis) and isinstance(monomer_Y, DiatomFSElectricBasis):
-        return ScatteringType.ATOM_DIATOM_ELECTRIC
-    if isinstance(monomer_X, SpinMonomerBasis) and monomer_X.is_atom and isinstance(monomer_Y, DiatomFSElectricBasis):
-        return ScatteringType.ATOM_DIATOM_ELECTRIC
-    if isinstance(monomer_X, SpinMonomerBasis) and isinstance(monomer_Y, SpinMonomerBasis):
+    if isinstance(monomer_Y, Electric) and monomer_Y.is_diatom:
+        if isinstance(monomer_X, (Monomer, Electric)) and monomer_X.is_atom:
+            return ScatteringType.ATOM_DIATOM_ELECTRIC
+        if isinstance(monomer_X, Electric) and monomer_X.is_diatom:
+            return ScatteringType.DIATOM_DIATOM_ELECTRIC
+    if isinstance(monomer_X, Monomer) and isinstance(monomer_Y, Monomer):
         return ScatteringType.SPIN_RESOLVED
-    if isinstance(monomer_X, AtomSpec) and isinstance(monomer_Y, DiabaticDiatomBasis):
+    if isinstance(monomer_X, AtomSpec) and isinstance(monomer_Y, DiabaticDiatom):
         return ScatteringType.ATOM_DIATOM_DIABATIC
     if isinstance(monomer_X, AtomSpec) and getattr(monomer_Y, "type", None) is MonomerType.DIATOM:
         return ScatteringType.ATOM_DIATOM
-    if isinstance(monomer_X, DiatomFSElectricBasis) and isinstance(monomer_Y, DiatomFSElectricBasis):
-        return ScatteringType.DIATOM_DIATOM_ELECTRIC
     if getattr(monomer_X, "type", None) is MonomerType.DIATOM and getattr(monomer_Y, "type", None) is MonomerType.DIATOM:
         return ScatteringType.DIATOM_DIATOM
     if isinstance(monomer_X, AtomSpec) and getattr(monomer_Y, "type", None) is MonomerType.TRIATOM:
@@ -306,22 +319,19 @@ def _infer_scattering_type(
     raise TypeError(f"Unsupported scattering monomer combination: monomer_X={type(monomer_X).__name__}, monomer_Y={type(monomer_Y).__name__}")
 
 
-def build_ScattSystem(
-    monomer_X: MonomerSpec | SpinMonomerBasis | DelvesMonomer | DiatomFSElectricBasis | AtomFSElectricBasis | SpinMagneticMonomerBasis,
-    monomer_Y: MonomerSpec | SpinMonomerBasis | DiatomFSElectricBasis | SpinMagneticMonomerBasis | None = None,
+def build_system(
+    monomer_X: MonomerSpec | Monomer | Delves | Electric | Magnetic,
+    monomer_Y: MonomerSpec | Monomer | Electric | Magnetic | None = None,
     *,
-    Jtot: int | None = None,
-    two_J: int | None = None,
+    Jtot: float | None = None,
     system_parity: int | None = None,
-    M: int | None = None,
-    two_M: int | None = None,
+    M: float | None = None,
     channel: ChannelSpec | None = None,
     jmax: int | None = None,
     lmax: int | None = None,
     approx: Approx = Approx.EXACT,
     K_delta: int = 1,
-    potential: PESWrapper | LambdaPES | DiabaticPESWrapper | SpinResolvedPES | None = None,
-    total_potential: TotalPES | None = None,
+    potential: PESWrapper | LambdaPES | DiabaticPESWrapper | SpinResolvedPES | TotalPES | None = None,
     reduced_mass: float | None = None,
     molecule_exchange: int = 0,
     reflection_symmetry: int = 0,
@@ -332,11 +342,18 @@ def build_ScattSystem(
     """Build a scattering system and its channel basis in one step."""
     from pyticc.basis.channel import build_ChannelBasis
     from pyticc.spin.channel import SpinChannelBasis, build_spin_channels
-    from pyticc.spin.monomer import SpinMonomerBasis
+    from pyticc.spin.monomer import Monomer
+
+    if getattr(monomer_X, "type", None) is MonomerType.TRIATOM and isinstance(monomer_Y, Monomer):
+        from pyticc.basis.monomer import DiatomBasis
+
+        if monomer_Y.has_nuclear_spin:
+            raise ValueError("ABC+DE requires a numerical spin-free diatom")
+        monomer_Y = DiatomBasis(monomer_Y.rovib, monomer_Y.energy_zero, frozenset((b.v, b.two_f // 2) for b in monomer_Y.blocks))
 
     # Ordinary channel builders use a zero-energy, even-parity AtomSpec.
     if (
-        isinstance(monomer_X, SpinMonomerBasis)
+        isinstance(monomer_X, Monomer)
         and monomer_X.is_atom
         and getattr(monomer_Y, "type", None)
         in (
@@ -356,21 +373,27 @@ def build_ScattSystem(
             raise ValueError("Ordinary molecular bases require a structureless atom at zero energy; use a spin-resolved partner for atomic structure")
         monomer_X = AtomSpec()
 
-    selected_type = _infer_scattering_type(monomer_X, monomer_Y, total_potential=total_potential)
+    selected_type = _infer_scattering_type(monomer_X, monomer_Y, potential=potential)
     channel_spec = ChannelSpec() if channel is None else channel
+    if Jtot is not None and selected_type is not ScatteringType.SPIN_RESOLVED:
+        Jtot = doubled(Jtot, "Jtot", integer=True) // 2
+    if M is not None and selected_type not in (
+        ScatteringType.ATOM_DIATOM_MAGNETIC,
+        ScatteringType.DIATOM_DIATOM_MAGNETIC,
+        ScatteringType.ATOM_DIATOM_ELECTRIC,
+        ScatteringType.DIATOM_DIATOM_ELECTRIC,
+    ):
+        raise ValueError("M requires an external-field basis")
     system = ScattSystem(
         scattering_type=selected_type,
         monomer_X=monomer_X,
         monomer_Y=monomer_Y,
         Jtot=Jtot,
-        two_J=two_J,
         system_parity=system_parity,
         M=M,
-        two_M=two_M,
         approx=approx,
         K_delta=K_delta,
         potential=potential,
-        total_potential=total_potential,
         reduced_mass=reduced_mass,
         dd_ele_ele_coeff=dd_ele_ele_coeff,
         dd_ele_nuc=dd_ele_nuc,
@@ -380,37 +403,34 @@ def build_ScattSystem(
         channel_spec=channel_spec,
     )
 
+    two_J, two_M = system.two_J, system.two_M
     if selected_type is ScatteringType.ATOM_DIATOM_DELVES:
         from pyticc.basis.delves import build_delves_channels
         from pyticc.basis.monomer.delves import build_delves_diatom_basis
         from pyticc.matrix.delves import asymptotic_potential
 
-        if not isinstance(monomer_X, DelvesMonomer):
-            raise TypeError("A+BC_Delves requires a DelvesMonomer as monomer_X")
+        if not isinstance(monomer_X, Delves):
+            raise TypeError("A+BC_Delves requires a Delves as monomer_X")
         if monomer_Y is not None:
             raise TypeError("Delves system construction accepts one prepared three-arrangement monomer object")
         if Jtot is None or system_parity is None:
             raise ValueError("Delves system construction requires Jtot and system_parity")
-        if not isinstance(total_potential, TotalPES):
-            raise TypeError("Delves system construction requires total_potential to be a TotalPES")
+        if not isinstance(potential, TotalPES):
+            raise TypeError("Delves system construction requires potential to be a TotalPES")
         if jmax is None or jmax < 0:
             raise ValueError(f"Delves system construction requires non-negative jmax, but got {jmax}")
         if not np.isfinite(channel_spec.E_Y_cut):
             raise ValueError(f"Delves system construction requires finite channel.E_Y_cut, but got {channel_spec.E_Y_cut}")
         if not isinstance(channel_spec.exchange_parity_Y, int):
             raise TypeError("Delves system construction requires scalar channel.exchange_parity_Y")
-        if potential is not None:
-            raise ValueError("Delves system construction uses total_potential, not the nonreactive interaction potential")
         if reduced_mass is not None:
             raise ValueError("Delves hyperradial mass is derived from the three atomic masses; do not provide reduced_mass")
         if approx is not Approx.EXACT:
             raise ValueError("Delves reactive scattering currently supports only exact coupled channels")
-        shifted_total_potential = (
-            TotalPES(lambda bonds: total_potential(bonds) - monomer_X.energy_zero) if monomer_X.energy_zero != 0.0 else total_potential
-        )
+        shifted_potential = TotalPES(lambda bonds: potential(bonds) - monomer_X.energy_zero) if monomer_X.energy_zero != 0.0 else potential
         diatom_basis = build_delves_diatom_basis(
-            asymptotic_potential(shifted_total_potential, monomer_X.mass),
-            monomer_X.mass,
+            asymptotic_potential(shifted_potential, monomer_X.masses),
+            monomer_X.masses,
             jmax=jmax,
             E_max=channel_spec.E_Y_cut,
             energy_zero=monomer_X.energy_zero,
@@ -427,23 +447,19 @@ def build_ScattSystem(
 
     if monomer_Y is None:
         raise ValueError("Nonreactive system construction requires two prepared monomers")
-    if total_potential is not None:
-        raise ValueError("Nonreactive system construction uses potential, not total_potential")
+    if isinstance(potential, TotalPES):
+        raise ValueError("Nonreactive system construction requires an interaction potential, not TotalPES")
 
     if selected_type is ScatteringType.SPIN_RESOLVED:
-        if not isinstance(monomer_X, SpinMonomerBasis) or not isinstance(monomer_Y, SpinMonomerBasis):
-            raise TypeError("Spin-resolved scattering requires two SpinMonomerBasis monomers")
+        if not isinstance(monomer_X, Monomer) or not isinstance(monomer_Y, Monomer):
+            raise TypeError("Spin-resolved scattering requires two Monomer objects")
         if two_J is None or system_parity is None:
-            raise ValueError("Spin-resolved scattering requires two_J and system_parity")
-        if M is not None:
-            raise ValueError("Field-free spin-resolved scattering uses two_J and system_parity, not M")
-        if not isinstance(potential, PESWrapper | LambdaPES | SpinResolvedPES):
+            raise ValueError("Spin-resolved scattering requires Jtot and system_parity")
+        if potential is not None and not isinstance(potential, PESWrapper | LambdaPES | SpinResolvedPES):
             raise TypeError("Spin-resolved scattering requires a PESWrapper, LambdaPES, or SpinResolvedPES")
         if isinstance(potential, SpinResolvedPES):
             potential.validate_monomers(monomer_X, monomer_Y)
-        if any(value != 0 for value in (channel_spec.vmin_X, channel_spec.vmin_Y, channel_spec.exchange_parity_X, channel_spec.exchange_parity_Y)):
-            raise ValueError("Select spin-resolved vibrational manifolds and nuclear statistics in the monomer, not ChannelSpec")
-        two_K_cut = None if channel_spec.K_cut is None else 2 * channel_spec.K_cut
+        two_K_cut = None if channel_spec.K_cut is None else doubled(channel_spec.K_cut, "K_cut")
         spin_basis: SpinChannelBasis = build_spin_channels(
             monomer_X,
             monomer_Y,
@@ -453,36 +469,40 @@ def build_ScattSystem(
             E_Y_cut=channel_spec.E_Y_cut,
             two_K_cut=two_K_cut,
             molecule_exchange=molecule_exchange,
+            selection=channel_spec,
         )
+        if (potential is None or isinstance(potential, PESWrapper)) and not (interaction_terms or dd_ele_ele_coeff or dd_ele_nuc):
+            from pyticc.spin.compact import compact_system
+
+            compact = compact_system(system, spin_basis, channel_spec)
+            if compact is not None:
+                return compact
+        if potential is None:
+            raise TypeError("Spin-resolved scattering requires a PESWrapper, LambdaPES, or SpinResolvedPES")
         return replace(system, basis=spin_basis)
 
     if selected_type in (ScatteringType.DIATOM_DIATOM_MAGNETIC, ScatteringType.ATOM_DIATOM_MAGNETIC):
-        from pyticc.basis.monomer.spin_magnetic import SpinMagneticMonomerBasis
-        from pyticc.spin.magnetic_channel import build_SpinMagneticChannels
+        from pyticc.basis.monomer.magnetic import Magnetic
+        from pyticc.spin.magnetic_channel import build_magnetic_channels
 
         label = selected_type.value
         is_atom_diatom = selected_type is ScatteringType.ATOM_DIATOM_MAGNETIC
         if is_atom_diatom:
-            if not (isinstance(monomer_X, SpinMagneticMonomerBasis) and monomer_X.is_atom):
-                raise TypeError(f"{label} requires a field-dressed atomic SpinMagneticMonomerBasis as monomer_X")
-            if not (isinstance(monomer_Y, SpinMagneticMonomerBasis) and monomer_Y.is_diatom):
-                raise TypeError(f"{label} requires a field-dressed diatomic SpinMagneticMonomerBasis as monomer_Y")
+            if not (isinstance(monomer_X, Magnetic) and monomer_X.is_atom):
+                raise TypeError(f"{label} requires a field-dressed atomic Magnetic as monomer_X")
+            if not (isinstance(monomer_Y, Magnetic) and monomer_Y.is_diatom):
+                raise TypeError(f"{label} requires a field-dressed diatomic Magnetic as monomer_Y")
             if molecule_exchange:
                 raise ValueError(f"{label} does not support molecule_exchange")
         else:
-            if not (
-                isinstance(monomer_X, SpinMagneticMonomerBasis)
-                and monomer_X.is_diatom
-                and isinstance(monomer_Y, SpinMagneticMonomerBasis)
-                and monomer_Y.is_diatom
-            ):
-                raise TypeError(f"{label} requires two field-dressed diatomic SpinMagneticMonomerBasis monomers")
+            if not (isinstance(monomer_X, Magnetic) and monomer_X.is_diatom and isinstance(monomer_Y, Magnetic) and monomer_Y.is_diatom):
+                raise TypeError(f"{label} requires two field-dressed diatomic Magnetic monomers")
             if molecule_exchange and monomer_X is not monomer_Y:
                 raise ValueError(f"{label} molecule exchange requires the same field-dressed monomer object for X and Y")
         if two_M is None or system_parity is None or lmax is None:
-            raise ValueError(f"{label} requires two_M, system_parity, and lmax")
-        if M is not None or Jtot is not None or two_J is not None:
-            raise ValueError(f"{label} uses two_M, system_parity, and lmax, not M, Jtot, or two_J")
+            raise ValueError(f"{label} requires M, system_parity, and lmax")
+        if Jtot is not None:
+            raise ValueError(f"{label} requires M, system_parity and lmax without Jtot")
         if system_parity not in (-1, 1):
             raise ValueError(f"Invalid system_parity {system_parity}. Must be -1 or 1.")
         if reflection_symmetry:
@@ -507,7 +527,7 @@ def build_ScattSystem(
             )
         ):
             raise ValueError(f"Select {label} vibrational manifolds and nuclear statistics in the monomer, not ChannelSpec")
-        basis = build_SpinMagneticChannels(
+        basis = build_magnetic_channels(
             monomer_X,
             monomer_Y,
             two_M=int(two_M),
@@ -520,36 +540,30 @@ def build_ScattSystem(
         return replace(system, basis=basis)
 
     if selected_type in (ScatteringType.DIATOM_DIATOM_ELECTRIC, ScatteringType.ATOM_DIATOM_ELECTRIC):
-        from pyticc.basis.monomer.atom_electric_fs import AtomFSElectricBasis
-        from pyticc.basis.monomer.diatom_electric_fs import DiatomFSElectricBasis
-        from pyticc.spin.electric_channel import build_FSElectricChannels
+        from pyticc.basis.monomer.electric import Electric
+        from pyticc.spin.electric_channel import build_electric_channels
 
         label = selected_type.value
         is_atom_diatom = selected_type is ScatteringType.ATOM_DIATOM_ELECTRIC
+        if not isinstance(monomer_Y, Electric) or not monomer_Y.is_diatom:
+            raise TypeError(f"{label} requires a diatomic Electric monomer_Y")
         if is_atom_diatom:
-            if isinstance(monomer_X, AtomFSElectricBasis):
-                free_X = monomer_X.monomer
-            elif isinstance(monomer_X, SpinMonomerBasis) and monomer_X.is_atom:
-                free_X = monomer_X
-            else:
-                raise TypeError(f"{label} requires an atomic SpinMonomerBasis or AtomFSElectricBasis as monomer_X")
-            if not isinstance(monomer_Y, DiatomFSElectricBasis):
-                raise TypeError(f"{label} requires a DiatomFSElectricBasis as monomer_Y")
+            if not isinstance(monomer_X, (Electric, Monomer)) or not monomer_X.is_atom:
+                raise TypeError(f"{label} requires an atomic Electric or Monomer as monomer_X")
+            free_X = monomer_X.monomer if isinstance(monomer_X, Electric) else monomer_X
             if molecule_exchange:
                 raise ValueError(f"{label} does not support molecule_exchange")
         else:
-            if not isinstance(monomer_X, DiatomFSElectricBasis) or not isinstance(monomer_Y, DiatomFSElectricBasis):
-                raise TypeError(f"{label} requires two DiatomFSElectricBasis monomers")
+            if not isinstance(monomer_X, Electric) or not monomer_X.is_diatom:
+                raise TypeError(f"{label} requires two diatomic Electric monomers")
             free_X = monomer_X.monomer
             if molecule_exchange and monomer_X is not monomer_Y:
                 raise ValueError(f"{label} molecule exchange requires the same field-dressed monomer object for X and Y")
 
         if two_M is None or lmax is None:
-            raise ValueError(f"{label} requires two_M and lmax")
-        if M is not None:
-            raise ValueError(f"{label} uses two_M, not M")
+            raise ValueError(f"{label} requires M and lmax")
         if Jtot is not None or two_J is not None or system_parity is not None:
-            raise ValueError(f"{label} uses two_M and lmax, not Jtot, two_J, or system_parity")
+            raise ValueError(f"{label} requires M and lmax without Jtot or system_parity")
         if system.dd_ele_ele_coeff != 0.0:
             raise ValueError(f"{label} does not yet support dd_ele_ele_coeff")
         if approx is not Approx.EXACT:
@@ -570,7 +584,7 @@ def build_ScattSystem(
             )
         ):
             raise ValueError(f"Select {label} vibrational manifolds and nuclear statistics in the monomer, not ChannelSpec")
-        basis = build_FSElectricChannels(
+        basis = build_electric_channels(
             monomer_X,
             monomer_Y,
             two_M=int(two_M),
@@ -584,5 +598,7 @@ def build_ScattSystem(
 
     if Jtot is None or system_parity is None:
         raise ValueError("Field-free system construction requires Jtot and system_parity")
+    if channel_spec.K_cut is not None:
+        channel_spec = replace(channel_spec, K_cut=int(channel_spec.K_cut))
     basis = build_ChannelBasis(system, channel_spec)
     return replace(system, basis=basis)

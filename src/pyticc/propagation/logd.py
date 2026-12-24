@@ -8,6 +8,7 @@ from loguru import logger
 from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
+from pyticc.propagation.config import Boundary
 
 jax.config.update("jax_enable_x64", True)
 
@@ -48,20 +49,18 @@ def _diagonal_matrix(diagonal: jax.Array) -> jax.Array:
 
 
 # ----------------------------------------------------------------------------------------
-def initialize_logD_inelastic(Wmat: LogDInput, *, adiabatic: bool = False) -> jax.Array:
+def initialize_logD_inelastic(Wmat: LogDInput) -> jax.Array:
     r"""
     Initialize a flux-conserving log-derivative matrix for inelastic scattering.
 
     Formula:
-        Diagonal: Y_ij(R0) = delta_ij sqrt(abs(W_ii(R0))).
-
-        Adiabatic: W(R0) = U diag(w_n) U^dagger,
-                   Y(R0) = U diag(sqrt(abs(w_n))) U^dagger.
+        W_H = (W + W^dagger)/2 = U diag(w_n) U^dagger,
+        Y(R0) = U diag(sqrt(abs(w_n))) U^dagger.
+        U contains the local eigenvectors of W_H at the inner radius R0.
 
     Inputs:
         Wmat: LogDInput - radial equation matrix or batch of matrices, shape
             (..., n_channel, n_channel)
-        adiabatic: bool - apply the boundary to the local eigenchannels of W
 
     Returns:
         Ymat: jax.Array - Hermitian initial log derivatives with the same shape
@@ -69,33 +68,25 @@ def initialize_logD_inelastic(Wmat: LogDInput, *, adiabatic: bool = False) -> ja
     """
     _validate_square("Wmat", Wmat)
     matrix = jnp.asarray(Wmat)
-    if adiabatic:
-        hermitian = 0.5 * (matrix + jnp.conj(jnp.swapaxes(matrix, -1, -2)))
-        eigenvalues, eigenvectors = jnp.linalg.eigh(hermitian)
-        values = jnp.sqrt(jnp.abs(eigenvalues))
-        return (eigenvectors * values[..., None, :]) @ jnp.conj(jnp.swapaxes(eigenvectors, -1, -2))
-    diagonal = jnp.real(jnp.diagonal(matrix, axis1=-2, axis2=-1))
-    return _diagonal_matrix(jnp.sqrt(jnp.abs(diagonal)))
+    hermitian = 0.5 * (matrix + jnp.conj(jnp.swapaxes(matrix, -1, -2)))
+    eigenvalues, eigenvectors = jnp.linalg.eigh(hermitian)
+    values = jnp.sqrt(jnp.abs(eigenvalues))
+    return (eigenvectors * values[..., None, :]) @ jnp.conj(jnp.swapaxes(eigenvectors, -1, -2))
 
 
-@partial(jax.jit, static_argnames=("mode", "adiabatic"))
+@partial(jax.jit, static_argnames=("boundary",))
 def _initialize_logD_energies_jax(
     W_base: jax.Array,
     energies: jax.Array,
     reduced_mass: jax.Array,
     *,
-    mode: str,
-    adiabatic: bool,
+    boundary: Boundary,
 ) -> jax.Array:
     energy_shift = 2.0 * reduced_mass * energies[:, None]
-    if mode == "inelastic" and not adiabatic:
-        diagonal = jnp.real(jnp.diagonal(W_base, axis1=-2, axis2=-1))[None, :] - energy_shift
-        return _diagonal_matrix(jnp.sqrt(jnp.abs(diagonal)))
-
     hermitian = 0.5 * (W_base + jnp.conj(jnp.swapaxes(W_base, -1, -2)))
     base_eigs, eigenvectors = jnp.linalg.eigh(hermitian)
     shifted = base_eigs[None, :] - energy_shift
-    if mode == "inelastic":
+    if boundary == "adiabatic":
         values = jnp.sqrt(jnp.abs(shifted))
     else:
         values = jnp.where(
@@ -111,21 +102,21 @@ def initialize_logD_energies(
     energies: LogDInput,
     reduced_mass: float,
     *,
-    mode: str = "inelastic",
-    adiabatic: bool = False,
+    boundary: Boundary = "adiabatic",
 ) -> jax.Array:
     """Initialize log-derivative matrices for all energies from one W_base(R0).
 
     Because W(R0; E) = W_base(R0) - 2*mu*E*I shares eigenvectors across all energies,
     adiabatic inelastic and capture boundaries require only a single eigendecomposition.
     """
+    if boundary not in ("adiabatic", "capture"):
+        raise ValueError(f"Unknown inner boundary {boundary!r}")
     _validate_square("W_base", W_base)
     return _initialize_logD_energies_jax(
         jnp.asarray(W_base),
         jnp.asarray(energies, dtype=jnp.float64),
         jnp.asarray(reduced_mass, dtype=jnp.float64),
-        mode=mode,
-        adiabatic=adiabatic,
+        boundary=boundary,
     )
 
 

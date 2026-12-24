@@ -155,4 +155,4 @@ def load_pi_sigma_pes(data_file: str | Path, *, coefficient_unit: EnergyUnit = "
     def evaluate(R: float, coordinates: NDArray[np.float64]) -> NDArray[np.complex128]:
         return evaluate_many(np.asarray([R]), coordinates)[0]
 
-    return SpinResolvedPES(evaluate, (1,), orbital_product_states((-2, 2), (0,)), interaction_many=evaluate_many)
+    return SpinResolvedPES(evaluate, (0.5,), orbital_product_states((-1, 1), (0,)), interaction_many=evaluate_many)

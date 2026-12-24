@@ -12,9 +12,10 @@ from numpy.typing import NDArray
 
 from pyticc.pes.adiabatic import MonomerPES, PESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
+from pyticc.quantum import doubled
 
 if TYPE_CHECKING:
-    from pyticc.spin.monomer import SpinMonomerBasis
+    from pyticc.spin.monomer import Monomer
 
 ElectronicValues: TypeAlias = NDArray[np.float64] | NDArray[np.complex128]
 RadialInput: TypeAlias = float | Sequence[float] | NDArray[np.float64]
@@ -22,25 +23,38 @@ RadialInput: TypeAlias = float | Sequence[float] | NDArray[np.float64]
 
 @dataclass(frozen=True, order=True)
 class OrbitalState:
-    """One signed orbital product state a = (a_X, a_Y) in doubled units.
+    """One signed orbital product state a = (a_X, a_Y) in units of hbar.
 
     For an atom a_i = lambda_i in {-L_i, ..., +L_i}; for a diatom a_i = Lambda_i in {-|Lambda_i|, +|Lambda_i|}.
     """
 
-    two_a_X: int
-    two_a_Y: int
+    a_X: int
+    a_Y: int
+
+    def __post_init__(self) -> None:
+        for name in ("a_X", "a_Y"):
+            object.__setattr__(self, name, doubled(getattr(self, name), name, signed=True, integer=True) // 2)
+
+    @property
+    def two_a_X(self) -> int:
+        """Doubled X projection for internal angular algebra."""
+        return 2 * self.a_X
+
+    @property
+    def two_a_Y(self) -> int:
+        """Doubled Y projection for internal angular algebra."""
+        return 2 * self.a_Y
 
 
-def allowed_total_spins(two_S_X: int, two_S_Y: int) -> tuple[int, ...]:
-    """Return all allowed doubled total electronic spins S from coupling S_X and S_Y."""
-    if two_S_X < 0 or two_S_Y < 0:
-        raise ValueError("Doubled monomer spins must be nonnegative")
-    return tuple(range(abs(two_S_X - two_S_Y), two_S_X + two_S_Y + 1, 2))
+def allowed_total_spins(S_X: float, S_Y: float) -> tuple[float, ...]:
+    """Return allowed total electronic spins in ascending order, in units of hbar."""
+    x, y = doubled(S_X, "S_X"), doubled(S_Y, "S_Y")
+    return tuple(s / 2 for s in range(abs(x - y), x + y + 1, 2))
 
 
 def orbital_product_states(
-    monomer_X: SpinMonomerBasis | Sequence[int],
-    monomer_Y: SpinMonomerBasis | Sequence[int],
+    monomer_X: Monomer | Sequence[int],
+    monomer_Y: Monomer | Sequence[int],
 ) -> tuple[OrbitalState, ...]:
     """Return the canonical signed orbital product basis in X-major order."""
     proj_X = monomer_X.orbital_projections if hasattr(monomer_X, "orbital_projections") else tuple(monomer_X)  # type: ignore[union-attr]
@@ -68,7 +82,7 @@ class SpinResolvedPES:
     """
 
     interaction: Callable[..., ElectronicValues]
-    two_total_spins: tuple[int, ...] = ()
+    total_spins: tuple[float, ...] = ()
     orbital_states: tuple[OrbitalState, ...] = ()
     interaction_many: Callable[..., ElectronicValues] | None = None
     monomer_X: MonomerPES | None = None
@@ -76,37 +90,42 @@ class SpinResolvedPES:
     _interaction_many_processes: Callable[..., ElectronicValues] | None = field(default=None, repr=False, compare=False)
     _close: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
+    @property
+    def two_total_spins(self) -> tuple[int, ...]:
+        """Doubled spin order for internal angular algebra and grid storage."""
+        return tuple(int(2 * s) for s in self.total_spins)
+
     def __post_init__(self) -> None:
-        if bool(self.two_total_spins) != bool(self.orbital_states):
-            raise ValueError("two_total_spins and orbital_states must either both be supplied or both be omitted for later binding")
-        if not self.two_total_spins:
+        if bool(self.total_spins) != bool(self.orbital_states):
+            raise ValueError("total_spins and orbital_states must either both be supplied or both be omitted for later binding")
+        if not self.total_spins:
             return
-        if len(set(self.two_total_spins)) != len(self.two_total_spins) or any(
-            isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in self.two_total_spins
-        ):
-            raise ValueError("two_total_spins must contain unique nonnegative integers")
+        spins = tuple(doubled(s, "total_spins") / 2 for s in self.total_spins)
+        if len(set(spins)) != len(spins):
+            raise ValueError("total_spins must be unique")
+        object.__setattr__(self, "total_spins", spins)
         if not self.orbital_states or len(set(self.orbital_states)) != len(self.orbital_states):
             raise ValueError("orbital_states must contain unique OrbitalState entries")
 
-    def validate_monomers(self, monomer_X: SpinMonomerBasis, monomer_Y: SpinMonomerBasis) -> None:
+    def validate_monomers(self, monomer_X: Monomer, monomer_Y: Monomer) -> None:
         """Validate that total spins and orbital states match both monomers."""
-        if not self.two_total_spins or not self.orbital_states:
+        if not self.total_spins or not self.orbital_states:
             raise ValueError("SpinResolvedPES electronic ordering has not been bound")
-        expected_spins = allowed_total_spins(monomer_X.two_S, monomer_Y.two_S)
+        expected_spins = allowed_total_spins(monomer_X.S, monomer_Y.S)
         expected_orbitals = orbital_product_states(monomer_X, monomer_Y)
-        if len(self.two_total_spins) != len(expected_spins) or set(self.two_total_spins) != set(expected_spins):
-            raise ValueError(f"PES total spins {self.two_total_spins} do not match required {expected_spins}")
+        if len(self.total_spins) != len(expected_spins) or set(self.total_spins) != set(expected_spins):
+            raise ValueError(f"PES total spins {self.total_spins} do not match required {expected_spins}")
         if len(self.orbital_states) != len(expected_orbitals) or set(self.orbital_states) != set(expected_orbitals):
             raise ValueError("PES orbital_states do not match the two monomer orbital manifolds")
 
     def evaluate_0d(self, R: RadialInput) -> ElectronicValues:
         """Evaluate and validate an atom-atom (0D) spin-resolved PES at scalar or 1D R in bohr."""
-        if not self.two_total_spins or not self.orbital_states:
+        if not self.total_spins or not self.orbital_states:
             raise ValueError("SpinResolvedPES electronic ordering has not been bound")
         radial = np.asarray(R, dtype=np.float64)
         if radial.ndim > 1 or not np.all(np.isfinite(radial)) or np.any(radial <= 0):
             raise ValueError("R must be positive finite scalar or one-dimensional array")
-        shape = (len(self.two_total_spins), len(self.orbital_states), len(self.orbital_states))
+        shape = (len(self.total_spins), len(self.orbital_states), len(self.orbital_states))
         if radial.ndim == 0:
             values = np.asarray(self.interaction(float(radial)))
             expected = shape
@@ -122,7 +141,7 @@ class SpinResolvedPES:
             raise ValueError("Field-free atomic PES must conserve lambda_X + lambda_Y")
         lookup = {s: i for i, s in enumerate(self.orbital_states)}
         try:
-            reflected = [lookup[OrbitalState(-s.two_a_X, -s.two_a_Y)] for s in self.orbital_states]
+            reflected = [lookup[OrbitalState(-s.a_X, -s.a_Y)] for s in self.orbital_states]
         except KeyError as error:
             raise ValueError("Orbital basis must contain simultaneous reflection partners") from error
         if not np.allclose(values, values[..., reflected, :][..., :, reflected], atol=1e-12, rtol=1e-10):
@@ -156,7 +175,7 @@ def get_spin_resolved_grid(
         if processes != 1:
             raise ValueError("0D atomic PES evaluation requires processes=1; use interaction_many for batched evaluation")
         return pes.evaluate_0d(R)
-    if not pes.two_total_spins or not pes.orbital_states:
+    if not pes.total_spins or not pes.orbital_states:
         raise ValueError("SpinResolvedPES electronic ordering has not been bound")
     if not isinstance(processes, int) or isinstance(processes, bool) or processes < 1:
         raise ValueError(f"processes must be a positive integer, but got {processes!r}")
@@ -168,7 +187,7 @@ def get_spin_resolved_grid(
     coordinates = np.asfortranarray(np.stack(tuple(grid.reshape(-1) for grid in grids)))
 
     radial_points = np.asarray(R, dtype=np.float64)
-    electronic_shape = (len(pes.two_total_spins), len(pes.orbital_states), len(pes.orbital_states))
+    electronic_shape = (len(pes.total_spins), len(pes.orbital_states), len(pes.orbital_states))
     if radial_points.ndim == 0:
         values = np.asarray(pes.interaction(float(radial_points), coordinates))
         expected_shape = (coordinates.shape[1], *electronic_shape)
@@ -192,11 +211,11 @@ def get_spin_resolved_grid(
 
 def as_spin_resolved_pes(
     pes: PESWrapper | LambdaPES,
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
 ) -> SpinResolvedPES:
     """Promote a scalar PESWrapper or signed-Lambda LambdaPES into a unified SpinResolvedPES."""
-    spins = allowed_total_spins(monomer_X.two_S, monomer_Y.two_S)
+    spins = allowed_total_spins(monomer_X.S, monomer_Y.S)
     orbitals = orbital_product_states(monomer_X, monomer_Y)
 
     if isinstance(pes, PESWrapper):
@@ -249,7 +268,7 @@ def as_spin_resolved_pes(
 
     return SpinResolvedPES(
         interaction=interaction,
-        two_total_spins=spins,
+        total_spins=spins,
         orbital_states=orbitals,
         interaction_many=interaction_many,
         monomer_X=mon_X,

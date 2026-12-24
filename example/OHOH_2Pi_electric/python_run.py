@@ -18,25 +18,25 @@ FIELDS = np.sort(np.r_[0:1001:10, 117:138:2, 255, 385, 605]) / 100
 
 def entrance(basis):
     """Select the upper stretched OH pair with incoming L = 0."""
-    return next(i for i, c in enumerate(basis) if c.l == 0 and c.two_m_X == c.two_m_Y == 4 and c.alpha_X == c.alpha_Y == 1)
+    return next(i for i, c in enumerate(basis) if c.l == 0 and c.m_X == c.m_Y == 2 and c.alpha_X == c.alpha_Y == 1)
 
 
 def run_field_scan(fields_kv_cm=FIELDS, collision_energy_K: float = 1e-4) -> ticc.FieldScanResult:
     """Scan the symmetric M = 4 block at fixed collision energy."""
     # Prepare the field-free OH monomer once for both molecules.
     m_O, m_H = ticc.element_masses_au("O", "H")
-    OH = ticc.prepare_diatom_monomer(
+    OH = ticc.prepare_diatom(
         potential=pes.monomer_X,
         r=(1.6, 2.06),
         n_dvr=15,
         n_podvr=1,
         vmax=0,
         mass=ticc.reduced_mass(mass1=m_O, mass2=m_H),
-        two_j_values=(3,),
-        two_lambda_abs=2,
-        two_S=1,
+        j_values=(1.5,),
+        Lambda=1,
+        S=0.5,
         constants=ticc.FSConstants.from_unit(unit="MHz", A=-4168639.13, B=555660.97, gamma=-3574.88, P=7053.09846, Q=-1159.99165),
-        nuclear=ticc.NuclearSpinSpec((0, 1)),
+        I=(0, 0.5),
         hfs_constants=ticc.HFSConstants.from_unit(
             unit="MHz",
             orbital=(0, 86.1116),
@@ -49,16 +49,16 @@ def run_field_scan(fields_kv_cm=FIELDS, collision_energy_K: float = 1e-4) -> tic
 
     # Track the same entrance threshold as the electric field changes.
     response = ROOT / "parameter/oh_ele.csv"
-    return ticc.scan_fields(
+    return ticc.scan_electric(
         monomer_X=OH,
         monomer_Y=OH,
         response_X=response,
         response_Y=response,
         strengths=fields_kv_cm,
-        electric_strength_unit="kV/cm",
+        unit="kV/cm",
         incident_channel=entrance,
         energies=[collision_energy_K * ticc.K2AU],
-        two_M=8,
+        M=4,
         lmax=2,
         molecule_exchange=1,
         potential=pes,
@@ -69,7 +69,7 @@ def run_field_scan(fields_kv_cm=FIELDS, collision_energy_K: float = 1e-4) -> tic
         n_theta_X=4,
         n_theta_Y=4,
         n_phi=10,
-        propagation=ticc.Propagation(mode="capture", memory_mb=256, device="cpu"),
+        propagation=ticc.Propagation(boundary="capture", memory_mb=256, device="cpu"),
     )
 
 

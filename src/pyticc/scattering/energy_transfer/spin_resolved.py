@@ -30,19 +30,19 @@ from pyticc.scattering.potential import (
     build_potential_grid,
 )
 from pyticc.spin.channel import SpinChannelBasis
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.monomer import Monomer
 from pyticc.system import ScatteringType, ScattSystem
 
 _SCATTERING_TYPE = ScatteringType.SPIN_RESOLVED
 
 
 def _require_system(system: ScattSystem) -> SpinChannelBasis:
-    if not isinstance(system.monomer_X, SpinMonomerBasis) or not isinstance(system.monomer_Y, SpinMonomerBasis):
-        raise TypeError("Spin-resolved scattering requires two SpinMonomerBasis monomers")
+    if not isinstance(system.monomer_X, Monomer) or not isinstance(system.monomer_Y, Monomer):
+        raise TypeError("Spin-resolved scattering requires two Monomer objects")
     if not isinstance(system.potential, PESWrapper | LambdaPES | SpinResolvedPES):
         raise TypeError("Spin-resolved scattering requires a PESWrapper, LambdaPES, or SpinResolvedPES")
     if not isinstance(system.basis, SpinChannelBasis):
-        raise TypeError("Spin-resolved channels must be prepared by build_ScattSystem")
+        raise TypeError("Spin-resolved channels must be prepared by build_system")
     basis = system.basis
     if basis.monomer_X is not system.monomer_X or basis.monomer_Y is not system.monomer_Y:
         raise ValueError("System and SpinChannelBasis must use the same monomer objects")
@@ -54,7 +54,7 @@ def _require_system(system: ScattSystem) -> SpinChannelBasis:
 def _resolve_potential(system: ScattSystem) -> PESWrapper | SpinResolvedPES:
     """Keep scalar PESWrapper as scalar (fast path); promote LambdaPES to SpinResolvedPES."""
     if isinstance(system.potential, LambdaPES):
-        assert isinstance(system.monomer_X, SpinMonomerBasis) and isinstance(system.monomer_Y, SpinMonomerBasis)
+        assert isinstance(system.monomer_X, Monomer) and isinstance(system.monomer_Y, Monomer)
         return as_spin_resolved_pes(system.potential, system.monomer_X, system.monomer_Y)
     return cast(PESWrapper | SpinResolvedPES, system.potential)
 
@@ -68,8 +68,8 @@ def _spin_coordinates(pes: SpinResolvedPES) -> tuple[tuple[str, NDArray[np.float
 
 
 def _build_quadrature(
-    mon_X: SpinMonomerBasis,
-    mon_Y: SpinMonomerBasis,
+    mon_X: Monomer,
+    mon_Y: Monomer,
     *,
     n_theta: int = 24,
     n_theta_X: int = 15,
@@ -94,8 +94,8 @@ def _build_quadrature(
 
 
 def _evaluate_raw(
-    mon_X: SpinMonomerBasis,
-    mon_Y: SpinMonomerBasis,
+    mon_X: Monomer,
+    mon_Y: Monomer,
     potential: PESWrapper | SpinResolvedPES,
     radial: float | Sequence[float] | NDArray[np.float64],
     quad: AngularQuadrature,
@@ -135,8 +135,8 @@ def _evaluate_raw(
 
 
 def _grid_metadata(
-    mon_X: SpinMonomerBasis,
-    mon_Y: SpinMonomerBasis,
+    mon_X: Monomer,
+    mon_Y: Monomer,
     potential: PESWrapper | SpinResolvedPES,
     raw_q: dict[str, NDArray[np.float64]],
 ) -> tuple[tuple[tuple[str, NDArray[np.float64]], ...], tuple[tuple[str, NDArray[np.float64]], ...]]:
@@ -210,8 +210,8 @@ def _validate_cos_theta(cos_theta: NDArray[np.float64], weights: NDArray[np.floa
 
 def _quadrature_from_potential_grid(
     potential_grid: PotentialGrid,
-    mon_X: SpinMonomerBasis,
-    mon_Y: SpinMonomerBasis,
+    mon_X: Monomer,
+    mon_Y: Monomer,
     potential: PESWrapper | SpinResolvedPES,
     *,
     molecule_exchange: int = 0,

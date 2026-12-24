@@ -76,7 +76,7 @@ def run(
 
         # Prepare the monomers.
         Ar = ticc.prepare_atom()
-        HD = ticc.prepare_Diatom(
+        HD = ticc.prepare_diatom(
             potential=pes.monomer_Y,
             r=(1.5, 4.5),
             n_dvr=100,
@@ -94,7 +94,7 @@ def run(
         )
         # Build one system for each coupling approximation.
         systems = {
-            label: ticc.build_ScattSystem(
+            label: ticc.build_system(
                 monomer_X=Ar,
                 monomer_Y=HD,
                 Jtot=JTOT,
@@ -125,7 +125,7 @@ def run(
         raw_results: dict[str, ticc.ScatteringResult | ticc.CoupledStatesResult] = {}
         for label, system in systems.items():
             # Propagate and match the scattering solutions.
-            result = ticc.solve(problem=system, Etot=total_energies, potential_grid=grid, propagation=propagation)
+            result = ticc.solve(system=system, Etot=total_energies, potential_grid=grid, propagation=propagation)
             if show_report:
                 print(label)
                 if isinstance(result, ticc.CoupledStatesResult):

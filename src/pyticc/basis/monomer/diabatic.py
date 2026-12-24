@@ -5,7 +5,7 @@ import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
-from pyticc.basis.dvr import SineDVR, build_RovibDVR, build_SineDVR
+from pyticc.basis.dvr import SineDVR, build_RovibDVR, build_sine_dvr
 from pyticc.basis.podvr import build_RovibPODVR
 from pyticc.basis.rovib import RovibBasis
 from pyticc.system import MolInnerState, MonomerType
@@ -55,7 +55,7 @@ class DiabaticDiatomState:
 
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
-class DiabaticDiatomBasis:
+class DiabaticDiatom:
     """Diatomic basis spanning several diabatic electronic states."""
 
     states: tuple[DiabaticDiatomState, ...]
@@ -157,7 +157,7 @@ def _per_state(value: int | Sequence[int], n_state: int, name: str) -> tuple[int
 
 
 # ----------------------------------------------------------------------------------------
-def build_DiabaticDiatomBasis(
+def build_diabatic_diatom(
     dvrs: Sequence[SineDVR],
     *,
     n_podvr: int | Sequence[int],
@@ -165,7 +165,7 @@ def build_DiabaticDiatomBasis(
     jmax: int | Sequence[int],
     mass: float,
     energy_zero: float | None = None,
-) -> DiabaticDiatomBasis:
+) -> DiabaticDiatom:
     """Build state-specific diatomic bases with one common energy zero."""
     dvr_states = tuple(dvrs)
     if not dvr_states:
@@ -198,14 +198,14 @@ def build_DiabaticDiatomBasis(
         )
         for index, (rovib, rovib_dvr) in enumerate(zip(rovib_states, primitive_states, strict=True))
     )
-    return DiabaticDiatomBasis(states=states, energy_zero=zero)
+    return DiabaticDiatom(states=states, energy_zero=zero)
 
 
 # ----------------------------------------------------------------------------------------
 
 
 # ----------------------------------------------------------------------------------------
-def prepare_DiabaticDiatom(
+def prepare_diabatic_diatom(
     potential: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     *,
     n_state: int,
@@ -216,7 +216,7 @@ def prepare_DiabaticDiatom(
     jmax: int | Sequence[int],
     mass: float,
     energy_zero: float | None = None,
-) -> DiabaticDiatomBasis:
+) -> DiabaticDiatom:
     """
     Prepare a diabatic diatom through the DVR and PODVR steps.
 
@@ -233,7 +233,7 @@ def prepare_DiabaticDiatom(
         energy_zero: float | None - common absolute channel-energy zero
 
     Returns:
-        monomer: DiabaticDiatomBasis - prepared multi-state rovibrational basis
+        monomer: DiabaticDiatom - prepared multi-state rovibrational basis
     """
     if n_state < 1:
         message = f"n_state must be positive, but got {n_state}"
@@ -267,8 +267,8 @@ def prepare_DiabaticDiatom(
 
         return evaluate
 
-    dvrs = tuple(build_SineDVR(r[0], r[1], n_dvr, mass, state_potential(state)) for state in range(n_state))
-    return build_DiabaticDiatomBasis(
+    dvrs = tuple(build_sine_dvr(r[0], r[1], n_dvr, mass, state_potential(state)) for state in range(n_state))
+    return build_diabatic_diatom(
         dvrs,
         n_podvr=n_podvr,
         vmax=vmax,
@@ -297,7 +297,7 @@ if __name__ == "__main__":
         lapack=True,
     )
     try:
-        ho2_basis = prepare_DiabaticDiatom(
+        ho2_basis = prepare_diabatic_diatom(
             pes.monomer_values,
             n_state=pes.n_state,
             r=(1.2, 5.0),

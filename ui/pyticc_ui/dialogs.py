@@ -10,9 +10,10 @@ from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, DirectoryTree, Input, Label, Select, Static, Tree
+from textual.widgets import Button, DataTable, DirectoryTree, Input, Label, Static, Tree
 
 from .jobs import Job
+from .reports import entrance_cells
 
 
 class _DirectoryOnlyTree(DirectoryTree):
@@ -214,7 +215,7 @@ class TextPrompt(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-class EntrancePicker(ModalScreen[str | None]):
+class EntrancePicker(ModalScreen[tuple[str, str] | None]):
     """Choose a labeled channel and retain its basis identity."""
 
     BINDINGS = [("escape", "cancel", "Cancel")]
@@ -229,7 +230,9 @@ class EntrancePicker(ModalScreen[str | None]):
         with Vertical(classes="dialog", id="entrance-dialog"):
             yield Label("Select entrance channel", classes="dialog-title")
             yield Static(" / ".join(value["label"] for value in self.artifacts.get("monomers", {}).values()), markup=False)
-            yield DataTable(id="entrance-table", cursor_type="row")
+            yield Static("E_tot = E_coll + E_int.  n matches the Channels report.", classes="form-note")
+            yield DataTable(id="entrance-table", cursor_type="row", fixed_columns=2, zebra_stripes=True)
+            yield Static("", id="entrance-summary", markup=False)
             with Horizontal(classes="dialog-actions"):
                 yield Button("Select", id="entrance-select")
                 yield Button("Cancel", id="entrance-cancel")
@@ -237,9 +240,23 @@ class EntrancePicker(ModalScreen[str | None]):
     def on_mount(self) -> None:
         """Populate stable rows with no dependency on live Python basis objects."""
         table = self.query_one(DataTable)
-        table.add_columns("Index", "Threshold / Hartree", "Quantum numbers")
-        for record in self.records:
-            table.add_row(str(record["index"]), f"{record['threshold']:.12E}", str(record["identity"]), key=str(record["index"]))
+        rows = [entrance_cells(record, self.artifacts.get("system", "")) for record in self.records]
+        headers = list(dict.fromkeys(key for row in rows for key in row))
+        table.add_columns(*headers)
+        for row in rows:
+            table.add_row(*(row.get(key, "–") for key in headers))
+        table.focus()
+
+    def _summary(self, row: int) -> str:
+        cells = entrance_cells(self.records[row], self.artifacts.get("system", ""))
+        n = cells.pop("n")
+        energy = cells.pop("E_int (cm⁻¹)")
+        return f"n={n}   " + "  ".join(f"{k}={v}" for k, v in cells.items()) + f"   E_int={energy} cm⁻¹"
+
+    @on(DataTable.RowHighlighted, "#entrance-table")
+    def highlight(self, event: DataTable.RowHighlighted) -> None:
+        """Keep the full highlighted state visible at narrow terminal widths."""
+        self.query_one("#entrance-summary", Static).update(self._summary(event.cursor_row))
 
     @on(DataTable.RowSelected, "#entrance-table")
     @on(Button.Pressed, "#entrance-select")
@@ -247,7 +264,7 @@ class EntrancePicker(ModalScreen[str | None]):
         """Return an identity that is rechecked against the current prepared basis."""
         row = self.query_one(DataTable).cursor_row
         if 0 <= row < len(self.records):
-            self.dismiss(self.artifacts["basis_key"] + ":" + self.records[row]["key"])
+            self.dismiss((self.artifacts["basis_key"] + ":" + self.records[row]["key"], self._summary(row)))
 
     @on(Button.Pressed, "#entrance-cancel")
     def action_cancel(self) -> None:
@@ -268,20 +285,34 @@ class JobPicker(ModalScreen[Job | None]):
         """List persisted jobs with their actual execution status."""
         with Vertical(classes="dialog", id="job-dialog"):
             yield Label("Recent tasks", classes="dialog-title")
-            yield Select(
-                [(f"{job.directory.name} / {job.status().get('status', 'unknown')}", index) for index, job in enumerate(self.jobs)],
-                allow_blank=False,
-                id="job-selection",
-            )
+            yield DataTable(id="job-selection", cursor_type="row", zebra_stripes=True)
+            yield Static("", id="job-info", markup=False)
             with Horizontal(classes="dialog-actions"):
                 yield Button("Open", id="job-open")
                 yield Button("Cancel", id="job-cancel")
 
+    def on_mount(self) -> None:
+        """Use the saved inputs so previous results keep their own labels."""
+        table = self.query_one(DataTable)
+        table.add_columns("Project", "Task", "Status", "Started (local)")
+        for job in self.jobs:
+            name, stage, started, _ = job.description
+            table.add_row(name, stage, job.status().get("status", "unknown"), started)
+        table.focus()
+
+    @on(DataTable.RowHighlighted, "#job-selection")
+    def highlight(self, event: DataTable.RowHighlighted) -> None:
+        """Show the exact location and physical settings of the selected run."""
+        job = self.jobs[event.cursor_row]
+        name, stage, _, details = job.description
+        self.query_one("#job-info", Static).update(f"{name} · {stage}  {details}\n{job.directory}")
+
+    @on(DataTable.RowSelected, "#job-selection")
     @on(Button.Pressed, "#job-open")
     def confirm(self) -> None:
         """Return the selected task."""
-        value = self.query_one(Select).value
-        if isinstance(value, int):
+        value = self.query_one(DataTable).cursor_row
+        if 0 <= value < len(self.jobs):
             self.dismiss(self.jobs[value])
 
     @on(Button.Pressed, "#job-cancel")

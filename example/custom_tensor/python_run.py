@@ -25,16 +25,16 @@ def run() -> ticc.ScatteringResult:
 
     # Prepare the monomers.
     He = ticc.prepare_atom()
-    OH = ticc.prepare_diatom_monomer(
+    OH = ticc.prepare_diatom(
         potential=oh_potential,
         r=(1.2, 3.6),
         n_dvr=24,
         n_podvr=2,
         vmax=0,
         mass=ticc.reduced_mass(mass1=m_O, mass2=m_H),
-        two_jmax=3,
-        two_lambda_abs=2,
-        two_S=1,
+        jmax=1.5,
+        Lambda=1,
+        S=0.5,
         constants=ticc.FSConstants.from_unit(unit="cm-1", A=-139.2, B=18.9),
         fs_terms=distortion,
     )
@@ -43,10 +43,10 @@ def run() -> ticc.ScatteringResult:
     spin_orbit = load_plugin(path=output / "relative_so", parameters={"xi": xi}, unit="cm-1")
 
     # Build the scattering system.
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         monomer_X=He,
         monomer_Y=OH,
-        two_J=3,
+        Jtot=1.5,
         system_parity=1,
         potential=ticc.PESWrapper(interaction=interaction, monomer_Y=oh_potential),
         reduced_mass=ticc.reduced_mass(mass1=m_He, mass2=m_O + m_H),
@@ -58,7 +58,7 @@ def run() -> ticc.ScatteringResult:
 
     # Propagate and match the scattering solutions.
     result = ticc.solve(
-        problem=system,
+        system=system,
         Etot=[250.0 * ticc.CM2AU],
         potential_grid=grid,
         propagation=ticc.Propagation(device="cpu"),

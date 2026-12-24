@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
-from pyticc.basis.monomer.spin_magnetic import build_SpinMagneticMonomerBasis
 from pyticc.constants import CM2AU, MagneticFieldUnit, magnetic_field_to_au
+from pyticc.fields import prepare_magnetic
 from pyticc.input.common import (
     TomlTable,
     approximation,
@@ -31,11 +31,11 @@ from pyticc.pes.lambda_pes import LambdaPES
 from pyticc.pes.spin_resolved import SpinResolvedPES
 from pyticc.result import ScatteringResult
 from pyticc.scattering.potential import CompressionMode, StoragePath, prepare_potential
-from pyticc.scattering.scan import FieldScanResult, ScanEnergyMode, _resolve_magnetic_incident_channel, scan_magnetic_fields
+from pyticc.scattering.scan import FieldScanResult, ScanEnergyMode, _resolve_magnetic_incident_channel, scan_magnetic
 from pyticc.scattering.solver import solve
-from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
+from pyticc.spin.magnetic_channel import MagneticChannelBasis
 from pyticc.spin.monomer import prepare_atom
-from pyticc.system import Approx, ChannelSpec, build_ScattSystem, element_masses_au, reduced_mass
+from pyticc.system import Approx, ChannelSpec, build_system, element_masses_au, reduced_mass
 
 _MAGNETIC_UNITS = frozenset(("au", "T", "G", "mT", "kG"))
 
@@ -69,7 +69,7 @@ def _field_strengths(magnetic: TomlTable) -> tuple[tuple[float, ...], MagneticFi
         if not isinstance(raw, list) or not raw or any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in raw):
             raise ValueError("[magnetic].strengths must be a nonempty list of finite numbers")
         # Validate convertibility while keeping values in the declared unit so downstream
-        # build_SpinMagneticMonomerBasis / scan_magnetic_fields converts exactly once.
+        # prepare_magnetic / scan_magnetic converts exactly once.
         values = tuple(float(v) for v in raw)
         for v in values:
             magnetic_field_to_au(v, typed_unit)
@@ -155,23 +155,21 @@ def run(
         raise TypeError("Magnetic TOML input requires a PESWrapper, LambdaPES, or SpinResolvedPES")
     if approximation(config)[0] is not Approx.EXACT:
         raise ValueError("Magnetic scattering requires exact CC")
-    spin_table = section(config, "spin") if "spin" in config else section(config, "fine_structure")
-    for key in ("reflection_symmetry", "dd_ele_ele_coeff", "dd_ele_nuc", "M", "two_J", "Jtot"):
+    spin_table = config.get("spin", config.get("fine_structure", {}))
+    for key in ("reflection_symmetry", "dd_ele_ele_coeff", "dd_ele_nuc", "two_M", "two_J", "Jtot"):
         if key in config:
             raise ValueError(f"Magnetic scattering does not support {key}")
     if "dd_ele_ele_coeff_au_bohr3" in spin_table:
         raise ValueError("Magnetic scattering does not support spin.dd_ele_ele_coeff_au_bohr3")
     magnetic = section(config, "magnetic")
     strengths, unit, scan = _field_strengths(magnetic)
-    if "interaction" in spin_table and "plugins" in section(spin_table, "interaction"):
-        raise ValueError("Interaction plugins are not supported for magnetic-field TOML input")
 
     atomic = ("atom" in spin_table and "diatom" in spin_table) or ("atom" in config and "diatom" in config)
     diatomic = ("diatom_X" in spin_table and "diatom_Y" in spin_table) or ("diatom_X" in config and "diatom_Y" in config)
     if atomic == diatomic:
         raise ValueError("Magnetic input must specify exactly one of atom+diatom or diatom_X+diatom_Y")
     molecule_exchange = _integer(config.get("molecule_exchange", 0), "molecule_exchange")
-    two_M = _integer(required(config, "two_M"), "two_M")
+    M = required(config, "M")
     system_parity = _integer(required(config, "system_parity"), "system_parity")
     lmax = _integer(required(config, "lmax"), "lmax")
     if molecule_exchange and atomic:
@@ -188,7 +186,7 @@ def run(
             free_X = prepare_atom()
         zeeman_X = _monomer_zeeman(config, _optional_table(spin_table, "atom"), "monomer_X", base=base, atomic=True)
         mass_X = element_masses_au(str(required(config, "atom")))[0]
-        diatom_spin = section(spin_table, "diatom")
+        diatom_spin = spin_table.get("diatom", {})
         free_Y, mass_Y = _build_diatom(diatom_symbols(config, "diatom"), section(config, "basis"), diatom_spin, mon_pot_Y, base)
         zeeman_Y = _monomer_zeeman(config, diatom_spin, "monomer_Y", base=base, atomic=False)
         if set(quadrature) - {"n_theta"}:
@@ -203,8 +201,8 @@ def run(
         symbols_Y = diatom_symbols(config, "diatom_Y")
         basis_X_table = section(config, "basis_X")
         basis_Y_table = section(config, "basis_Y")
-        spin_X_table = section(spin_table, "diatom_X")
-        spin_Y_table = section(spin_table, "diatom_Y")
+        spin_X_table = spin_table.get("diatom_X", {})
+        spin_Y_table = spin_table.get("diatom_Y", {})
         zeeman_X = _monomer_zeeman(config, spin_X_table, "monomer_X", base=base, atomic=False)
         zeeman_Y = _monomer_zeeman(config, spin_Y_table, "monomer_Y", base=base, atomic=False)
         free_X, mass_X = _build_diatom(symbols_X, basis_X_table, spin_X_table, mon_pot_X, base)
@@ -222,6 +220,20 @@ def run(
             "n_phi": _integer(required(quadrature, "n_phi"), "n_phi"),
         }
 
+    from pyticc.input.spin_resolved import _terms
+    from pyticc.tensor.registry import channel_id
+
+    interactions = _terms(spin_table.get("interaction", {}), base, channel_id(free_X, free_Y))
+    plugins_X = magnetic.get("plugins_X", [])
+    plugins_Y = magnetic.get("plugins_Y", [])
+    if molecule_exchange and plugins_X != plugins_Y:
+        raise ValueError("Exchange symmetry requires identical field plugins")
+    terms_X = _terms({"plugins": plugins_X}, base, "Magnetic")
+    terms_Y = terms_X if molecule_exchange else _terms({"plugins": plugins_Y}, base, "Magnetic")
+    if terms_X and "zeeman" not in spin_table.get("atom" if atomic else "diatom_X", {}) and "zeeman" not in config.get("monomer_X", {}):
+        zeeman_X = None
+    if terms_Y and "zeeman" not in spin_table.get("diatom" if atomic else "diatom_Y", {}) and "zeeman" not in config.get("monomer_Y", {}):
+        zeeman_Y = None
     potential = _bind_pes_order(spin_table, pes) if isinstance(pes, SpinResolvedPES) else pes
     channels = section(config, "channels") if "channels" in config else {}
     if channels.get("K_cut", "none") != "none":
@@ -252,44 +264,46 @@ def run(
         energy_mode = "total"
 
     if scan:
-        return scan_magnetic_fields(
+        return scan_magnetic(
             free_X,
             free_Y,
             zeeman_X,
             zeeman_Y,
             strengths,
             energy_values,
-            two_M=two_M,
+            field_terms_X=terms_X,
+            field_terms_Y=terms_Y,
+            interaction_terms=interactions,
+            M=M,
             system_parity=system_parity,
             lmax=lmax,
             potential=potential,
             reduced_mass=reduced_mass(mass_X, mass_Y),
-            channel_spec=channel_spec,
+            channel=channel_spec,
             boundaries=boundaries,
             half_steps=half_steps,
             **orders,
             processes=processes,
             propagation=propagation(config),
             molecule_exchange=molecule_exchange,
-            magnetic_strength_unit=unit,
+            unit=unit,
             energy_mode=energy_mode,
             incident_channel=incident_channel,
             storage=cast(StoragePath, storage_settings.get("storage")),
-            storage_memory_mb=float(storage_settings.get("memory_mb", 512.0)),
+            memory_mb=float(storage_settings.get("memory_mb", 512.0)),
             compression=cast(CompressionMode, storage_settings.get("compression", "fast")),
             overwrite=bool(storage_settings.get("overwrite", False)),
             reuse=bool(storage_settings.get("reuse", True)),
         )
 
     strength = strengths[0]
-    dressed_X = build_SpinMagneticMonomerBasis(free_X, zeeman_X, magnetic_strength=strength, magnetic_strength_unit=unit)
-    dressed_Y = (
-        dressed_X if molecule_exchange else build_SpinMagneticMonomerBasis(free_Y, zeeman_Y, magnetic_strength=strength, magnetic_strength_unit=unit)
-    )
-    system = build_ScattSystem(
+    dressed_X = prepare_magnetic(free_X, zeeman_X, field_terms=terms_X, strength=strength, unit=unit)
+    dressed_Y = dressed_X if molecule_exchange else prepare_magnetic(free_Y, zeeman_Y, field_terms=terms_Y, strength=strength, unit=unit)
+    system = build_system(
         dressed_X,
         dressed_Y,
-        two_M=two_M,
+        interaction_terms=interactions,
+        M=M,
         system_parity=system_parity,
         lmax=lmax,
         potential=potential,
@@ -309,7 +323,7 @@ def run(
         assert incident_channel is not None and system.basis is not None
         if system.basis.n_channel == 0:
             raise ValueError("No incident channel is available in the empty symmetry block")
-        assert isinstance(system.basis, SpinMagneticChannelBasis)
+        assert isinstance(system.basis, MagneticChannelBasis)
         index = _resolve_magnetic_incident_channel(incident_channel, system.basis)
         if any(float(val) <= 0.0 for val in energy_values):
             raise ValueError("Collision energies must be strictly positive for the incident channel to be open")

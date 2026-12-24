@@ -616,7 +616,7 @@ def prepare_potential(
         raise TypeError(message)
 
     if system.scattering_type is None:
-        message = "prepare_potential requires a system built by build_ScattSystem"
+        message = "prepare_potential requires a system built by build_system"
         logger.error(message)
         raise TypeError(message)
     if storage is not None and Path(storage).expanduser().exists() and reuse and not overwrite:

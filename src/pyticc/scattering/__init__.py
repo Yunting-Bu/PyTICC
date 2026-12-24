@@ -27,7 +27,7 @@ from pyticc.scattering.hamiltonian import ScattHamiltonian
 from pyticc.scattering.potential import PotentialGrid, load_potential_grid, prepare_potential, save_potential_grid
 from pyticc.scattering.reactive import delves
 from pyticc.scattering.reactive.delves import DelvesHamiltonian, DelvesSurface
-from pyticc.scattering.scan import FieldScanPoint, FieldScanResult, scan_fields, scan_magnetic_fields
+from pyticc.scattering.scan import FieldScanPoint, FieldScanResult, scan_electric, scan_magnetic
 from pyticc.scattering.solver import solve
 
 __all__ = [
@@ -57,8 +57,8 @@ __all__ = [
     "prepare_magnetic_bf_vbasis",
     "prepare_potential",
     "save_potential_grid",
-    "scan_fields",
-    "scan_magnetic_fields",
+    "scan_electric",
+    "scan_magnetic",
     "load_potential_grid",
     "solve",
     "spin_resolved",

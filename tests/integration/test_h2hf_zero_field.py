@@ -27,19 +27,17 @@ def prepare_monomers(
     mass: float,
     j_values: tuple[int, ...],
     B_cm: float,
-) -> tuple[ticc.DiatomFSElectricBasis, ticc.DiatomBasis]:
+) -> tuple[ticc.Electric, ticc.DiatomBasis]:
     """Build the same vibrational ground state and rigid rotor in the two monomer types."""
-    vib = build_VibPODVR(ticc.build_SineDVR(*r, 99, mass, potential), n_podvr, vmax=0)
+    vib = build_VibPODVR(ticc.build_sine_dvr(*r, 99, mass, potential), n_podvr, vmax=0)
     constants = ticc.FSConstants.from_unit("cm-1", B=B_cm)
-    fs = ticc.build_diatom_fs_basis(vib, tuple(2 * j for j in j_values), 0, 0, constants)
-    dressed = ticc.build_DiatomFSElectricBasis(ticc.build_spin_monomer(fs), electric_strength=0.0)
+    fs = ticc.spin.build_diatom_fs_basis(vib, tuple(2 * j for j in j_values), 0, 0, constants)
+    dressed = ticc.prepare_electric(ticc.build_spin_monomer(fs), strength=0.0)
 
     j = np.arange(max(j_values) + 1)
     energies = vib.energies[:, None] + constants.B * j * (j + 1)
     wavefunctions = np.repeat(vib.wavefunctions[:, :, None], j.size, axis=2)
-    ordinary = ticc.DiatomBasis(
-        ticc.RovibBasis(vib.grids, energies, wavefunctions), energy_zero=float(vib.energies[0])
-    )
+    ordinary = ticc.DiatomBasis(ticc.RovibBasis(vib.grids, energies, wavefunctions), energy_zero=float(vib.energies[0]))
     return dressed, ordinary
 
 
@@ -86,10 +84,7 @@ def evaluate(
         [
             transform.monomer_X.blocks[ch.a.beta_X.block].energies[ch.a.beta_X.tau]
             - transform.monomer_X.energy_zero
-            + (
-                transform.monomer_Y.blocks[ch.a.beta_Y.block].energies[ch.a.beta_Y.tau]
-                - transform.monomer_Y.energy_zero
-            )
+            + (transform.monomer_Y.blocks[ch.a.beta_Y.block].energies[ch.a.beta_Y.tau] - transform.monomer_Y.energy_zero)
             for ch in transform.coupled
         ]
     )
@@ -97,9 +92,7 @@ def evaluate(
     off_block = np.any(coupled_blocks[:, None, :] != coupled_blocks[None, :, :], axis=2)
     S_coupled = []
     off_block_errors = {}
-    for energy_cm, energy, opened, S in zip(
-        energies_cm, energies, zero.open_channel_indices, zero.Smat, strict=True
-    ):
+    for energy_cm, energy, opened, S in zip(energies_cm, energies, zero.open_channel_indices, zero.Smat, strict=True):
         open_coupled = coupled_E < energy
         U_open = U[:, opened]
         assert np.count_nonzero(open_coupled) == opened.size
@@ -132,10 +125,7 @@ def evaluate(
         rows = [i for i, ch in enumerate(transform.bf) if (ch.two_J, ch.parity) == (2 * J, P)]
         cols = np.flatnonzero(np.all(coupled_blocks == (2 * J, P), axis=1))
         positions = {(*ordinary_label(ch), ch.K): i for i, ch in enumerate(free.basis)}
-        order = [
-            positions[(*internal_label(transform, transform.bf[i].a), transform.bf[i].two_K // 2)]
-            for i in rows
-        ]
+        order = [positions[(*internal_label(transform, transform.bf[i].a), transform.bf[i].two_K // 2)] for i in rows]
         assert len(set(order)) == len(rows) == cols.size == free.basis.n_channel
 
         # Check the label permutation separately from the numerical phase overlap.
@@ -146,9 +136,7 @@ def evaluate(
         C = T[np.ix_(rows, cols)].T @ free.asymptotic_transform[order]
         np.testing.assert_allclose(np.abs(C[:, field_free_order]), np.eye(cols.size), atol=1e-12, rtol=0.0)
 
-        for energy_cm, energy, opened, S_free, S_c in zip(
-            energies_cm, energies, free.open_channel_indices, free.Smat, S_coupled, strict=True
-        ):
+        for energy_cm, energy, opened, S_free, S_c in zip(energies_cm, energies, free.open_channel_indices, free.Smat, S_coupled, strict=True):
             open_rows = np.flatnonzero(coupled_E[cols] < energy)
             open_cols = cols[open_rows]
             np.testing.assert_array_equal(np.sort(np.asarray(field_free_order)[open_rows]), opened)
@@ -185,20 +173,16 @@ def test_h2hf_zero_field() -> None:
     assert pes.monomer_X is not None and pes.monomer_Y is not None
     mass_H, mass_F = ticc.element_masses_au("H", "F")
     j_H2, j_HF = (0, 2), (0, 1, 2)
-    dressed_X, ordinary_X = prepare_monomers(
-        pes.monomer_X, (0.4, 3.5), 5, ticc.reduced_mass(mass_H, mass_H), j_H2, 60.853
-    )
-    dressed_Y, ordinary_Y = prepare_monomers(
-        pes.monomer_Y, (0.7, 4.7), 3, ticc.reduced_mass(mass_H, mass_F), j_HF, 20.559
-    )
+    dressed_X, ordinary_X = prepare_monomers(pes.monomer_X, (0.4, 3.5), 5, ticc.reduced_mass(mass_H, mass_H), j_H2, 60.853)
+    dressed_Y, ordinary_Y = prepare_monomers(pes.monomer_Y, (0.7, 4.7), 3, ticc.reduced_mass(mass_H, mass_F), j_HF, 20.559)
     settings = dict(potential=pes, reduced_mass=ticc.reduced_mass(2.0 * mass_H, mass_H + mass_F))
     Jmax = 1
     lmax = Jmax + max(j_H2) + max(j_HF)
-    system = ticc.build_ScattSystem(dressed_X, dressed_Y, two_M=0, lmax=lmax, **settings)
-    assert isinstance(system.basis, ticc.FSElectricChannelBasis)
+    system = ticc.build_system(dressed_X, dressed_Y, M=0, lmax=lmax, **settings)
+    assert isinstance(system.basis, ticc.ElectricChannelBasis)
     transform = ticc.build_electric_transform(dressed_X.monomer, dressed_Y.monomer, system.basis)
     field_free = {
-        (J, P): ticc.build_ScattSystem(
+        (J, P): ticc.build_system(
             ordinary_X,
             ordinary_Y,
             Jtot=J,
@@ -211,17 +195,13 @@ def test_h2hf_zero_field() -> None:
     }
     # At 450 cm^-1 one monomer pair is closed. At 650 cm^-1 every channel is open.
     energies_cm = np.array([450.0, 650.0])
-    propagation = ticc.Propagation(device="cpu", inelastic_boundary="adiabatic")
+    propagation = ticc.Propagation(device="cpu", boundary="adiabatic")
     boundaries = (4.5, 6.5, 10.5, 16.5)
     fine_steps = (0.005, 0.01, 0.0375)
-    fine = ticc.prepare_potential(
-        field_free[0, 1], boundaries, fine_steps, n_theta_X=6, n_theta_Y=6, n_phi=8, processes=4
-    )
+    fine = ticc.prepare_potential(field_free[0, 1], boundaries, fine_steps, n_theta_X=6, n_theta_Y=6, n_phi=8, processes=4)
     coarse_steps = tuple(2.0 * step for step in fine_steps)
     coarse_sectors = build_radial_sectors(boundaries, coarse_steps)
-    coarse_points = np.array(
-        [coarse_sectors[0].radial_start, *(R for s in coarse_sectors for R in (s.radial_mid, s.radial_end))]
-    )
+    coarse_points = np.array([coarse_sectors[0].radial_start, *(R for s in coarse_sectors for R in (s.radial_mid, s.radial_end))])
     np.testing.assert_allclose(coarse_points, fine.radial_points[::2], atol=2e-14, rtol=0.0)
     coarse = replace(
         fine,
@@ -231,25 +211,17 @@ def test_h2hf_zero_field() -> None:
         values=fine.take(fine.radial_points[::2]),
     )
 
-    coarse_errors, coarse_off_block = evaluate(
-        system, field_free, coarse, transform, energies_cm, propagation
-    )
+    coarse_errors, coarse_off_block = evaluate(system, field_free, coarse, transform, energies_cm, propagation)
     with StringIO(newline="") as comparison:
-        fine_errors, fine_off_block = evaluate(
-            system, field_free, fine, transform, energies_cm, propagation, output=comparison
-        )
+        fine_errors, fine_off_block = evaluate(system, field_free, fine, transform, energies_cm, propagation, output=comparison)
         for energy, error in fine_off_block.items():
-            assert error < TOLERANCE and error < coarse_off_block[energy], (
-                f"Etot={energy:g} cm^-1: off-block max |S|={error:.3e}"
-            )
+            assert error < TOLERANCE and error < coarse_off_block[energy], f"Etot={energy:g} cm^-1: off-block max |S|={error:.3e}"
         for (energy, J, P), (n_open, error) in fine_errors.items():
             coarse_n, coarse_error = coarse_errors[energy, J, P]
             assert n_open == coarse_n
             if energy == energies_cm[-1]:
                 assert n_open == field_free[J, P].n_channel
-            assert error < TOLERANCE and error < coarse_error, (
-                f"Etot={energy:g} cm^-1, J={J}, P={P:+d}: max |ΔS|={error:.3e}"
-            )
+            assert error < TOLERANCE and error < coarse_error, f"Etot={energy:g} cm^-1, J={J}, P={P:+d}: max |ΔS|={error:.3e}"
         comparison.seek(0)
         actual = np.loadtxt(comparison, delimiter=",", skiprows=1)
         baseline = Path(__file__).resolve().parents[1] / "data/h2hf_zero_field.csv"

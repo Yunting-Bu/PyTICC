@@ -89,7 +89,7 @@ def validate_exchange_spin_potential(
         raise ValueError("Molecule-exchange matrix PES grid must have equal radial and polar X/Y dimensions")
     lookup = {state: index for index, state in enumerate(orbital_states)}
     try:
-        partners = tuple(lookup[OrbitalState(state.two_a_Y, state.two_a_X)] for state in orbital_states)
+        partners = tuple(lookup[OrbitalState(state.a_Y, state.a_X)] for state in orbital_states)
     except KeyError as error:
         raise ValueError("Matrix PES orbital states must be closed under complete-molecule exchange") from error
     exchanged = np.flip(np.swapaxes(np.swapaxes(values, -8, -7), -6, -5), axis=(-6, -5))

@@ -5,11 +5,12 @@ import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
-from pyticc.basis.monomer import DiatomBasis, prepare_Diatom
-from pyticc.constants import CM2AU, electric_field_to_au
+from pyticc.constants import CM2AU
 from pyticc.energy import EnergyInput, get_Etot
+from pyticc.monomers import prepare_diatom
 from pyticc.pes.adiabatic import MonomerPES
-from pyticc.propagation.config import InelasticBoundary, Propagation, PropagationMode
+from pyticc.propagation.config import Boundary, Propagation
+from pyticc.spin.monomer import Monomer
 from pyticc.system import Approx, element_masses_au, reduced_mass
 
 TomlTable = dict[str, Any]
@@ -60,29 +61,19 @@ def energies(value: Any, base: Path) -> NDArray[np.float64]:
     return get_Etot(cast(EnergyInput, source)) * CM2AU
 
 
-def electric_strength_au(values: TomlTable) -> float:
-    """Read one signed field from the [electric] table and convert it to atomic units."""
-    has_au = "strength_au" in values
-    if has_au == ("strength_kv_cm" in values):
-        raise ValueError("Specify exactly one of [electric].strength_au and [electric].strength_kv_cm")
-    if has_au:
-        return electric_field_to_au(values["strength_au"], "au")
-    return electric_field_to_au(values["strength_kv_cm"], "kV/cm")
-
-
 # ----------------------------------------------------------------------------------------
 
 
 # ----------------------------------------------------------------------------------------
-def k_cut(values: TomlTable) -> int | None:
+def k_cut(values: TomlTable) -> float | None:
     """Parse a non-negative helicity cutoff or the literal ``none``."""
     value = required(values, "K_cut")
     if value == "none":
         return None
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+    if isinstance(value, int | float) and not isinstance(value, bool) and value >= 0 and (2 * value) % 1 == 0:
         return value
 
-    message = f"K_cut must be a non-negative integer or 'none', but got {value!r}"
+    message = f"K_cut must be a non-negative integer, half-integer or 'none', but got {value!r}"
     logger.error(message)
     raise ValueError(message)
 
@@ -122,12 +113,15 @@ def approximation(config: TomlTable) -> tuple[Approx, int]:
 def propagation(config: TomlTable) -> Propagation:
     """Parse the propagation runtime settings."""
     values = section(config, "propagation")
+    if "mode" in values or "inelastic_boundary" in values:
+        raise ValueError("Use propagation.boundary = adiabatic or capture")
+    if "memory_limit_mb" in values:
+        raise ValueError("Use propagation.memory_mb instead of memory_limit_mb")
     return Propagation(
-        mode=cast(PropagationMode, required(values, "mode")),
-        memory_mb=float(values.get("memory_limit_mb", 512.0)),
+        boundary=cast(Boundary, values.get("boundary", "adiabatic")),
+        memory_mb=float(values.get("memory_mb", 512.0)),
         device=values.get("device", "auto"),
         print_verbose=values.get("print_verbose", False),
-        inelastic_boundary=cast(InelasticBoundary, values.get("inelastic_boundary", "auto")),
     )
 
 
@@ -138,8 +132,10 @@ def propagation(config: TomlTable) -> Propagation:
 def potential_grid_settings(config: TomlTable) -> tuple[tuple[float, ...], tuple[float, ...], int]:
     """Parse radial-grid boundaries, half-steps, and PES worker processes."""
     values = section(config, "potential_grid")
-    boundaries = tuple(float(value) for value in required(values, "radial_boundaries"))
-    half_steps = tuple(float(value) for value in required(values, "radial_half_steps"))
+    if "radial_boundaries" in values or "radial_half_steps" in values:
+        raise ValueError("Use potential_grid.boundaries and half_steps instead of radial_boundaries/radial_half_steps")
+    boundaries = tuple(float(value) for value in required(values, "boundaries"))
+    half_steps = tuple(float(value) for value in required(values, "half_steps"))
     return boundaries, half_steps, int(values.get("processes", 1))
 
 
@@ -155,7 +151,9 @@ def potential_storage_settings(config: TomlTable, base: Path) -> dict[str, objec
         settings: dict[str,object] - keyword arguments for ``prepare_potential``
     """
     values = section(config, "potential_grid")
-    settings: dict[str, object] = {"memory_mb": float(values.get("memory_limit_mb", 512.0))}
+    if "memory_limit_mb" in values:
+        raise ValueError("Use potential_grid.memory_mb instead of memory_limit_mb")
+    settings: dict[str, object] = {"memory_mb": float(values.get("memory_mb", 512.0))}
     if "file" in values:
         settings.update(
             storage=resolve_path(base, str(values["file"])),
@@ -200,7 +198,7 @@ def state_int(values: TomlTable, key: str, n_state: int, default: int | None = N
 
 
 # ----------------------------------------------------------------------------------------
-def build_diatom(symbols: tuple[str, str], values: TomlTable, potential: MonomerPES) -> tuple[DiatomBasis, float]:
+def build_diatom(symbols: tuple[str, str], values: TomlTable, potential: MonomerPES) -> tuple[Monomer, float]:
     """Build an adiabatic diatomic basis and return its total mass."""
     interval = tuple(float(value) for value in required(values, "r"))
     if len(interval) != 2:
@@ -212,14 +210,16 @@ def build_diatom(symbols: tuple[str, str], values: TomlTable, potential: Monomer
     total_mass = mass_1 + mass_2
     mass = reduced_mass(mass_1, mass_2)
     vmax = int(required(values, "vmax"))
-    jmax = int(required(values, "jmax"))
-    basis = prepare_Diatom(
+    jmax = values.get("jmax")
+    basis = prepare_diatom(
         potential,
         r=(interval[0], interval[1]),
         n_dvr=int(required(values, "n_dvr")),
         n_podvr=int(required(values, "n_podvr")),
         vmax=vmax,
         jmax=jmax,
+        j_values=values.get("j_values"),
+        vmin=values.get("vmin", 0),
         mass=mass,
     )
     return basis, total_mass

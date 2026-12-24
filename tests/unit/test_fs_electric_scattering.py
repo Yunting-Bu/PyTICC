@@ -29,7 +29,7 @@ def _single_grid_monomer(
     two_lambda_abs: int,
     two_S: int,
     constants: FSConstants,
-) -> ticc.SpinMonomerBasis:
+) -> ticc.Monomer:
     vib = VibPODVR(np.array([r0]), np.array([0.0]), np.ones((1, 1)))
     return build_spin_monomer(build_diatom_fs_basis(vib, two_js, two_lambda_abs, two_S, constants))
 
@@ -41,11 +41,11 @@ def _check_free_scattering_analytical_phases_and_open_channels() -> None:
     reduced_mass = 2000.0
     rotor = FSConstants(B=1.0 / (2.0 * mass * r0**2))
     sigma = _single_grid_monomer(r0, (0, 2), 0, 0, rotor)
-    dressed = ticc.build_DiatomFSElectricBasis(sigma, _response(r0, 0.25), electric_strength=1.0e-3)
+    dressed = ticc.prepare_electric(sigma, _response(r0, 0.25), strength=1.0e-3)
     zero_pes = PESWrapper(interaction=lambda R, coords: np.zeros(coords.shape[1]))
 
-    system = ticc.build_ScattSystem(dressed, dressed, two_M=0, lmax=1, potential=zero_pes, reduced_mass=reduced_mass)
-    assert isinstance(system.basis, ticc.FSElectricChannelBasis)
+    system = ticc.build_system(dressed, dressed, M=0, lmax=1, potential=zero_pes, reduced_mass=reduced_mass)
+    assert isinstance(system.basis, ticc.ElectricChannelBasis)
     R_start, R_end = 4.0, 9.0
     pgrid = ticc.prepare_potential(system, (R_start, R_end), (0.02,), n_theta_X=6, n_theta_Y=6, n_phi=8)
 
@@ -86,7 +86,7 @@ def _check_zero_field_matches_spin_resolved_bf_and_shares_ptg() -> None:
     reduced_mass = 2000.0
     rotor = FSConstants(B=1.0 / (2.0 * mass * r0**2))
     sigma = _single_grid_monomer(r0, (0, 2), 0, 0, rotor)
-    dressed_zero = ticc.build_DiatomFSElectricBasis(sigma, _response(r0, 0.5), electric_strength=0.0)
+    dressed_zero = ticc.prepare_electric(sigma, _response(r0, 0.5), strength=0.0)
 
     def interaction(R: float, coords: np.ndarray) -> np.ndarray:
         wall = np.exp(-(((R - 4.0) / 0.3) ** 2))
@@ -94,13 +94,13 @@ def _check_zero_field_matches_spin_resolved_bf_and_shares_ptg() -> None:
 
     pes = PESWrapper(interaction=interaction)
     # j_X, j_Y <= 1 => j_XY <= 2 => for J=0, L = j_XY <= 2, so lmax=2 covers complete J=0 blocks.
-    sys_ele = ticc.build_ScattSystem(dressed_zero, dressed_zero, two_M=0, lmax=2, potential=pes, reduced_mass=reduced_mass)
-    assert isinstance(sys_ele.basis, ticc.FSElectricChannelBasis)
+    sys_ele = ticc.build_system(dressed_zero, dressed_zero, M=0, lmax=2, potential=pes, reduced_mass=reduced_mass)
+    assert isinstance(sys_ele.basis, ticc.ElectricChannelBasis)
     E0 = np.array([float(np.max(sys_ele.basis.E_int) + 1.0e-4)])
 
     # Prepare one SPIN_RESOLVED grid and share it directly with AB+CD_electric (and vice versa).
     # Start inside the anisotropic repulsive wall where the boundary is sensitive to the representation.
-    sys_bf_plus = ticc.build_ScattSystem(sigma, sigma, two_J=0, system_parity=1, potential=pes, reduced_mass=reduced_mass)
+    sys_bf_plus = ticc.build_system(sigma, sigma, Jtot=0, system_parity=1, potential=pes, reduced_mass=reduced_mass)
     grid_sr = ticc.prepare_potential(sys_bf_plus, (4.0, 8.0), (0.01,), n_theta_X=8, n_theta_Y=8, n_phi=10)
     grid_ele = ticc.prepare_potential(sys_ele, (4.0, 8.0), (0.01,), n_theta_X=8, n_theta_Y=8, n_phi=10)
 
@@ -135,8 +135,8 @@ def _check_zero_field_matches_spin_resolved_bf_and_shares_ptg() -> None:
     for parity in (1, -1):
         idx_jp = [i for i, jp in enumerate(jp_labels) if jp == (0, parity)]
         S_ele_jp = S_coupled[np.ix_(idx_jp, idx_jp)]
-        sys_bf = ticc.build_ScattSystem(sigma, sigma, two_J=0, system_parity=parity, potential=pes, reduced_mass=reduced_mass)
-        res_bf = ticc.solve(sys_bf, E0, grid_ele, ticc.Propagation(device="cpu", inelastic_boundary="adiabatic"))
+        sys_bf = ticc.build_system(sigma, sigma, Jtot=0, system_parity=parity, potential=pes, reduced_mass=reduced_mass)
+        res_bf = ticc.solve(sys_bf, E0, grid_ele, ticc.Propagation(device="cpu", boundary="adiabatic"))
         assert isinstance(res_bf, ticc.ScatteringResult)
         assert isinstance(res_bf.basis, ticc.SpinChannelBasis)
         S_bf = res_bf.Smat[0]
@@ -163,21 +163,21 @@ def _check_finite_field_matches_independent_7d_sf_benchmark() -> None:
     reduced_mass = 2000.0
     rotor = FSConstants(B=1.0 / (2.0 * mass * r0**2))
     sigma = _single_grid_monomer(r0, (0, 2), 0, 0, rotor)
-    dressed = ticc.build_DiatomFSElectricBasis(sigma, _response(r0, 0.35), electric_strength=1.5e-3)
+    dressed = ticc.prepare_electric(sigma, _response(r0, 0.35), strength=1.5e-3)
 
     def radial_envelope(R: float | np.ndarray) -> np.ndarray:
         return 1.5e-4 * np.exp(-(((np.asarray(R, dtype=np.float64) - 5.0) / 1.2) ** 2))
 
     pes = PESWrapper(interaction=lambda R, coords: radial_envelope(R) * _anisotropic_scalar_pes(np.cos(coords[2]), np.cos(coords[3]), coords[4]))
-    center = ticc.build_ScattSystem(dressed, dressed, two_M=0, lmax=1, potential=pes, reduced_mass=reduced_mass)
-    assert isinstance(center.basis, ticc.FSElectricChannelBasis)
+    center = ticc.build_system(dressed, dressed, M=0, lmax=1, potential=pes, reduced_mass=reduced_mass)
+    assert isinstance(center.basis, ticc.ElectricChannelBasis)
     pgrid = ticc.prepare_potential(center, (4.0, 9.5), (0.05,), n_theta_X=8, n_theta_Y=8, n_phi=10)
     excited_threshold = float(dressed.block(0).relative_energies[1] + dressed.block(0).relative_energies[0])
     energy = np.array([0.5 * excited_threshold, float(np.max(center.basis.E_int) + 1.5e-3)])
 
     for two_M in (-2, 0, 2):
-        system = ticc.build_ScattSystem(dressed, dressed, two_M=two_M, lmax=1, potential=pes, reduced_mass=reduced_mass)
-        assert isinstance(system.basis, ticc.FSElectricChannelBasis)
+        system = ticc.build_system(dressed, dressed, M=two_M / 2, lmax=1, potential=pes, reduced_mass=reduced_mass)
+        assert isinstance(system.basis, ticc.ElectricChannelBasis)
         result = ticc.solve(system, energy, pgrid, ticc.Propagation(device="cpu"))
         assert isinstance(result, ticc.ScatteringResult)
 
@@ -200,8 +200,8 @@ def _check_true_complex_hermitian_propagation_matching_and_memory() -> None:
     reduced_mass = 2000.0
     rotor = FSConstants(B=1.0 / (2.0 * mass * r0**2))
     sigma = _single_grid_monomer(r0, (0, 2), 0, 0, rotor)
-    dressed = ticc.build_DiatomFSElectricBasis(sigma, _response(r0, 0.2), electric_strength=1.0e-3)
-    channels = ticc.build_FSElectricChannels(dressed, dressed, two_M=0, lmax=0)
+    dressed = ticc.prepare_electric(sigma, _response(r0, 0.2), strength=1.0e-3)
+    channels = ticc.spin.build_electric_channels(dressed, dressed, two_M=0, lmax=0)
     n_ch = channels.n_channel
 
     rng = np.random.default_rng(7)
@@ -233,16 +233,16 @@ def _check_true_complex_hermitian_propagation_matching_and_memory() -> None:
     assert np.max(np.abs(smat - smat.T)) > 0.05
 
     # Complex memory sizing must shrink the radial window compared to real sizing under a tight budget.
-    w_real = radial_window_size(64, n_grid=100, n_channel=128, n_energy=4, memory_limit_mb=32.0, state_itemsize=8, matrix_itemsize=8)
-    w_complex = radial_window_size(64, n_grid=100, n_channel=128, n_energy=4, memory_limit_mb=32.0, state_itemsize=16, matrix_itemsize=16)
+    w_real = radial_window_size(64, n_grid=100, n_channel=128, n_energy=4, memory_mb=32.0, state_itemsize=8, matrix_itemsize=8)
+    w_complex = radial_window_size(64, n_grid=100, n_channel=128, n_energy=4, memory_mb=32.0, state_itemsize=16, matrix_itemsize=16)
     assert w_complex < w_real
 
     # The weak imaginary term is smaller than the former relative cutoff at its own radial point.
     pi = _single_grid_monomer(r0, (1, 3), 2, 1, FSConstants(A=0.01, B=rotor.B, P=0.0002, Q=0.0001, gamma=0.0005))
-    dressed_pi = ticc.build_DiatomFSElectricBasis(pi, _response(r0, 0.3), electric_strength=1.0e-3)
-    spins = allowed_total_spins(pi.two_S, pi.two_S)
+    dressed_pi = ticc.prepare_electric(pi, _response(r0, 0.3), strength=1.0e-3)
+    spins = allowed_total_spins(pi.S, pi.S)
     orbitals = orbital_product_states(pi, pi)
-    mirror = [orbitals.index(type(o)(-o.two_a_X, -o.two_a_Y)) for o in orbitals]
+    mirror = [orbitals.index(type(o)(-o.a_X, -o.a_Y)) for o in orbitals]
     n_orb = len(orbitals)
     random_orbital = rng.normal(size=(n_orb, n_orb)) + 1.0j * rng.normal(size=(n_orb, n_orb))
     hermitian = random_orbital + random_orbital.conj().T
@@ -258,7 +258,7 @@ def _check_true_complex_hermitian_propagation_matching_and_memory() -> None:
         return np.stack([(1.0 + 0.2 * s) * W for s in spins], axis=1)
 
     matrix_pes = SpinResolvedPES(weak_complex_pes, spins, orbitals)
-    system = ticc.build_ScattSystem(dressed_pi, dressed_pi, two_M=2, lmax=0, potential=matrix_pes, reduced_mass=reduced_mass)
+    system = ticc.build_system(dressed_pi, dressed_pi, M=1, lmax=0, potential=matrix_pes, reduced_mass=reduced_mass)
     projected = build_hamiltonian(system, n_theta_X=6, n_theta_Y=6, n_phi=12)
     points = np.array([5.0, 7.0, 7.5])
     weak = projected.V(points[1])
@@ -296,28 +296,28 @@ def _check_system_validation_and_numpy_two_m() -> None:
     pi_constants = FSConstants(A=0.01, B=rotor.B, gamma=0.0005, P=0.0002, Q=0.0001)
     sigma = _single_grid_monomer(r0, (0, 2), 0, 0, rotor)
     pi = _single_grid_monomer(r0, (1,), 2, 1, pi_constants)
-    dressed_sigma = ticc.build_DiatomFSElectricBasis(sigma, _response(r0, 0.2), electric_strength=1.0e-3)
-    dressed_pi = ticc.build_DiatomFSElectricBasis(pi, _response(r0, 0.3), electric_strength=1.0e-3)
+    dressed_sigma = ticc.prepare_electric(sigma, _response(r0, 0.2), strength=1.0e-3)
+    dressed_pi = ticc.prepare_electric(pi, _response(r0, 0.3), strength=1.0e-3)
     zero_pes = PESWrapper(interaction=lambda R, coords: np.zeros(coords.shape[1]))
 
     # np.int64 two_M is accepted and normalized to Python int.
-    sys_np = ticc.build_ScattSystem(dressed_sigma, dressed_sigma, two_M=np.int64(0), lmax=0, potential=zero_pes, reduced_mass=2000.0)
+    sys_np = ticc.build_system(dressed_sigma, dressed_sigma, M=np.int64(0) / 2, lmax=0, potential=zero_pes, reduced_mass=2000.0)
     assert type(sys_np.two_M) is int and sys_np.two_M == 0
 
     # Unsupported parameters are explicitly rejected rather than silently ignored.
     with pytest.raises(ValueError, match="dd_ele_ele_coeff"):
-        ticc.build_ScattSystem(dressed_pi, dressed_pi, two_M=0, lmax=0, potential=zero_pes, reduced_mass=2000.0, dd_ele_ele_coeff=1.0e-3)
-    with pytest.raises(ValueError, match="two_M"):
-        ticc.build_ScattSystem(dressed_sigma, dressed_sigma, two_M=0, lmax=0, M=0, potential=zero_pes, reduced_mass=2000.0)
+        ticc.build_system(dressed_pi, dressed_pi, M=0, lmax=0, potential=zero_pes, reduced_mass=2000.0, dd_ele_ele_coeff=1.0e-3)
+    with pytest.raises(TypeError, match="two_M"):
+        ticc.build_system(dressed_sigma, dressed_sigma, two_M=0, lmax=0, M=0, potential=zero_pes, reduced_mass=2000.0)
     with pytest.raises(ValueError, match="Jtot"):
-        ticc.build_ScattSystem(dressed_sigma, dressed_sigma, two_M=0, lmax=0, Jtot=0, potential=zero_pes, reduced_mass=2000.0)
+        ticc.build_system(dressed_sigma, dressed_sigma, M=0, lmax=0, Jtot=0, potential=zero_pes, reduced_mass=2000.0)
     with pytest.raises(ValueError, match="Jtot"):
-        ticc.build_ScattSystem(dressed_sigma, dressed_sigma, two_M=0, lmax=0, system_parity=1, potential=zero_pes, reduced_mass=2000.0)
+        ticc.build_system(dressed_sigma, dressed_sigma, M=0, lmax=0, system_parity=1, potential=zero_pes, reduced_mass=2000.0)
     with pytest.raises(ValueError, match="K_cut"):
-        ticc.build_ScattSystem(
+        ticc.build_system(
             dressed_sigma,
             dressed_sigma,
-            two_M=0,
+            M=0,
             lmax=0,
             channel=ticc.ChannelSpec(K_cut=0),
             potential=zero_pes,
@@ -325,7 +325,7 @@ def _check_system_validation_and_numpy_two_m() -> None:
         )
 
     # Mismatched electronic-axis order in a shared .ptg is rejected.
-    spins = allowed_total_spins(pi.two_S, pi.two_S)
+    spins = allowed_total_spins(pi.S, pi.S)
     orbitals = orbital_product_states(pi, pi)
     rev_orbitals = tuple(reversed(orbitals))
 
@@ -338,8 +338,8 @@ def _check_system_validation_and_numpy_two_m() -> None:
 
     pes_a = SpinResolvedPES(const_spin_pes, spins, orbitals)
     pes_b = SpinResolvedPES(const_spin_pes, spins, rev_orbitals)
-    sys_a = ticc.build_ScattSystem(dressed_pi, dressed_pi, two_M=0, lmax=0, potential=pes_a, reduced_mass=2000.0)
-    sys_b = ticc.build_ScattSystem(dressed_pi, dressed_pi, two_M=0, lmax=0, potential=pes_b, reduced_mass=2000.0)
+    sys_a = ticc.build_system(dressed_pi, dressed_pi, M=0, lmax=0, potential=pes_a, reduced_mass=2000.0)
+    sys_b = ticc.build_system(dressed_pi, dressed_pi, M=0, lmax=0, potential=pes_b, reduced_mass=2000.0)
     grid_a = ticc.prepare_potential(sys_a, (4.0, 6.0), (0.2,), n_theta_X=4, n_theta_Y=4, n_phi=6)
     with pytest.raises(ValueError, match="electronic-axis"):
         build_hamiltonian(sys_b, potential_grid=grid_a)
@@ -354,9 +354,9 @@ def test_stage3_fixed_m_scattering() -> None:
     _check_true_complex_hermitian_propagation_matching_and_memory()
 
 
-def _symmetric_open_shell_pes(pi: ticc.SpinMonomerBasis) -> SpinResolvedPES:
+def _symmetric_open_shell_pes(pi: ticc.Monomer) -> SpinResolvedPES:
     """Build a small exchange- and reflection-symmetric 2Pi + 2Pi matrix PES."""
-    spins = allowed_total_spins(pi.two_S, pi.two_S)
+    spins = allowed_total_spins(pi.S, pi.S)
     orbitals = orbital_product_states(pi, pi)
     omap = {(o.two_a_X, o.two_a_Y): i for i, o in enumerate(orbitals)}
     i_mm = omap[(-2, -2)]
@@ -375,7 +375,7 @@ def _symmetric_open_shell_pes(pi: ticc.SpinMonomerBasis) -> SpinResolvedPES:
             out[:, s_idx, i_pp, i_mm] = coup.conj()
         return out
 
-    return SpinResolvedPES(interaction=interaction, two_total_spins=spins, orbital_states=orbitals)
+    return SpinResolvedPES(interaction=interaction, total_spins=spins, orbital_states=orbitals)
 
 
 def test_electric_symmetry_and_propagation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -394,8 +394,8 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     pi_const = FSConstants(A=0.01, B=rotor.B, gamma=0.0005, P=0.0002, Q=0.0001)
     sigma = _single_grid_monomer(r0, (0, 2), 0, 0, rotor)
     pi = _single_grid_monomer(r0, (1,), 2, 1, pi_const)
-    dressed_sigma = ticc.build_DiatomFSElectricBasis(sigma, _response(r0, 0.25), electric_strength=1.0e-3)
-    dressed_pi = ticc.build_DiatomFSElectricBasis(pi, _response(r0, 0.30), electric_strength=1.0e-3)
+    dressed_sigma = ticc.prepare_electric(sigma, _response(r0, 0.25), strength=1.0e-3)
+    dressed_pi = ticc.prepare_electric(pi, _response(r0, 0.30), strength=1.0e-3)
 
     # 1. Closed-shell symmetric scalar PES: exchange alone, reflection alone, and all 4 (eta, sigma) blocks.
     def sym_scalar(R: float, coords: np.ndarray) -> np.ndarray:
@@ -405,8 +405,8 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
         return env * (1.0 + 0.35 * cX * cY - 0.25 * sX * sY * np.cos(phi) + 0.12 * (sX**2) * (sY**2) * np.cos(2.0 * phi))
 
     sym_pes = PESWrapper(interaction=sym_scalar)
-    sys_full = ticc.build_ScattSystem(dressed_sigma, dressed_sigma, two_M=0, lmax=1, potential=sym_pes, reduced_mass=reduced_mass)
-    assert isinstance(sys_full.basis, ticc.FSElectricChannelBasis)
+    sys_full = ticc.build_system(dressed_sigma, dressed_sigma, M=0, lmax=1, potential=sym_pes, reduced_mass=reduced_mass)
+    assert isinstance(sys_full.basis, ticc.ElectricChannelBasis)
     grid_cs = ticc.prepare_potential(sys_full, (4.0, 8.5), (0.025,), n_theta_X=8, n_theta_Y=8, n_phi=10)
     E_cs = np.array([float(np.max(sys_full.basis.E_int) + 1.2e-3)])
     res_full = ticc.solve(sys_full, E_cs, grid_cs, ticc.Propagation(device="cpu"))
@@ -422,10 +422,8 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     V_rec_ex = np.zeros_like(V_full_mid)
     P_sum_ex = np.zeros((sys_full.n_channel, sys_full.n_channel))
     for eta in (1, -1):
-        sys_e = ticc.build_ScattSystem(
-            dressed_sigma, dressed_sigma, two_M=0, lmax=1, molecule_exchange=eta, potential=sym_pes, reduced_mass=reduced_mass
-        )
-        assert isinstance(sys_e.basis, ticc.FSElectricChannelBasis)
+        sys_e = ticc.build_system(dressed_sigma, dressed_sigma, M=0, lmax=1, molecule_exchange=eta, potential=sym_pes, reduced_mass=reduced_mass)
+        assert isinstance(sys_e.basis, ticc.ElectricChannelBasis)
         Q = sys_e.basis.adaptation_matrix()
         assert Q is not None
         np.testing.assert_allclose(Q.T @ Q, np.eye(sys_e.n_channel), atol=1e-14, rtol=0.0)
@@ -444,10 +442,10 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     S_rec_ref = np.zeros_like(S_full)
     V_rec_ref = np.zeros_like(V_full_mid)
     for ref in (1, -1):
-        sys_r = ticc.build_ScattSystem(
-            dressed_sigma, dressed_sigma, two_M=0, lmax=1, reflection_symmetry=ref, potential=sym_pes, reduced_mass=reduced_mass
+        sys_r = ticc.build_system(
+            dressed_sigma, dressed_sigma, M=0, lmax=1, reflection_symmetry=ref, potential=sym_pes, reduced_mass=reduced_mass
         )
-        assert isinstance(sys_r.basis, ticc.FSElectricChannelBasis)
+        assert isinstance(sys_r.basis, ticc.ElectricChannelBasis)
         Q = sys_r.basis.adaptation_matrix()
         assert Q is not None
         V_rec_ref += Q @ build_hamiltonian(sys_r, potential_grid=grid_cs).V(5.5) @ Q.T
@@ -463,17 +461,17 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     total_ch = 0
     for eta in (1, -1):
         for ref in (1, -1):
-            sys_4 = ticc.build_ScattSystem(
+            sys_4 = ticc.build_system(
                 dressed_sigma,
                 dressed_sigma,
-                two_M=0,
+                M=0,
                 lmax=1,
                 molecule_exchange=eta,
                 reflection_symmetry=ref,
                 potential=sym_pes,
                 reduced_mass=reduced_mass,
             )
-            assert isinstance(sys_4.basis, ticc.FSElectricChannelBasis)
+            assert isinstance(sys_4.basis, ticc.ElectricChannelBasis)
             total_ch += sys_4.n_channel
             Q = sys_4.basis.adaptation_matrix()
             assert Q is not None
@@ -491,8 +489,8 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
 
     # 2. Two-open-shell (2Pi + 2Pi) matrix PES: 4-block recombination.
     os_pes = _symmetric_open_shell_pes(pi)
-    sys_os = ticc.build_ScattSystem(dressed_pi, dressed_pi, two_M=0, lmax=1, potential=os_pes, reduced_mass=reduced_mass)
-    assert isinstance(sys_os.basis, ticc.FSElectricChannelBasis)
+    sys_os = ticc.build_system(dressed_pi, dressed_pi, M=0, lmax=1, potential=os_pes, reduced_mass=reduced_mass)
+    assert isinstance(sys_os.basis, ticc.ElectricChannelBasis)
     grid_os = ticc.prepare_potential(sys_os, (5.0, 9.0), (0.025,), n_theta_X=6, n_theta_Y=6, n_phi=8)
     E_os = np.array([float(np.max(sys_os.basis.E_int) + 1.0e-3)])
     res_os = ticc.solve(sys_os, E_os, grid_os, ticc.Propagation(device="cpu"))
@@ -503,17 +501,17 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     S_os_rec = np.zeros_like(res_os.Smat[0])
     for eta in (1, -1):
         for ref in (1, -1):
-            sys_sub = ticc.build_ScattSystem(
+            sys_sub = ticc.build_system(
                 dressed_pi,
                 dressed_pi,
-                two_M=0,
+                M=0,
                 lmax=1,
                 molecule_exchange=eta,
                 reflection_symmetry=ref,
                 potential=os_pes,
                 reduced_mass=reduced_mass,
             )
-            assert isinstance(sys_sub.basis, ticc.FSElectricChannelBasis)
+            assert isinstance(sys_sub.basis, ticc.ElectricChannelBasis)
             Q = sys_sub.basis.adaptation_matrix()
             assert Q is not None
             V_os_rec += Q @ build_hamiltonian(sys_sub, potential_grid=grid_os).V(6.0) @ Q.T
@@ -547,9 +545,9 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     aniso_pes = PESWrapper(
         interaction=lambda R, c: 2.0e-4 * np.exp(-(((R - 6.0) / 0.8) ** 2)) * _anisotropic_scalar_pes(np.cos(c[2]), np.cos(c[3]), c[4])
     )
-    sys_p1 = ticc.build_ScattSystem(dressed_sigma, dressed_pi, two_M=1, lmax=1, potential=aniso_pes, reduced_mass=reduced_mass)
-    sys_m1 = ticc.build_ScattSystem(dressed_sigma, dressed_pi, two_M=-1, lmax=1, potential=aniso_pes, reduced_mass=reduced_mass)
-    assert isinstance(sys_p1.basis, ticc.FSElectricChannelBasis) and isinstance(sys_m1.basis, ticc.FSElectricChannelBasis)
+    sys_p1 = ticc.build_system(dressed_sigma, dressed_pi, M=0.5, lmax=1, potential=aniso_pes, reduced_mass=reduced_mass)
+    sys_m1 = ticc.build_system(dressed_sigma, dressed_pi, M=-0.5, lmax=1, potential=aniso_pes, reduced_mass=reduced_mass)
+    assert isinstance(sys_p1.basis, ticc.ElectricChannelBasis) and isinstance(sys_m1.basis, ticc.ElectricChannelBasis)
     grid_pm = ticc.prepare_potential(sys_p1, (4.0, 9.0), (0.08,), n_theta_X=8, n_theta_Y=8, n_phi=10)
     E_pm = np.array([float(np.max(sys_p1.basis.E_int) + 1.0e-3)])
     res_p1 = ticc.solve(sys_p1, E_pm, grid_pm, ticc.Propagation(device="cpu"))
@@ -563,8 +561,8 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
 
     # 4. Empty symmetry block returns empty ScatteringResult without crashing, and asymmetric quadrature is rejected.
     sig0 = _single_grid_monomer(r0, (0,), 0, 0, rotor)
-    dsig0 = ticc.build_DiatomFSElectricBasis(sig0, _response(r0, 0.2), electric_strength=1.0e-3)
-    sys_empty = ticc.build_ScattSystem(dsig0, dsig0, two_M=0, lmax=0, molecule_exchange=-1, potential=sym_pes, reduced_mass=reduced_mass)
+    dsig0 = ticc.prepare_electric(sig0, _response(r0, 0.2), strength=1.0e-3)
+    sys_empty = ticc.build_system(dsig0, dsig0, M=0, lmax=0, molecule_exchange=-1, potential=sym_pes, reduced_mass=reduced_mass)
     assert sys_empty.n_channel == 0
     grid_empty = ticc.prepare_potential(sys_empty, (4.0, 6.0), (0.2,), n_theta_X=4, n_theta_Y=4, n_phi=6)
     res_empty = ticc.solve(sys_empty, np.array([1.0e-3]), grid_empty, ticc.Propagation(device="cpu"))
@@ -572,16 +570,16 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     assert res_empty.Smat[0].shape == (0, 0)
     with pytest.raises(ValueError):
         ticc.prepare_potential(sys_empty, (4.0, 6.0), (0.2,), n_theta_X=4, n_theta_Y=6, n_phi=6)
-    with pytest.raises(ValueError, match="two_M=0"):
-        ticc.build_ScattSystem(dressed_sigma, dressed_pi, two_M=1, lmax=1, reflection_symmetry=1, potential=aniso_pes, reduced_mass=reduced_mass)
+    with pytest.raises(ValueError, match="M=0"):
+        ticc.build_system(dressed_sigma, dressed_pi, M=0.5, lmax=1, reflection_symmetry=1, potential=aniso_pes, reduced_mass=reduced_mass)
 
 
 def _check_scalar_exchange_validates_archived_pes_in_radial_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check scalar exchange symmetry across all chunks without materializing the archive."""
     monomer = _single_grid_monomer(2.0, (0, 2), 0, 0, FSConstants(B=1.25e-4))
-    dressed = ticc.build_DiatomFSElectricBasis(monomer, electric_strength=0.0)
+    dressed = ticc.prepare_electric(monomer, strength=0.0)
     pes = PESWrapper(interaction=lambda R, c: 1.0e-4 * np.cos(c[2]) * np.cos(c[3]))
-    system = ticc.build_ScattSystem(dressed, dressed, two_M=0, lmax=1, molecule_exchange=1, potential=pes, reduced_mass=2000.0)
+    system = ticc.build_system(dressed, dressed, M=0, lmax=1, molecule_exchange=1, potential=pes, reduced_mass=2000.0)
     grid = ticc.prepare_potential(system, (4.0, 6.0), (0.25,), n_theta_X=4, n_theta_Y=4, n_phi=4)
     expected = build_hamiltonian(system, potential_grid=grid).V(5.5)
     archived = grid.save(tmp_path / "symmetric_scalar.ptg", radial_chunk=2)
@@ -613,8 +611,8 @@ def _check_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
     pi_const = FSConstants(A=0.01, B=rotor.B, gamma=0.0005, P=0.0002, Q=0.0001)
     sigma = _single_grid_monomer(r0, (0, 2), 0, 0, rotor)
     pi = _single_grid_monomer(r0, (1,), 2, 1, pi_const)
-    dressed_sigma = ticc.build_DiatomFSElectricBasis(sigma, _response(r0, 0.25), electric_strength=1.0e-3)
-    dressed_pi = ticc.build_DiatomFSElectricBasis(pi, _response(r0, 0.30), electric_strength=1.0e-3)
+    dressed_sigma = ticc.prepare_electric(sigma, _response(r0, 0.25), strength=1.0e-3)
+    dressed_pi = ticc.prepare_electric(pi, _response(r0, 0.30), strength=1.0e-3)
     cpu_dev = jax.devices("cpu")[0]
     points = np.array([5.0, 6.0, 7.0])
 
@@ -622,9 +620,7 @@ def _check_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
     aniso_pes = PESWrapper(
         interaction=lambda R, c: 2.0e-4 * np.exp(-(((R - 6.0) / 1.0) ** 2)) * _anisotropic_scalar_pes(np.cos(c[2]), np.cos(c[3]), c[4])
     )
-    sys_sc = ticc.build_ScattSystem(
-        dressed_sigma, dressed_sigma, two_M=0, lmax=1, reflection_symmetry=1, potential=aniso_pes, reduced_mass=reduced_mass
-    )
+    sys_sc = ticc.build_system(dressed_sigma, dressed_sigma, M=0, lmax=1, reflection_symmetry=1, potential=aniso_pes, reduced_mass=reduced_mass)
     grid_sc = ticc.prepare_potential(sys_sc, (5.0, 7.0), (0.5,), n_theta_X=6, n_theta_Y=6, n_phi=8)
     ham_sc = build_hamiltonian(sys_sc, potential_grid=grid_sc)
     assert ham_sc.device_block_interaction is not None
@@ -638,7 +634,7 @@ def _check_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
 
     # Open-shell 4x4 matrix PES with molecule_exchange=+1 and tight device workspace chunking.
     os_pes = _symmetric_open_shell_pes(pi)
-    sys_os = ticc.build_ScattSystem(dressed_pi, dressed_pi, two_M=0, lmax=1, molecule_exchange=1, potential=os_pes, reduced_mass=reduced_mass)
+    sys_os = ticc.build_system(dressed_pi, dressed_pi, M=0, lmax=1, molecule_exchange=1, potential=os_pes, reduced_mass=reduced_mass)
     grid_os = ticc.prepare_potential(sys_os, (5.0, 7.0), (0.5,), n_theta_X=6, n_theta_Y=6, n_phi=8)
     ham_os = build_hamiltonian(sys_os, potential_grid=grid_os)
     assert ham_os.device_block_interaction is not None
@@ -653,9 +649,9 @@ def _check_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
     # Multi-vibrational open-shell PES (n_rad > 1 with angular q_size > 1) on GPU device path.
     vib2 = VibPODVR(np.array([1.8, 2.2]), np.array([0.0, 0.01]), np.eye(2))
     pi_vib2 = build_spin_monomer(build_diatom_fs_basis(vib2, (1,), 2, 1, pi_const))
-    dressed_pi_vib2 = ticc.build_DiatomFSElectricBasis(pi_vib2, _response(r0, 0.30), electric_strength=1.0e-3)
+    dressed_pi_vib2 = ticc.prepare_electric(pi_vib2, _response(r0, 0.30), strength=1.0e-3)
     os_pes_vib2 = _symmetric_open_shell_pes(pi_vib2)
-    sys_v2 = ticc.build_ScattSystem(dressed_pi_vib2, dressed_pi_vib2, two_M=0, lmax=0, potential=os_pes_vib2, reduced_mass=reduced_mass)
+    sys_v2 = ticc.build_system(dressed_pi_vib2, dressed_pi_vib2, M=0, lmax=0, potential=os_pes_vib2, reduced_mass=reduced_mass)
     grid_v2 = ticc.prepare_potential(sys_v2, (5.0, 7.0), (0.5,), n_theta_X=4, n_theta_Y=4, n_phi=6)
     ham_v2 = build_hamiltonian(sys_v2, potential_grid=grid_v2)
     assert ham_v2.device_block_interaction is not None
@@ -664,9 +660,9 @@ def _check_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
     np.testing.assert_allclose(np.asarray(vd_dev_v2), ham_v2.V(points), atol=1e-12, rtol=0.0)
 
     # Genuine complex matrix PES preserves complex128 on GPU device path and matches CPU.
-    spins = allowed_total_spins(pi.two_S, pi.two_S)
+    spins = allowed_total_spins(pi.S, pi.S)
     orbitals = orbital_product_states(pi, pi)
-    mirror = [orbitals.index(type(o)(-o.two_a_X, -o.two_a_Y)) for o in orbitals]
+    mirror = [orbitals.index(type(o)(-o.a_X, -o.a_Y)) for o in orbitals]
     n_orb = len(orbitals)
     rng = np.random.default_rng(11)
     rand_o = rng.normal(size=(n_orb, n_orb)) + 1.0j * rng.normal(size=(n_orb, n_orb))
@@ -679,8 +675,8 @@ def _check_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
         W = 1.0e-4 * ((np.sin(coords[2]) * np.cos(phi))[:, None, None] * even_o + (np.sin(coords[3]) * np.sin(phi))[:, None, None] * odd_o)
         return np.stack([(1.0 + 0.2 * s) * W for s in spins], axis=1)
 
-    sys_cx = ticc.build_ScattSystem(
-        dressed_pi, dressed_pi, two_M=2, lmax=0, potential=SpinResolvedPES(complex_dev_pes, spins, orbitals), reduced_mass=reduced_mass
+    sys_cx = ticc.build_system(
+        dressed_pi, dressed_pi, M=1, lmax=0, potential=SpinResolvedPES(complex_dev_pes, spins, orbitals), reduced_mass=reduced_mass
     )
     ham_cx = build_hamiltonian(sys_cx, n_theta_X=6, n_theta_Y=6, n_phi=10)
     assert ham_cx.device_block_interaction is not None
@@ -694,13 +690,13 @@ def _check_stage4_jax_device_path_and_multi_energy_logd_init() -> None:
     energies = np.array([1.0e-4, 5.0e-4, 1.5e-3])
     W_batch = W0[None, :, :] - 2.0 * reduced_mass * energies[:, None, None] * np.eye(W0.shape[0])
     np.testing.assert_allclose(
-        np.asarray(initialize_logD_energies(W0, energies, reduced_mass, mode="inelastic", adiabatic=True)),
-        np.asarray(initialize_logD_inelastic(W_batch, adiabatic=True)),
+        np.asarray(initialize_logD_energies(W0, energies, reduced_mass, boundary="adiabatic")),
+        np.asarray(initialize_logD_inelastic(W_batch)),
         atol=1e-13,
         rtol=0.0,
     )
     np.testing.assert_allclose(
-        np.asarray(initialize_logD_energies(W0, energies, reduced_mass, mode="capture")),
+        np.asarray(initialize_logD_energies(W0, energies, reduced_mass, boundary="capture")),
         np.asarray(initialize_logD_capture(W_batch)),
         atol=1e-13,
         rtol=0.0,
@@ -715,7 +711,7 @@ def _check_stage4_toml_symmetry_and_optional_zero_response(tmp_path: Path) -> No
 type = "AB+CD_electric"
 diatom_X = ["H", "H"]
 diatom_Y = ["H", "H"]
-two_M = 0
+M = 0
 lmax = 1
 molecule_exchange = 1
 reflection_symmetry = 1
@@ -734,19 +730,20 @@ n_podvr = 2
 vmax = 0
 
 [spin.diatom_X]
-two_lambda_abs = 0
-two_S = 0
-two_jmax = 2
+Lambda = 0
+S = 0
+jmax = 1
 constants = { unit = "cm-1", B = 60.853 }
 
 [spin.diatom_Y]
-two_lambda_abs = 0
-two_S = 0
-two_jmax = 2
+Lambda = 0
+S = 0
+jmax = 1
 constants = { unit = "cm-1", B = 60.853 }
 
 [electric]
-strength_au = 1.0e-3
+unit = "au"
+strength = 1.0e-3
 
 [quadrature]
 n_theta_X = 4
@@ -758,13 +755,12 @@ E_X_cut_cm = 1000.0
 E_Y_cut_cm = 1000.0
 
 [potential_grid]
-radial_boundaries = [4.0, 8.0]
-radial_half_steps = [0.2]
+boundaries = [4.0, 8.0]
+half_steps = [0.2]
 processes = 1
 
 [propagation]
-mode = "inelastic"
-inelastic_boundary = "adiabatic"
+boundary = "adiabatic"
 device = "cpu"
 """
     )
@@ -778,7 +774,7 @@ device = "cpu"
     pes = PESWrapper(interaction=sym_interaction, monomer_X=monomer_potential, monomer_Y=monomer_potential)
     result = ticc.run(input_toml, pes=pes)
     assert isinstance(result, ticc.ScatteringResult)
-    assert isinstance(result.basis, ticc.FSElectricChannelBasis)
+    assert isinstance(result.basis, ticc.ElectricChannelBasis)
     assert result.basis.molecule_exchange == 1
     assert result.basis.reflection_symmetry == 1
     ch_text = ticc.report.channels(result.basis)
@@ -787,21 +783,21 @@ device = "cpu"
     assert "molecule_exchange=+1" in s_text and "reflection_symmetry=+1" in s_text
 
     valid_input = input_toml.read_text()
-    kv_input = valid_input.replace("strength_au = 1.0e-3", "strength_kv_cm = 5142.20675112")
+    kv_input = valid_input.replace('unit = "au"\nstrength = 1.0e-3', 'unit = "kV/cm"\nstrength = 5142.20675112')
     input_toml.write_text(kv_input)
     kv_result = ticc.run(input_toml, pes=pes)
-    assert isinstance(kv_result, ticc.ScatteringResult) and isinstance(kv_result.basis, ticc.FSElectricChannelBasis)
+    assert isinstance(kv_result, ticc.ScatteringResult) and isinstance(kv_result.basis, ticc.ElectricChannelBasis)
     assert kv_result.basis.monomer_X.electric_strength == pytest.approx(1.0e-3)
     assert kv_result.basis.monomer_Y.electric_strength == pytest.approx(1.0e-3)
     np.testing.assert_allclose(kv_result.Smat[0], result.Smat[0], atol=1e-14, rtol=0.0)
 
-    for invalid in ("", "strength_au = 1.0e-3\nstrength_kv_cm = 5142.20675112"):
-        input_toml.write_text(valid_input.replace("strength_au = 1.0e-3", invalid))
-        with pytest.raises(ValueError, match="Specify exactly one.*strength_au.*strength_kv_cm"):
+    for invalid in ("", "strength = 1.0e-3\nstrengths = [1.0e-3]"):
+        input_toml.write_text(valid_input.replace("strength = 1.0e-3", invalid))
+        with pytest.raises(ValueError, match="Specify exactly one.*strength.*strengths"):
             ticc.run(input_toml, pes=pes)
 
     for key, original, invalid in (
-        ("two_M", 0, "0.9"),
+        ("M", 0, "0.9"),
         ("lmax", 1, "1.9"),
         ("molecule_exchange", 1, '"1"'),
         ("reflection_symmetry", 1, "true"),

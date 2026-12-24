@@ -21,7 +21,7 @@ from pyticc.spin.atom import AtomFSBasis, atomic_reduced_element
 from pyticc.spin.channel import SpinChannelBasis, validate_channel_indices
 from pyticc.spin.diatom import DiatomFSBasis, rovibronic_reduced_element
 from pyticc.spin.interactions import DD_ELE_NUC_COEFF, DDMonomer, EleNucDD
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.monomer import Monomer
 from pyticc.spin.nuclear import nuclear_reduced_element, w3, w6
 
 
@@ -124,14 +124,14 @@ class EleNucDDBasis:
         return out
 
 
-def _source_has_moment(monomer: SpinMonomerBasis, model: DDMonomer) -> bool:
+def _source_has_moment(monomer: Monomer, model: DDMonomer) -> bool:
     if isinstance(monomer.fs, AtomFSBasis):
         return bool(model.ele_g_spin * monomer.fs.two_S != 0.0 or model.ele_g_orb * monomer.fs.two_L != 0.0)
     assert isinstance(monomer.fs, DiatomFSBasis)
     return bool(model.ele_g_spin * monomer.fs.two_S != 0.0 or model.ele_g_orb * monomer.fs.two_lambda_abs != 0.0)
 
 
-def _target_has_nuclear_moment(monomer: SpinMonomerBasis, model: DDMonomer) -> bool:
+def _target_has_nuclear_moment(monomer: Monomer, model: DDMonomer) -> bool:
     if monomer.nuclear is None:
         return False
     return any(g * s != 0.0 for g, s in zip(model.nuc_g, monomer.nuclear.two_spins, strict=True))
@@ -157,7 +157,7 @@ def prepare(basis: SpinChannelBasis, interaction: EleNucDD) -> EleNucDDBasis:
     source_basis = basis if basis.exchange is None else replace(basis, channels=basis.exchange.source_channels, exchange=None)
     n_source = len(source_basis)
     max_offset = 0.0
-    signed_K_list = [dict(source_basis.signed_K_components(idx)) for idx in range(n_source)]
+    signed_K_list = [dict(source_basis.signed_two_K_components(idx)) for idx in range(n_source)]
 
     # Group source channel positions by conserved two_K
     source_by_K: dict[int, list[int]] = {}
@@ -372,7 +372,7 @@ def prepare(basis: SpinChannelBasis, interaction: EleNucDD) -> EleNucDDBasis:
 class MonomerFactors:
     """Per-preparation caches of analytic electronic and nuclear-site tensors (atom or diatom)."""
 
-    monomer: SpinMonomerBasis
+    monomer: Monomer
     magnetic: DDMonomer
     direction: int = 1
 
@@ -443,9 +443,9 @@ class MonomerFactors:
             for site, (g, fraction) in enumerate(zip(self.magnetic.nuc_g, self.magnetic.site_fractions, strict=True), 1)
         )
 
-    def _radial(self, vp: int, v: int, n: int) -> float:
-        vib = self.monomer.vib
-        return float(np.dot(vib.wavefunctions[:, vp] * vib.grids**n, vib.wavefunctions[:, v]))
+    def _radial(self, vp: int, jp: int, v: int, j: int, n: int) -> float:
+        fs = self.monomer.fs
+        return float(np.dot(fs.radial_two_j(vp, jp) * self.monomer.vib.grids**n, fs.radial_two_j(v, j)))
 
     def _primitive(self, jp: int, two_Ip: int, fp: int, mp: int, j: int, two_I: int, f: int, m: int, omega: int, p: int) -> tuple[float, ...]:
         result: list[float] = []
@@ -518,7 +518,7 @@ class MonomerFactors:
                     result.extend([0.0] * (len(coeff) - len(result)))
                 for n, value in enumerate(coeff):
                     if value != 0.0:
-                        result[n] += float(cp * c) * value * self._radial(sp_s.v, s.v, n)
+                        result[n] += float(cp * c) * value * self._radial(sp_s.v, sp_s.two_j, s.v, s.two_j, n)
         return tuple(result) if result else (0.0,)
 
 

@@ -14,7 +14,7 @@ from pyticc.spin.monomer import build_spin_monomer, prepare_atom
 from pyticc.spin.nuclear import NuclearSpinSpec
 
 
-def _oh_monomer(two_j_values: tuple[int, ...] = (1, 3), *, hfs: bool = True) -> ticc.SpinMonomerBasis:
+def _oh_monomer(two_j_values: tuple[int, ...] = (1, 3), *, hfs: bool = True) -> ticc.Monomer:
     grid = 1.8
     mass = 1000.0
     vib = VibPODVR(np.array([grid]), np.array([0.0]), np.ones((1, 1)))
@@ -28,10 +28,10 @@ def _oh_monomer(two_j_values: tuple[int, ...] = (1, 3), *, hfs: bool = True) -> 
     )
     fs = build_diatom_fs_basis(vib, two_j_values, 2, 1, constants)
     hfs_constants = HFSConstants(fermi=(0.001, 0.0), orbital=(0.002, 0.0)) if hfs else None
-    return build_spin_monomer(fs, nuclear=NuclearSpinSpec((1, 0)), hfs_constants=hfs_constants)
+    return build_spin_monomer(fs, nuclear=NuclearSpinSpec((0.5, 0.0)), hfs_constants=hfs_constants)
 
 
-def _open_atom() -> ticc.SpinMonomerBasis:
+def _open_atom() -> ticc.Monomer:
     return prepare_atom(
         two_L=2,
         two_S=2,
@@ -39,7 +39,7 @@ def _open_atom() -> ticc.SpinMonomerBasis:
         two_j_levels=(0, 2),
         level_energies=[0.0, 0.01],
         unit="au",
-        nuclear=NuclearSpinSpec((2,)),
+        nuclear=NuclearSpinSpec((1.0,)),
         hfs_constants=ticc.AtomHFSConstants(orbital=2.0e-4, fermi=1.5e-4),
         energy_zero=0.0,
     )
@@ -58,8 +58,8 @@ def _dressed_pair(field: float = 1.0e-4):
         g_r_e_prime=0.44,
         g_I=(5.58569, 0.0),
     )
-    bx = ticc.build_SpinMagneticMonomerBasis(mon_x, zx, magnetic_strength=field)
-    by = ticc.build_SpinMagneticMonomerBasis(mon_y, zy, magnetic_strength=field)
+    bx = ticc.prepare_magnetic(mon_x, zx, strength=field)
+    by = ticc.prepare_magnetic(mon_y, zy, strength=field)
     return mon_x, mon_y, zx, zy, bx, by
 
 
@@ -77,9 +77,9 @@ def _check_magnetic_transform_orthogonality_parity_and_pruning() -> None:
     mon_x, mon_y, zx, zy, bx, by = _dressed_pair(1.0e-4)
     fields = []
     for field in (0.0, 1.0e-4):
-        dressed_x = ticc.build_SpinMagneticMonomerBasis(mon_x, zx, magnetic_strength=field)
-        dressed_y = ticc.build_SpinMagneticMonomerBasis(mon_y, zy, magnetic_strength=field)
-        channels = ticc.build_SpinMagneticChannels(dressed_x, dressed_y, two_M=0, system_parity=1, lmax=1)
+        dressed_x = ticc.prepare_magnetic(mon_x, zx, strength=field)
+        dressed_y = ticc.prepare_magnetic(mon_y, zy, strength=field)
+        channels = ticc.spin.build_magnetic_channels(dressed_x, dressed_y, two_M=0, system_parity=1, lmax=1)
         fields.append((field, dressed_x, dressed_y, channels))
     _, _, _, channels = fields[1]
     transform = ticc.build_magnetic_transform(mon_x, mon_y, channels)
@@ -94,7 +94,7 @@ def _check_magnetic_transform_orthogonality_parity_and_pruning() -> None:
     dressed_x, dressed_y = fields[1][1], fields[1][2]
     cut_x = float(np.sort(dressed_x.relative_energies(0, 1))[1])
     cut_y = float(np.sort(dressed_y.relative_energies(0, 1))[0])
-    cut_channels = ticc.build_SpinMagneticChannels(dressed_x, dressed_y, two_M=0, system_parity=1, lmax=1, E_X_cut=cut_x, E_Y_cut=cut_y)
+    cut_channels = ticc.spin.build_magnetic_channels(dressed_x, dressed_y, two_M=0, system_parity=1, lmax=1, E_X_cut=cut_x, E_Y_cut=cut_y)
     cut_transform = ticc.build_magnetic_transform(mon_x, mon_y, cut_channels)
     assert 0 < cut_transform.n_channel < channels.n_channel
     np.testing.assert_allclose(cut_transform.U.T @ cut_transform.U, np.eye(cut_channels.n_channel), atol=1e-14, rtol=0.0)
@@ -108,9 +108,9 @@ def _check_magnetic_shared_coupled_plan_cpu_and_device_consistency() -> None:
     transforms = []
     fields = (0.0, 5.0e-5, 1.0e-4)
     for field in fields:
-        bx = ticc.build_SpinMagneticMonomerBasis(mon_x, zx, magnetic_strength=field)
-        by = ticc.build_SpinMagneticMonomerBasis(mon_y, zy, magnetic_strength=field)
-        channels = ticc.build_SpinMagneticChannels(bx, by, two_M=0, system_parity=1, lmax=1)
+        bx = ticc.prepare_magnetic(mon_x, zx, strength=field)
+        by = ticc.prepare_magnetic(mon_y, zy, strength=field)
+        channels = ticc.spin.build_magnetic_channels(bx, by, two_M=0, system_parity=1, lmax=1)
         transforms.append(ticc.build_magnetic_transform(mon_x, mon_y, channels))
     pes = PESWrapper(interaction=_bbased_scalar_interaction())
     bf_vbasis = ticc.prepare_field_bf_vbasis(transforms, pes, n_theta=8)

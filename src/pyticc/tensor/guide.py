@@ -51,6 +51,8 @@ def examples(key: str) -> list[tuple[str, str]]:
         rows.append(("Nuclear spin on X with electron spin on Y", "b(R)*dot(I1_X,S_Y)"))
     if key == "atom_diatom_fs":
         rows.append(("Local spin–orbit surface", "g(R,r,theta)*l_Y[0]*S_Y[0]"))
+    if PAIRS[key] == ("diatom", "diatom"):
+        rows.append(("Electric dipoles", "-sqrt(6)*d(R)*dot(C(2,R),T(2,mu_X,mu_Y))"))
     rows.append(("Electron magnetic dipoles", "-sqrt(6)*d(R)*dot(C(2,R),T(2,S_X,S_Y))"))
     return rows
 
@@ -106,6 +108,7 @@ def _overview() -> list[str | _Table]:
         "Choose a monomer basis for an internal energy term or a pair basis for an interaction. "
         "FS means fine structure. HFS includes nuclear spin and hyperfine structure.",
         monomers,
+        'Axial fields: derive("Electric", "-mu*E*C(1)") or derive("Magnetic", "g*B*Sz"). Pass bound terms as field_terms.',
         "X is the first collision partner and Y the second. S_Y acts on the electron spin of Y. L is the relative orbital angular momentum.",
         pairs,
         "Pair channels have fixed total J and parity. Use HFS even if only one partner includes nuclear spin. DiatomAtom uses the Python API.",

@@ -39,7 +39,7 @@ class RadialSector:
 
 
 # ----------------------------------------------------------------------------------------
-def build_radial_sectors(radial_boundaries: ArrayLike, radial_half_steps: ArrayLike) -> tuple[RadialSector, ...]:
+def build_radial_sectors(boundaries: ArrayLike, half_steps: ArrayLike) -> tuple[RadialSector, ...]:
     """
     Build propagation sectors over any number of radial intervals.
 
@@ -47,21 +47,21 @@ def build_radial_sectors(radial_boundaries: ArrayLike, radial_half_steps: ArrayL
     The final sector is shortened when needed to end exactly at its breakpoint.
 
     Inputs:
-        radial_boundaries: ArrayLike - increasing interval boundaries with shape
+        boundaries: ArrayLike - increasing interval boundaries with shape
             (n_interval + 1,) in atomic units
-        radial_half_steps: ArrayLike - nominal a-to-c half-step for each interval,
+        half_steps: ArrayLike - nominal a-to-c half-step for each interval,
             shape (n_interval,)
 
     Returns:
         sectors: tuple[RadialSector, ...] - contiguous propagation sectors
     """
-    boundaries = np.asarray(radial_boundaries, dtype=np.float64)
-    half_step_values = np.asarray(radial_half_steps, dtype=np.float64)
+    boundary_values = np.asarray(boundaries, dtype=np.float64)
+    half_step_values = np.asarray(half_steps, dtype=np.float64)
 
-    if boundaries.ndim != 1 or half_step_values.ndim != 1 or boundaries.size != half_step_values.size + 1:
+    if boundary_values.ndim != 1 or half_step_values.ndim != 1 or boundary_values.size != half_step_values.size + 1:
         message = (
-            "radial_boundaries and radial_half_steps must be one-dimensional with sizes N+1 and N, "
-            f"but got {boundaries.shape} and {half_step_values.shape}"
+            "boundaries and half_steps must be one-dimensional with sizes N+1 and N, "
+            f"but got {boundary_values.shape} and {half_step_values.shape}"
         )
         logger.error(message)
         raise ValueError(message)
@@ -69,13 +69,13 @@ def build_radial_sectors(radial_boundaries: ArrayLike, radial_half_steps: ArrayL
         message = "At least one radial interval is required"
         logger.error(message)
         raise ValueError(message)
-    if not np.all(np.diff(boundaries) > 0.0):
-        message = "radial_boundaries must be strictly increasing"
+    if not np.all(np.diff(boundary_values) > 0.0):
+        message = "boundaries must be strictly increasing"
         logger.error(message)
         raise ValueError(message)
 
     sectors: list[RadialSector] = []
-    for interval_start, interval_end, radial_half_step in zip(boundaries[:-1], boundaries[1:], half_step_values, strict=True):
+    for interval_start, interval_end, radial_half_step in zip(boundary_values[:-1], boundary_values[1:], half_step_values, strict=True):
         interval_start = float(interval_start)
         interval_end = float(interval_end)
         sector_width = 2.0 * float(radial_half_step)
@@ -98,7 +98,7 @@ def iter_radial_windows(
     n_grid: int,
     n_channel: int,
     n_energy: int,
-    memory_limit_mb: float,
+    memory_mb: float,
     state_matrix_elements: int | None = None,
     matrix_elements_per_point: int | None = None,
     state_itemsize: int = 8,
@@ -122,7 +122,7 @@ def iter_radial_windows(
         n_grid: int - number of internal PES grid points per R
         n_channel: int - largest channel count propagated at once
         n_energy: int - number of total energies propagated together
-        memory_limit_mb: float - target transient-memory limit in MiB
+        memory_mb: float - target transient-memory limit in MiB
         state_matrix_elements: int | None - sum of n_channel_block**2 for all
             simultaneously resident propagation states
         matrix_elements_per_point: int | None - sum of block matrix elements
@@ -140,7 +140,7 @@ def iter_radial_windows(
         n_grid=n_grid,
         n_channel=n_channel,
         n_energy=n_energy,
-        memory_limit_mb=memory_limit_mb,
+        memory_mb=memory_mb,
         state_matrix_elements=state_matrix_elements,
         matrix_elements_per_point=matrix_elements_per_point,
         state_itemsize=state_itemsize,
@@ -165,7 +165,7 @@ def radial_window_size(
     n_grid: int,
     n_channel: int,
     n_energy: int,
-    memory_limit_mb: float,
+    memory_mb: float,
     state_matrix_elements: int | None = None,
     matrix_elements_per_point: int | None = None,
     state_itemsize: int = 8,
@@ -178,7 +178,7 @@ def radial_window_size(
         n_grid: int - internal PES values per radial point
         n_channel: int - largest simultaneous channel block
         n_energy: int - total-energy count
-        memory_limit_mb: float - transient-memory target in MiB
+        memory_mb: float - transient-memory target in MiB
         state_matrix_elements: int | None - sum of resident block sizes squared
         matrix_elements_per_point: int | None - simultaneous interaction/W
             elements per radial point; defaults to n_channel**2
@@ -200,7 +200,7 @@ def radial_window_size(
     point_elements = largest_matrix if matrix_elements_per_point is None else matrix_elements_per_point
     if resident_elements < 1 or point_elements < 1 or state_itemsize < 1 or matrix_itemsize < 1:
         raise ValueError("Matrix element counts must be positive")
-    budget = int(memory_limit_mb * _MEBIBYTE)
+    budget = int(memory_mb * _MEBIBYTE)
     resident_bytes = 4 * state_itemsize * n_energy * resident_elements
     initial_point_bytes = 8 * n_grid + 3 * matrix_itemsize * point_elements
     sector_bytes = 16 * n_grid + 16 * matrix_itemsize * point_elements

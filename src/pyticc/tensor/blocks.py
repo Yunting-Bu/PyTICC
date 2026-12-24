@@ -17,7 +17,7 @@ from pyticc.basis.angle import clebsch_gordan_half
 from pyticc.spin.atom import AtomFSBasis, AtomicTensor, atomic_reduced_element
 from pyticc.spin.channel import ExchangeAdaptation, SpinChannelBasis
 from pyticc.spin.diatom import DiatomFSBasis, FSState, RovibronicTensor, build_primitive_states, rovibronic_reduced_element
-from pyticc.spin.monomer import SpinCoupledState, SpinMonomerBasis
+from pyticc.spin.monomer import Monomer, SpinCoupledState
 from pyticc.spin.nuclear import NuclearSpinSpec, nuclear_reduced_element, scalar_coupling_element, w6
 
 from .algebra import Word
@@ -224,7 +224,7 @@ def _recouple(ap: int, bp: int, fp: int, a: int, b: int, f: int, k: int, second:
     return (-1.0) ** (phase // 2 + k) * sqrt((fp + 1) * (f + 1)) * six
 
 
-def _channel_elements(mon: SpinMonomerBasis):
+def _channel_elements(mon: Monomer):
     """Recouple a monomer operator into normalized eigenstates of its (v,f,parity) block."""
     fs, nuclear = mon.fs, mon.nuclear
     element = _reduced_evaluator(fs)
@@ -306,6 +306,13 @@ def channel_block(basis: SpinChannelBasis, quadrature: "AngularQuadrature | None
 
             if quadrature is None:
                 raise ValueError("C(2,R) requires angular quadrature")
+            if b == "dipole_pair":
+                from pyticc.matrix.interaction.spin_kernels import contract_spin_vbasis, prepare_spin_vbasis
+
+                scalar_basis = vbasis if vbasis is not None and vbasis.scalar else prepare_spin_vbasis(basis, quadrature)
+                tx, ty, phi = np.meshgrid(quadrature.theta_X, quadrature.theta_Y, quadrature.phi, indexing="ij", sparse=True)
+                angular = (2 * np.cos(tx) * np.cos(ty) - np.sin(tx) * np.sin(ty) * np.cos(phi)) / sqrt(6)
+                return contract_spin_vbasis(scalar_basis, np.broadcast_to(angular, scalar_basis.grid_shape)).real
             return -dd_ele_ele_matrix(basis, quadrature, vbasis=vbasis) / sqrt(6)
         for name in (a, b):
             if name[2:] in NUCLEAR and not (X if name.startswith("X.") else Y).has_nuclear_spin:

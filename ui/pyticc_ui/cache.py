@@ -76,7 +76,7 @@ def fingerprint(project: Project, monomers: dict[str, Any] | None = None) -> str
                         paths.add(path.resolve())
     for side in ("X", "Y"):
         section = project.sections.get(f"monomer_{side}", {})
-        for key in ("constants", "hfs_constants", "response"):
+        for key in ("constants", "hfs_constants", "response", "zeeman"):
             if key in section and not section[key].lstrip().startswith("{") and project.path(section[key]).is_file():
                 paths.add(project.path(section[key]))
         potential = section.get("potential", "")
@@ -84,6 +84,27 @@ def fingerprint(project: Project, monomers: dict[str, Any] | None = None) -> str
             path = project.path(potential.rpartition(":")[0])
             if path.is_file():
                 paths.add(path)
+    if project.system.endswith(("_electric", "_magnetic", "_fine_structure", "_both_fs", "_hyperfine")):
+        from .monomers import plugin_entries
+
+        controls = [
+            project.get("channels", "interaction_plugins"),
+            project.get("monomer_X", "field_plugins"),
+            project.get("monomer_X", "spin_plugins"),
+        ]
+        if not literal(project.get("monomer_Y", "reuse_X").strip() or "False"):
+            controls.extend([project.get("monomer_Y", "field_plugins"), project.get("monomer_Y", "spin_plugins")])
+        for control in controls:
+            for entry in plugin_entries(control):
+                if not entry.get("enabled", True):
+                    continue
+                directory = project.path(entry["path"])
+                paths.update((directory / "plugin.toml", directory / "kernel.py"))
+                if "parameters_csv" in entry:
+                    paths.add(project.path(entry["parameters_csv"]))
+                for value in entry.get("parameters", {}).values():
+                    if isinstance(value, str) and ":" in value:
+                        paths.add(project.path(value.rsplit(":", 1)[0]))
     for name in literal(project.get("pes", "data_files").strip() or "[]"):
         path = project.path(str(name))
         if not path.is_file():

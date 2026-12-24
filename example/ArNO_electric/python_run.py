@@ -26,32 +26,32 @@ def run() -> ticc.ScatteringResult:
 
         # Prepare the monomers.
         Ar = ticc.prepare_atom()
-        NO = ticc.prepare_diatom_monomer(
+        NO = ticc.prepare_diatom(
             potential=pes.monomer_Y,
             r=(1.7, 3.2),
             n_dvr=80,
             n_podvr=5,
             vmax=0,
             mass=ticc.reduced_mass(mass1=m_N, mass2=m_O),
-            two_jmax=5,
-            two_lambda_abs=2,
-            two_S=1,
+            jmax=2.5,
+            Lambda=1,
+            S=0.5,
             constants=ROOT / "parameter/constant_2Pi_NO.csv",
         )
 
         # Dress the monomers in the electric field.
-        NO_field = ticc.build_DiatomFSElectricBasis(
+        NO_field = ticc.prepare_electric(
             monomer=NO,
-            electric_strength=FIELD,
-            electric_strength_unit="kV/cm",
+            strength=FIELD,
+            unit="kV/cm",
             unit_dipoles=np.array([[MU_00]]),
         )
 
         # Build the scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=Ar,
             monomer_Y=NO_field,
-            two_M=1,
+            M=0.5,
             lmax=4,
             potential=pes,
             reduced_mass=ticc.reduced_mass(mass1=m_Ar, mass2=m_N + m_O),
@@ -67,10 +67,10 @@ def run() -> ticc.ScatteringResult:
 
         # Propagate and match the scattering solutions.
         return ticc.solve(
-            problem=system,
+            system=system,
             Etot=ENERGY * ticc.CM2AU,
             potential_grid=grid,
-            propagation=ticc.Propagation(device="cpu", inelastic_boundary="adiabatic"),
+            propagation=ticc.Propagation(device="cpu", boundary="adiabatic"),
         )
 
 
@@ -89,13 +89,13 @@ if __name__ == "__main__":
         labels = [
             f"{side}_{key}"
             for side in ("in", "out")
-            for key in ("alpha", "two_m", "L", "m_L", "threshold_cm")
+            for key in ("alpha", "m", "L", "m_L", "threshold_cm")
         ]
-        writer.writerow(["field_kV_cm", "energy_cm", "two_M", *labels, "S_re", "S_im"])
+        writer.writerow(["field_kV_cm", "energy_cm", "M", *labels, "S_re", "S_im"])
         for energy, opened, s in zip(ENERGY, result.open_channel_indices, result.Smat, strict=True):
             states = [
-                (c.alpha_Y, c.two_m_Y, c.l, c.m_l, c.E_int * ticc.AU2CM)
+                (c.alpha_Y, c.m_Y, c.l, c.m_l, c.E_int * ticc.AU2CM)
                 for c in (result.basis[i] for i in opened)
             ]
             for i, j in np.ndindex(s.shape):
-                writer.writerow((FIELD, energy, 1, *states[j], *states[i], s[i, j].real, s[i, j].imag))
+                writer.writerow((FIELD, energy, result.basis.M, *states[j], *states[i], s[i, j].real, s[i, j].imag))

@@ -93,7 +93,7 @@ def prepare_spin_vbasis(
     assert orbital_states is not None
     spins = tuple(int(s) for s in two_total_spins)
     orbitals = tuple(orbital_states)
-    expected_spins = allowed_total_spins(mon_X.two_S, mon_Y.two_S)
+    expected_spins = tuple(int(2 * s) for s in allowed_total_spins(mon_X.S, mon_Y.S))
     expected_orbitals = orbital_product_states(mon_X, mon_Y)
     if len(spins) != len(expected_spins) or set(spins) != set(expected_spins):
         raise ValueError(f"PES requires all allowed total spins {expected_spins} exactly once")

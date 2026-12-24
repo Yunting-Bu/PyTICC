@@ -69,7 +69,7 @@ class ChannelContext:
 
 def _projection(op: Operator, basis: SpinVBasis, quad: AngularQuadrature) -> Projection:
     mon = basis.basis.monomer_Y
-    labels = [(a, s) for a in mon.orbital_projections for s in range(-mon.two_S, mon.two_S + 1, 2)]
+    labels = [(a, s) for a in mon.two_orbital_projections for s in range(-mon.two_S, mon.two_S + 1, 2)]
 
     def local(name: str, kind: str) -> Matrix:
         if name != "local" or kind not in ("identity", "lambda_sigma"):

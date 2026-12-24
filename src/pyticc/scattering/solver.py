@@ -22,15 +22,15 @@ from pyticc.scattering.model import get_scattering_model
 from pyticc.scattering.potential import PotentialGrid
 from pyticc.scattering.reactive.delves import DelvesHamiltonian
 from pyticc.spin.channel import SpinChannelBasis
-from pyticc.spin.electric_channel import FSElectricChannelBasis
-from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
+from pyticc.spin.magnetic_channel import MagneticChannelBasis
 from pyticc.system import Approx, ScatteringType, ScattSystem
 
 
 # ----------------------------------------------------------------------------------------
 @overload
 def solve(
-    problem: ScattSystem,
+    system: ScattSystem,
     Etot: EnergyInput,
     potential_grid: PotentialGrid,
     propagation: Propagation,
@@ -40,7 +40,7 @@ def solve(
 # ----------------------------------------------------------------------------------------
 @overload
 def solve(
-    problem: ScattHamiltonian,
+    system: ScattHamiltonian,
     Etot: EnergyInput,
     potential_grid: Sequence[RadialSector],
     propagation: Propagation,
@@ -50,7 +50,7 @@ def solve(
 # ----------------------------------------------------------------------------------------
 @overload
 def solve(
-    problem: DelvesHamiltonian,
+    system: DelvesHamiltonian,
     Etot: EnergyInput,
     potential_grid: Sequence[RadialSector],
     propagation: Propagation,
@@ -59,7 +59,7 @@ def solve(
 
 # ----------------------------------------------------------------------------------------
 def solve(
-    problem: ScattSystem | ScattHamiltonian | DelvesHamiltonian,
+    system: ScattSystem | ScattHamiltonian | DelvesHamiltonian,
     Etot: EnergyInput,
     potential_grid: PotentialGrid | Sequence[RadialSector],
     propagation: Propagation,
@@ -67,7 +67,7 @@ def solve(
     """Build, propagate, and match one scattering problem.
 
     Inputs:
-        problem: ScattSystem | ScattHamiltonian | DelvesHamiltonian - prepared
+        system: ScattSystem | ScattHamiltonian | DelvesHamiltonian - prepared
             fixed-arrangement system or low-level Hamiltonian
         Etot: EnergyInput - total energies in atomic units
         potential_grid: PotentialGrid | Sequence[RadialSector] - precomputed
@@ -79,15 +79,15 @@ def solve(
             ReactiveScatteringResult - matched fixed-arrangement,
             coupled-states, or reactive result
     """
-    if isinstance(problem, ScattSystem):
+    if isinstance(system, ScattSystem):
         if not isinstance(potential_grid, PotentialGrid):
             message = "A ScattSystem solve requires a PotentialGrid"
             logger.error(message)
             raise TypeError(message)
-        hamiltonian: ScattHamiltonian | DelvesHamiltonian = _build_hamiltonian(problem, potential_grid)
+        hamiltonian: ScattHamiltonian | DelvesHamiltonian = _build_hamiltonian(system, potential_grid)
         radial_sectors = potential_grid.sectors
     else:
-        hamiltonian = problem
+        hamiltonian = system
         radial_sectors = tuple(cast(Sequence[RadialSector], potential_grid))
 
     energies = get_Etot(Etot)
@@ -107,7 +107,7 @@ def solve(
         )
         reactive_result = finalize_reactive_scattering(
             hamiltonian.basis,
-            hamiltonian.total_potential,
+            hamiltonian.potential,
             propagated,
             energies,
             energy_zero=hamiltonian.energy_zero,
@@ -117,25 +117,25 @@ def solve(
         return replace(reactive_result, timing=timing)
 
     basis = hamiltonian.basis
-    field_sf = isinstance(basis, FSElectricChannelBasis | SpinMagneticChannelBasis)
+    field_sf = isinstance(basis, ElectricChannelBasis | MagneticChannelBasis)
     approximation = Approx.EXACT if field_sf else hamiltonian.approx
-    if isinstance(basis, SpinMagneticChannelBasis):
+    if isinstance(basis, MagneticChannelBasis):
         block_label = f"M={basis.M:g}, P={basis.system_parity:+d}"
-    elif isinstance(basis, FSElectricChannelBasis):
+    elif isinstance(basis, ElectricChannelBasis):
         block_label = f"M={basis.M:g}"
     else:
         block_label = f"Jtot={basis.Jtot}, system_parity={basis.system_parity:+d}"
-    if isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis) and basis.molecule_exchange:
+    if isinstance(basis, ChannelBasis | SpinChannelBasis | ElectricChannelBasis | MagneticChannelBasis) and basis.molecule_exchange:
         block_label += f", molecule_exchange={basis.molecule_exchange:+d}"
-    if isinstance(basis, FSElectricChannelBasis) and basis.reflection_symmetry:
+    if isinstance(basis, ElectricChannelBasis) and basis.reflection_symmetry:
         block_label += f", reflection_symmetry={basis.reflection_symmetry:+d}"
     wall_start = perf_counter()
     cpu_start = process_time()
     logger.info(f"Solving {block_label}, approx={approximation.value}, channels={basis.n_channel}, energies={energies.size}")
 
     empty_symmetry_block = (
-        isinstance(basis, ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis)
-        and (basis.molecule_exchange != 0 or (isinstance(basis, FSElectricChannelBasis) and basis.reflection_symmetry != 0))
+        isinstance(basis, ChannelBasis | SpinChannelBasis | ElectricChannelBasis | MagneticChannelBasis)
+        and (basis.molecule_exchange != 0 or (isinstance(basis, ElectricChannelBasis) and basis.reflection_symmetry != 0))
         and basis.n_channel == 0
     )
     if empty_symmetry_block:
@@ -215,7 +215,7 @@ _SHARED_TWO_D_GRID_TYPES = frozenset(
 def _build_hamiltonian(system: ScattSystem, potential_grid: PotentialGrid) -> ScattHamiltonian:
     """Build the geometry-specific Hamiltonian around cached raw PES values."""
     if system.scattering_type is None:
-        message = "A ScattSystem solve requires a system built by build_ScattSystem"
+        message = "A ScattSystem solve requires a system built by build_system"
         logger.error(message)
         raise TypeError(message)
     compatible = (
@@ -253,14 +253,16 @@ def build_k_blocks(hamiltonian: ScattHamiltonian) -> tuple[KBlock, ...]:
 
 
 def _empty_scattering_result(
-    basis: ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis,
+    basis: ChannelBasis | SpinChannelBasis | ElectricChannelBasis | MagneticChannelBasis,
     energies: NDArray[np.float64],
     propagation: Propagation,
     timing: Timing | None = None,
     reduced_mass: float | None = None,
 ) -> ScatteringResult:
     empty_logD = (
-        np.empty((energies.size, 0, 0), dtype=np.complex128) if propagation.mode == "capture" else np.empty((energies.size, 0, 0), dtype=np.float64)
+        np.empty((energies.size, 0, 0), dtype=np.complex128)
+        if propagation.boundary == "capture"
+        else np.empty((energies.size, 0, 0), dtype=np.float64)
     )
     return ScatteringResult(
         basis=basis,

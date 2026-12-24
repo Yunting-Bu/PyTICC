@@ -11,12 +11,12 @@ import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
+from pyticc.basis.monomer.axial import Axial
 from pyticc.constants import MagneticFieldUnit, magnetic_field_to_au
 from pyticc.magnetic.operators import MagneticConstantsInput, PreparedMagneticOperator, prepare_magnetic_operator
+from pyticc.quantum import doubled
 from pyticc.spin.level import SpinLevelRef
-from pyticc.spin.monomer import SpinMonomerBasis, _canonicalize_eigenvectors
-
-SpinMagneticLevelRef = SpinLevelRef
+from pyticc.spin.monomer import Monomer, _canonicalize_eigenvectors
 
 
 def _readonly_array(values: object, dtype: np.dtype | type = np.float64) -> NDArray:
@@ -26,13 +26,13 @@ def _readonly_array(values: object, dtype: np.dtype | type = np.float64) -> NDAr
 
 
 @dataclass(frozen=True)
-class SpinMagneticBlock:
+class MagneticBlock:
     r"""One fixed-(two_m, parity) magnetic-field-dressed monomer block.
 
     Formula:
         |alpha m epsilon> = sum_L d^{(m,epsilon)}_{L,alpha} |L m epsilon>,
 
-        with field-free levels L referencing SpinMonomerBasis.blocks and the
+        with field-free levels L referencing Monomer.blocks and the
         conserved parity epsilon. Blocks are diagonalized separately for every
         signed two_m (no mirror copying) within each vibrational sub-block.
 
@@ -46,7 +46,7 @@ class SpinMagneticBlock:
 
     two_m: int
     parity: int
-    levels: tuple[SpinMagneticLevelRef, ...]
+    levels: tuple[SpinLevelRef, ...]
     energies: NDArray[np.float64]
     relative_energies: NDArray[np.float64]
     coefficients: NDArray[np.float64]
@@ -61,18 +61,23 @@ class SpinMagneticBlock:
         coefficients = _readonly_array(self.coefficients)
         n_levels = len(self.levels)
         if n_levels == 0:
-            raise ValueError("SpinMagneticBlock requires at least one level")
+            raise ValueError("MagneticBlock requires at least one level")
         if energies.shape != (n_levels,) or relative.shape != (n_levels,):
-            raise ValueError("SpinMagneticBlock energies must have shape (n_levels,)")
+            raise ValueError("MagneticBlock energies must have shape (n_levels,)")
         if coefficients.shape != (n_levels, n_levels):
-            raise ValueError("SpinMagneticBlock coefficients must have shape (n_levels, n_levels)")
+            raise ValueError("MagneticBlock coefficients must have shape (n_levels, n_levels)")
         if not np.all(np.isfinite(energies)) or not np.all(np.isfinite(relative)) or not np.all(np.isfinite(coefficients)):
-            raise ValueError("SpinMagneticBlock arrays must be finite")
+            raise ValueError("MagneticBlock arrays must be finite")
         object.__setattr__(self, "two_m", int(self.two_m))
         object.__setattr__(self, "parity", int(self.parity))
         object.__setattr__(self, "energies", energies)
         object.__setattr__(self, "relative_energies", relative)
         object.__setattr__(self, "coefficients", coefficients)
+
+    @property
+    def m(self) -> float:
+        """Return the signed projection on the field axis."""
+        return self.two_m / 2
 
     @property
     def n_state(self) -> int:
@@ -81,39 +86,39 @@ class SpinMagneticBlock:
 
 
 @dataclass(frozen=True)
-class SpinMagneticMonomerBasis:
+class Magnetic:
     r"""Field-dressed atom or diatom hyperfine monomer eigenbasis.
 
     Members:
-        monomer: SpinMonomerBasis - underlying field-free hyperfine basis
+        monomer: Monomer - underlying field-free hyperfine basis
         magnetic_strength: float - axial magnetic field in atomic units
-        blocks: tuple[SpinMagneticBlock, ...] - fixed-(two_m, parity) blocks
+        blocks: tuple[MagneticBlock, ...] - fixed-(two_m, parity) blocks
         energy_zero: float - common absolute energy zero in atomic units
         is_identity_expansion: bool - whether all blocks expand identically in
             their field-free basis (only possible for an atomic monomer)
     """
 
-    monomer: SpinMonomerBasis
+    monomer: Monomer
     magnetic_strength: float
-    blocks: tuple[SpinMagneticBlock, ...]
+    blocks: tuple[MagneticBlock, ...]
     energy_zero: float
     is_identity_expansion: bool = False
-    _block_map: dict[tuple[int, int], SpinMagneticBlock] = field(init=False, repr=False, compare=False)
+    _block_map: dict[tuple[int, int], MagneticBlock] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.monomer, SpinMonomerBasis):
-            raise TypeError("SpinMagneticMonomerBasis requires a SpinMonomerBasis monomer")
+        if not isinstance(self.monomer, Monomer):
+            raise TypeError("Magnetic requires a Monomer")
         if isinstance(self.magnetic_strength, bool) or not isfinite(float(self.magnetic_strength)):
             raise ValueError(f"magnetic_strength must be finite, but got {self.magnetic_strength!r}")
         if isinstance(self.energy_zero, bool) or not isfinite(float(self.energy_zero)):
             raise ValueError(f"energy_zero must be finite, but got {self.energy_zero!r}")
-        mapping: dict[tuple[int, int], SpinMagneticBlock] = {}
+        mapping: dict[tuple[int, int], MagneticBlock] = {}
         for block in self.blocks:
-            if not isinstance(block, SpinMagneticBlock):
-                raise TypeError("SpinMagneticMonomerBasis blocks must contain SpinMagneticBlock objects")
+            if not isinstance(block, MagneticBlock):
+                raise TypeError("Magnetic blocks must contain MagneticBlock objects")
             key = (block.two_m, block.parity)
             if key in mapping:
-                raise ValueError(f"Duplicate SpinMagneticBlock key {key}")
+                raise ValueError(f"Duplicate MagneticBlock key {key}")
             mapping[key] = block
         object.__setattr__(self, "magnetic_strength", float(self.magnetic_strength))
         object.__setattr__(self, "energy_zero", float(self.energy_zero))
@@ -134,37 +139,37 @@ class SpinMagneticMonomerBasis:
         """Whether this basis represents a diatom."""
         return self.monomer.is_diatom
 
-    def block(self, two_m: int, parity: int) -> SpinMagneticBlock:
-        """Return one fixed-(two_m, parity) field-dressed block."""
-        if isinstance(two_m, bool) or not isinstance(two_m, Integral):
-            raise ValueError(f"two_m must be an integer, but got {two_m!r}")
+    @property
+    def m_parity_keys(self) -> tuple[tuple[float, int], ...]:
+        """Return all retained (m, parity) pairs."""
+        return tuple((b.m, b.parity) for b in self.blocks)
+
+    def block(self, m: float, parity: int) -> MagneticBlock:
+        """Return one fixed-(m, parity) magnetic block."""
         if isinstance(parity, bool) or parity not in (-1, 1):
             raise ValueError(f"parity must be -1 or +1, but got {parity!r}")
-        key = (int(two_m), int(parity))
+        key = (doubled(m, "m", signed=True), int(parity))
         try:
             return self._block_map[key]
         except KeyError:
-            available = self.two_m_parity_keys
-            message = f"(two_m={key[0]}, parity={key[1]:+d}) is unavailable; available blocks are {available}"
-            logger.error(message)
-            raise KeyError(message) from None
+            raise KeyError(f"Unavailable (m, parity)={(m, parity)}. Available blocks: {self.m_parity_keys}") from None
 
-    def relative_energies(self, two_m: int, parity: int) -> NDArray[np.float64]:
+    def relative_energies(self, m: float, parity: int) -> NDArray[np.float64]:
         """Return one block's dressed energies relative to energy_zero."""
-        return self.block(two_m, parity).relative_energies
+        return self.block(m, parity).relative_energies
 
 
-def available_magnetic_keys(monomer: SpinMonomerBasis) -> tuple[tuple[int, int], ...]:
+def available_magnetic_keys(monomer: Monomer) -> tuple[tuple[int, int], ...]:
     """Return all (two_m, parity) keys admitted by the field-free monomer blocks."""
-    if not isinstance(monomer, SpinMonomerBasis):
-        raise TypeError("available_magnetic_keys requires a SpinMonomerBasis")
+    if not isinstance(monomer, Monomer):
+        raise TypeError("available_magnetic_keys requires a Monomer")
     keys: set[tuple[int, int]] = set()
     for block in monomer.blocks:
         keys.update((two_m, block.parity) for two_m in range(-block.two_f, block.two_f + 1, 2))
     return tuple(sorted(keys, key=lambda item: (item[0], item[1])))
 
 
-def _field_free_key(monomer: SpinMonomerBasis, level: SpinLevelRef) -> tuple[float, int, int]:
+def _field_free_key(monomer: Monomer, level: SpinLevelRef) -> tuple[float, int, int]:
     block = monomer.blocks[level.block]
     energy = (block.reference_energy - monomer.energy_zero) + float(block.relative_energies[level.tau])
     return energy, level.block, level.tau
@@ -195,7 +200,7 @@ def _wigner_q0_matrix(two_fs: NDArray[np.int64], two_m: int) -> NDArray[np.float
 
 
 def _prepared_subblock(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     prepared: PreparedMagneticOperator,
     two_m: int,
     parity: int,
@@ -233,7 +238,7 @@ def _prepared_subblock(
 
 
 def _diagonalize_magnetic_subblock(
-    monomer: SpinMonomerBasis,
+    monomer: Monomer,
     prepared: PreparedMagneticOperator,
     two_m: int,
     parity: int,
@@ -254,16 +259,17 @@ def _diagonalize_magnetic_subblock(
     return levels, eigenvalues, eigenvectors, reference
 
 
-def build_SpinMagneticMonomerBasis(
-    monomer: SpinMonomerBasis,
+def build_magnetic(
+    monomer: Monomer,
     constants_or_op: MagneticConstantsInput | PreparedMagneticOperator,
     *,
     magnetic_strength: float,
+    axial: Axial | None = None,
     magnetic_strength_unit: MagneticFieldUnit = "au",
     two_m_values: Sequence[int] | None = None,
     energy_zero: float | None = None,
-) -> SpinMagneticMonomerBasis:
-    r"""Build a magnetic-field-dressed SpinMonomerBasis for one atom or diatom.
+) -> Magnetic:
+    r"""Build a magnetic-field-dressed Monomer for one atom or diatom.
 
     Formula:
         H_ab(B) = E_a delta_ab - B (-1)^(f_a-m) (f_a 1 f_b; -m 0 m) <a||mu||b>.
@@ -273,22 +279,23 @@ def build_SpinMagneticMonomerBasis(
         Columns d of the orthogonal eigenvector matrix satisfy H d = d diag(E_alpha).
 
     Inputs:
-        monomer: SpinMonomerBasis - field-free hyperfine monomer
+        monomer: Monomer - field-free hyperfine monomer
         constants_or_op: zeeman constants, CSV path, or PreparedMagneticOperator
+        axial: additional fixed-(m, parity) interactions in Hartree, possibly coupling vibrational states
         magnetic_strength: signed axial magnetic field in magnetic_strength_unit
         magnetic_strength_unit: au, T, G, mT, or kG
         two_m_values: optional subset of signed doubled SF projections
         energy_zero: common absolute zero; defaults to monomer.energy_zero
 
     Returns:
-        basis: SpinMagneticMonomerBasis grouped by fixed (two_m, parity)
+        basis: Magnetic grouped by fixed (two_m, parity)
     """
-    if not isinstance(monomer, SpinMonomerBasis):
-        raise TypeError("build_SpinMagneticMonomerBasis requires a SpinMonomerBasis")
+    if not isinstance(monomer, Monomer):
+        raise TypeError("build_magnetic requires a Monomer")
     strength = magnetic_field_to_au(magnetic_strength, magnetic_strength_unit)
     if isinstance(constants_or_op, PreparedMagneticOperator):
         if constants_or_op.monomer is not monomer:
-            raise ValueError("PreparedMagneticOperator must belong to the same SpinMonomerBasis object")
+            raise ValueError("PreparedMagneticOperator must belong to the same Monomer object")
         prepared = constants_or_op
     else:
         prepared = prepare_magnetic_operator(monomer, constants_or_op)
@@ -313,7 +320,7 @@ def build_SpinMagneticMonomerBasis(
     if isinstance(energy_zero, bool) or not isfinite(zero):
         raise ValueError("energy_zero must be finite")
 
-    blocks: list[SpinMagneticBlock] = []
+    blocks: list[MagneticBlock] = []
     for two_m, parity in requested_keys:
         eligible = []
         for block_index, spin_block in enumerate(monomer.blocks):
@@ -331,10 +338,25 @@ def build_SpinMagneticMonomerBasis(
         all_levels: list[SpinLevelRef] = []
         for v_key in sorted(by_v, key=lambda item: -1 if item is None else item):
             group = tuple(by_v[v_key])
+            if axial is not None:
+                all_levels.extend(_prepared_subblock(monomer, prepared, two_m, parity, group)[0])
+                continue
             levels, eigenvalues, eigenvectors, reference = _diagonalize_magnetic_subblock(monomer, prepared, two_m, parity, group, strength)
             subblocks.append((levels, eigenvalues, eigenvectors, reference))
             all_levels.extend(levels)
         all_levels.sort(key=lambda level: _field_free_key(monomer, level))
+        if axial is not None:
+            # A custom reduced tensor may couple different vibrations.
+            levels = tuple(all_levels)
+            rows = {level: i for i, level in enumerate(levels)}
+            reference = min(float(monomer.blocks[i].reference_energy) for i in eligible)
+            matrix = axial.matrix(levels, two_m, strength)
+            for indices in by_v.values():
+                group_levels, offsets, ref, unit = _prepared_subblock(monomer, prepared, two_m, parity, tuple(indices))
+                idx = [rows[level] for level in group_levels]
+                matrix[np.ix_(idx, idx)] += np.diag(offsets + (ref - reference)) + strength * unit
+            values, vectors = np.linalg.eigh(matrix)
+            subblocks = [(levels, values, _canonicalize_eigenvectors(vectors), reference)]
         row_of = {level: index for index, level in enumerate(all_levels)}
 
         dressed: list[tuple[float, int, int, float, NDArray[np.float64], tuple[SpinLevelRef, ...]]] = []
@@ -354,7 +376,7 @@ def build_SpinMagneticMonomerBasis(
             for row_level, value in zip(levels, vector, strict=True):
                 coefficients[row_of[row_level], column] = value
         blocks.append(
-            SpinMagneticBlock(
+            MagneticBlock(
                 two_m=two_m,
                 parity=parity,
                 levels=tuple(all_levels),
@@ -379,7 +401,7 @@ def build_SpinMagneticMonomerBasis(
         sum(block.n_state for block in blocks),
         strength,
     )
-    return SpinMagneticMonomerBasis(
+    return Magnetic(
         monomer=monomer,
         magnetic_strength=strength,
         blocks=tuple(blocks),

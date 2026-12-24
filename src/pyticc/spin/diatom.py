@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from pyticc.basis.dvr import build_SineDVR
+from pyticc.basis.dvr import build_sine_dvr
 from pyticc.basis.podvr import VibPODVR, build_VibPODVR
+from pyticc.basis.rovib import RovibBasis
 from pyticc.constants import ENERGY_TO_AU, EnergyUnit, energy_to_au
+from pyticc.quantum import doubled
 from pyticc.spin.nuclear import w3
 
 if TYPE_CHECKING:
@@ -60,6 +62,31 @@ class FSState:
             raise ValueError("Hund-case-(a) state requires Omega = Lambda + Sigma")
         if abs(self.two_omega) > self.two_j or (self.two_j - self.two_omega) % 2:
             raise ValueError(f"Omega={self.two_omega}/2 is incompatible with j={self.two_j}/2")
+
+    @property
+    def j(self) -> float:
+        """Return the rotational plus electronic angular momentum in units of hbar."""
+        return self.two_j / 2
+
+    @property
+    def Omega(self) -> float:
+        """Return the projection of j in units of hbar."""
+        return self.two_omega / 2
+
+    @property
+    def Lambda(self) -> float:
+        """Return the signed orbital projection in units of hbar."""
+        return self.two_lambda / 2
+
+    @property
+    def S(self) -> float:
+        """Return the electronic spin in units of hbar."""
+        return self.two_S / 2
+
+    @property
+    def Sigma(self) -> float:
+        """Return the spin projection in units of hbar."""
+        return self.two_sigma / 2
 
     @property
     def partner(self) -> "FSState":
@@ -390,6 +417,11 @@ class FSLevelBlock:
     energies: NDArray[np.float64]
     coefficients: NDArray[np.float64]
 
+    @property
+    def j(self) -> float:
+        """Return the fine-structure angular momentum in units of hbar."""
+        return self.two_j / 2
+
 
 def parity_transform(states: tuple[FSState, ...], parity: int, *, reflection_parity: int = 1) -> NDArray[np.float64]:
     """Construct the signed primitive-to-monomer-parity transformation."""
@@ -453,6 +485,30 @@ class DiatomFSBasis:
     energy_zero: float
     two_lambda_abs: int
     two_S: int
+    rovib: RovibBasis | None = None
+
+    @property
+    def Lambda(self) -> float:
+        """Return the absolute orbital projection in units of hbar."""
+        return self.two_lambda_abs / 2
+
+    @property
+    def S(self) -> float:
+        """Return the electronic spin in units of hbar."""
+        return self.two_S / 2
+
+    def radial(self, v: int, j: float) -> NDArray[np.float64]:
+        """Return the normalized radial wave function for physical (v, j)."""
+        key = doubled(j, "j")
+        if not any(b.v == v and b.two_j == key for b in self.blocks):
+            raise KeyError(f"Unavailable state v={v}, j={j}")
+        return self.radial_two_j(v, key)
+
+    def radial_two_j(self, v: int, two_j: int) -> NDArray[np.float64]:
+        """Return the normalized PODVR column for one primitive state."""
+        if self.rovib is None:
+            return self.vib.wavefunctions[:, v]
+        return self.rovib.WF_vj[:, v, two_j // 2]
 
 
 def build_diatom_fs_basis(
@@ -540,7 +596,7 @@ def prepare_diatom_fs(
             raise ValueError("two_jmax is below the smallest allowed j for this electronic state")
         two_j_values = tuple(range(two_S % 2, two_jmax + 1, 2))
     assert two_j_values is not None
-    dvr = build_SineDVR(r[0], r[1], n_dvr, mass, potential)
+    dvr = build_sine_dvr(r[0], r[1], n_dvr, mass, potential)
     vib = build_VibPODVR(dvr, n_podvr, vmax)
     return build_diatom_fs_basis(
         vib,

@@ -145,8 +145,8 @@ rmax=12, mtr=120, emax=0.6, enrg=0.45, dnrg=0, nnrg=1, nout=0, jout=0
         actual = solve(hamiltonian, [0.45 / 27.2114], grid, Propagation(device="cpu"))
 
     def dense_surface(self: DelvesHamiltonian, rho: float) -> DelvesSurface:
-        H, S = get_surface_matrices_delves(self.basis, self.total_potential, rho)
-        B, _ = get_delves_reference_basis(self.basis, self.total_potential, rho, asymptotic=False)
+        H, S = get_surface_matrices_delves(self.basis, self.potential, rho)
+        B, _ = get_delves_reference_basis(self.basis, self.potential, rho, asymptotic=False)
         energies, D, sigma = solve_surface_delves(B.T @ H @ B, B.T @ S @ B)
         return DelvesSurface(rho, energies, B @ D, sigma)
 

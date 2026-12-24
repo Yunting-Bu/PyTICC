@@ -8,7 +8,7 @@ from python_run import run as solve
 from scipy.sparse.linalg import LinearOperator, eigsh
 
 import pyticc as ticc
-from pyticc.basis.dvr import build_SineDVR
+from pyticc.basis.dvr import build_sine_dvr
 from pyticc.basis.podvr import VibPODVR, build_VibPODVR
 from pyticc.basis.triatom import _adapted_qn, _symmetry_transform, _unsym_qn
 from pyticc.matrix.triatom import get_hmat_triatom_unsym, prepare_triatom_hamiltonian
@@ -35,7 +35,7 @@ def levels(
         return pes(q=np.stack((r, 0 * r + RE, 0 * r + np.pi)))
 
     radial = build_VibPODVR(
-        dvr=build_SineDVR(a=box[0], b=box[1], n_dvr=primitive, mass=MASSES[0], pot_func=reference),
+        dvr=build_sine_dvr(a=box[0], b=box[1], n_dvr=primitive, mass=MASSES[0], potential=reference),
         n_podvr=n,
         vmax=n - 1,
     )

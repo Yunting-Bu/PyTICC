@@ -31,7 +31,7 @@ def run(pes_root: Path) -> ticc.ScatteringResult:
 
     try:
         # Prepare the triatomic rovibrational basis.
-        H2O = ticc.prepare_Triatom(
+        H2O = ticc.prepare_triatom(
             potential=lambda coordinates: h2o_radau_potential(
                 total_pes=h2o_total, masses=masses, coordinates=coordinates
             ),
@@ -50,7 +50,7 @@ def run(pes_root: Path) -> ticc.ScatteringResult:
         )
 
         # Prepare the diatomic basis.
-        H2 = ticc.prepare_Diatom(
+        H2 = ticc.prepare_diatom(
             potential=h2_potential,
             r=(0.8, 2.5),
             n_dvr=24,
@@ -61,7 +61,7 @@ def run(pes_root: Path) -> ticc.ScatteringResult:
         )
 
         # Build the scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=H2O,
             monomer_Y=H2,
             Jtot=0,
@@ -90,7 +90,7 @@ def run(pes_root: Path) -> ticc.ScatteringResult:
 
         # Propagate and match the scattering solutions.
         return ticc.solve(
-            problem=system,
+            system=system,
             Etot=np.array([50.0]) * ticc.CM2AU,
             potential_grid=grid,
             propagation=ticc.Propagation(device="cpu", memory_mb=128.0),

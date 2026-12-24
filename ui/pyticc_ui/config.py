@@ -35,6 +35,10 @@ class Project:
     def get(self, section: str, key: str, default: str = "") -> str:
         """Return one editable value without implicit unit conversion."""
         if section == "project":
+            if key in ("geometry", "model"):
+                from .schema import geometry, model_name
+
+                return geometry(self.system) if key == "geometry" else model_name(self.system)
             return str({"name": self.name, "system": self.system, "workspace": self.workspace or ""}.get(key, default))
         return self.sections.get(section, {}).get(key, default)
 
@@ -49,8 +53,6 @@ class Project:
                 self.system = value
             return
         self.sections.setdefault(section, {})[key] = value
-        if section.startswith("monomer_") and key in ("two_jmax", "two_j_values"):
-            self.sections[section]["two_j_values" if key == "two_jmax" else "two_jmax"] = ""
 
     def path(self, value: str) -> Path:
         """Resolve a path relative to the project's workspace."""
@@ -85,6 +87,8 @@ class Project:
         ui = data["ui"]
         if not isinstance(ui, dict) or not all(isinstance(ui.get(key), str) for key in ("workspace", "system", "name")):
             raise ValueError("Invalid UI project header")
+        if ui.get("version") == 1 and ui["system"] == "hyperfine":
+            ui = {**ui, "system": "AB+CD_hyperfine"}
         if ui.get("version") not in (1, 2):
             raise ValueError("Unsupported PyTICC UI project version")
         if ui["version"] == 1 and ui["system"] not in (*SYSTEMS, "", "Archive"):
@@ -105,36 +109,19 @@ class Project:
                 continue
             if not isinstance(values, dict):
                 raise ValueError(f"Project section {name} must be a TOML table")
+            if name == "propagation" and ("mode" in values or "inelastic_boundary" in values):
+                raise ValueError("Replace mode and inelastic_boundary with boundary in the propagation section")
+            if name.startswith("monomer_") and any(key.startswith("two_") for key in values):
+                raise ValueError("Convert legacy doubled angular momenta to physical values before loading this project")
             sections.setdefault(name, {}).update({key: str(value) for key, value in values.items()})
-            if "two_j_values" in values and "two_jmax" not in values:
-                sections[name]["two_jmax"] = ""
+            if "j_values" in values and "jmax" not in values:
+                sections[name]["jmax"] = ""
+        if ui["system"] == "A+BC_electric" and "strength" not in data.get("channels", {}):
+            sections["channels"]["strength"] = sections["monomer_Y"].pop("electric_strength", "0.0")
         project = cls(str(ui["name"]), str(ui["system"]), workspace, sections, source)
         if project.get("energy", "entrance_key").lstrip().startswith("{"):
             project.set("energy", "entrance_key", "")
-        _upgrade_rotational_cutoffs(project)
         return project
-
-
-def _upgrade_rotational_cutoffs(project: Project) -> None:
-    """Convert complete legacy selections while preserving sparse physical bases."""
-    for values in project.sections.values():
-        if values.get("kind") not in ("FS diatom", "HFS diatom") or not values.get("two_j_values", "").strip():
-            continue
-        if values.get("two_jmax", "").strip():
-            values["two_j_values"] = ""
-            continue
-        try:
-            from pyticc.spin import build_primitive_states
-
-            retained = literal(values["two_j_values"])
-            if not isinstance(retained, list | tuple) or not retained or any(type(value) is not int or value < 0 for value in retained):
-                continue
-            maximum = max(retained)
-            states = build_primitive_states((0,), range(maximum + 1), literal(values["two_lambda_abs"]), literal(values["two_S"]))
-            if tuple(sorted(set(retained))) == tuple(sorted({state.two_j for state in states})):
-                values.update(two_jmax=str(maximum), two_j_values="")
-        except (ValueError, TypeError):
-            continue
 
 
 def literal(text: str) -> Any:

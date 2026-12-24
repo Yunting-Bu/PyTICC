@@ -24,24 +24,24 @@ def run() -> ticc.ScatteringResult:
 
         # Prepare the monomers.
         Ar = ticc.prepare_atom()
-        CH = ticc.prepare_diatom_monomer(
+        CH = ticc.prepare_diatom(
             potential=pes.monomer_Y,
             r=(1.6, 3.2),
             n_dvr=80,
             n_podvr=5,
             vmax=0,
             mass=ticc.reduced_mass(mass1=m_C, mass2=m_H),
-            two_jmax=7,
-            two_lambda_abs=4,
-            two_S=1,
+            jmax=3.5,
+            Lambda=2,
+            S=0.5,
             constants=root / "parameter/constant_2Delta_CH.csv",
         )
 
         # Build the scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=Ar,
             monomer_Y=CH,
-            two_J=3,
+            Jtot=1.5,
             system_parity=1,
             potential=pes,
             reduced_mass=ticc.reduced_mass(mass1=m_Ar, mass2=m_C + m_H),
@@ -57,7 +57,7 @@ def run() -> ticc.ScatteringResult:
 
         # Propagate and match the scattering solutions.
         return ticc.solve(
-            problem=system,
+            system=system,
             Etot=np.arange(10.0, 30.1, 4.0) * ticc.CM2AU,
             potential_grid=grid,
             propagation=ticc.Propagation(),

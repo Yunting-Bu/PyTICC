@@ -90,12 +90,13 @@ def test_fs_device_contraction_matches_numpy_for_batch_and_channel_selection(dev
 
 
 def test_half_integer_fs_channels_propagate_and_match(tmp_path: Path) -> None:
+    _check_field_plugins(tmp_path)
     basis = _pi_basis()
     potential = LambdaPES(lambda R, coordinates: np.zeros((coordinates.shape[1], 2)))
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         basis.monomer_X,
         basis.monomer_Y,
-        two_J=basis.two_J,
+        Jtot=basis.Jtot,
         system_parity=basis.system_parity,
         potential=potential,
         reduced_mass=2.0,
@@ -172,3 +173,66 @@ def test_half_integer_fs_channels_propagate_and_match(tmp_path: Path) -> None:
     j = np.array([basis.monomer_Y.blocks[c.block_Y].two_f / 2 for c in channels])
     f = np.array([c.two_fXY / 2 for c in channels])
     np.testing.assert_allclose(scalar.operator.matrix(channel_block(channels)), np.diag((f * (f + 1) - 2 - j * (j + 1)) / 2), atol=2e-14)
+
+
+def _check_field_plugins(tmp_path):
+    import runpy
+
+    from pyticc.scattering.energy_transfer.electric_bf import build_hamiltonian
+    from tests.unit.test_atom_diatom_fs_electric_scattering import _sigma_monomer
+
+    rotor = _sigma_monomer(1)
+    op = derive("Electric", "-mu*E*C(1)-a*E**2")
+    path = op.export(tmp_path / "stark")
+    params = {"mu": 0.3, "a": 2.0}
+    loaded = load_plugin(path, params)
+    kernel = runpy.run_path(str(path / "kernel.py"))
+    prepared = kernel["prepare"](rotor, params)
+    d = ticc.prepare_electric(rotor, strength=0.001, field_terms=loaded)
+    for m in d.m_values:
+        np.testing.assert_allclose(kernel["evaluate"](prepared, d.block(m).levels, m, 0.001), d.stark_matrix(m), atol=1e-16)
+    with pytest.raises(ValueError, match="basis"):
+        load_plugin(path, params, expected=("Magnetic",))
+    with pytest.raises(FileExistsError):
+        op.export(path)
+
+    # Compare the tensor kernel with the same potential evaluated on the five-dimensional PES grid.
+    def dipole(r, q):
+        x, y, phi = q[2:]
+        return 0.01 / r**3 * (np.sin(x) * np.sin(y) * np.cos(phi) - 2 * np.cos(x) * np.cos(y))
+
+    pair = derive("DiatomDiatom_FS", "-sqrt(6)*d(R)*dot(C(2,R),T(2,mu_X,mu_Y))")
+    terms = load_plugin(pair.export(tmp_path / "dipole"), {"d": lambda r: 0.01 / r**3})
+    zero = ticc.PESWrapper(interaction=lambda r, q: q[0] * 0.0)
+    orders = dict(n_theta_X=4, n_theta_Y=4, n_phi=6)
+    r = np.array([4.8, 5.0])
+    for exchange in (0, 1):
+        system = ticc.build_system(d, d, M=0, lmax=1, potential=ticc.PESWrapper(interaction=dipole), reduced_mass=2000.0, molecule_exchange=exchange)
+        expected = build_hamiltonian(system, **orders).V(r)
+        assert np.max(abs(expected)) > 1e-8
+        custom = replace(system, potential=zero, interaction_terms=terms)
+        h = build_hamiltonian(custom, **orders)
+        np.testing.assert_allclose(h.V(r), expected, atol=1e-15)
+        selection = tuple(range(system.n_channel))
+        np.testing.assert_allclose(h.device_block_interaction(r, (selection,), jax.devices("cpu")[0])[0], expected, atol=1e-15)
+    scan_args = dict(
+        monomer_X=rotor,
+        monomer_Y=rotor,
+        response_X=None,
+        response_Y=None,
+        field_terms_X=loaded,
+        field_terms_Y=loaded,
+        strengths=(0.0, 0.001),
+        energies=[0.005],
+        M=0,
+        lmax=1,
+        reduced_mass=2000.0,
+        boundaries=(4.0, 4.4),
+        half_steps=(0.05,),
+        propagation=ticc.Propagation(device="cpu"),
+        **orders,
+    )
+    ref = ticc.scan_electric(**scan_args, potential=ticc.PESWrapper(interaction=dipole))
+    calc = ticc.scan_electric(**scan_args, potential=zero, interaction_terms=terms, _use_device_kernels=True)
+    for x, y in zip(ref, calc, strict=True):
+        np.testing.assert_allclose(x.result.Smat[0], y.result.Smat[0], atol=1e-11, rtol=0)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from pyticc.basis.monomer.spin_magnetic import SpinMagneticMonomerBasis
+from pyticc.basis.monomer.magnetic import Magnetic
 from pyticc.pes.adiabatic import PESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
 from pyticc.pes.spin_resolved import SpinResolvedPES
@@ -21,8 +21,8 @@ from pyticc.scattering.energy_transfer.field_bf import (
 from pyticc.scattering.energy_transfer.spin_resolved import _evaluate_raw
 from pyticc.scattering.hamiltonian import ScattHamiltonian
 from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath
-from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.magnetic_channel import MagneticChannelBasis
+from pyticc.spin.monomer import Monomer
 from pyticc.system import Approx, ScatteringType, ScattSystem
 
 MagneticBFVBasis = FieldBFVBasis
@@ -32,15 +32,15 @@ contract_magnetic_bf_vk = contract_field_bf_vk
 
 def require_magnetic_system(
     system: ScattSystem,
-) -> tuple[SpinMagneticChannelBasis, SpinMonomerBasis, SpinMonomerBasis, PESWrapper | SpinResolvedPES, ScatteringType]:
+) -> tuple[MagneticChannelBasis, Monomer, Monomer, PESWrapper | SpinResolvedPES, ScatteringType]:
     """Validate an A+BC_magnetic or AB+CD_magnetic ScattSystem and unpack its components."""
-    if not isinstance(system.monomer_X, SpinMagneticMonomerBasis) or not isinstance(system.monomer_Y, SpinMagneticMonomerBasis):
-        raise TypeError("Magnetic-field scattering requires two SpinMagneticMonomerBasis monomers")
-    if not isinstance(system.basis, SpinMagneticChannelBasis):
-        raise TypeError("Magnetic-field channels must be prepared by build_ScattSystem")
+    if not isinstance(system.monomer_X, Magnetic) or not isinstance(system.monomer_Y, Magnetic):
+        raise TypeError("Magnetic-field scattering requires two Magnetic monomers")
+    if not isinstance(system.basis, MagneticChannelBasis):
+        raise TypeError("Magnetic-field channels must be prepared by build_system")
     basis = system.basis
     if basis.monomer_X is not system.monomer_X or basis.monomer_Y is not system.monomer_Y:
-        raise ValueError("System and SpinMagneticChannelBasis must use the same field-dressed monomer objects")
+        raise ValueError("System and MagneticChannelBasis must use the same field-dressed monomer objects")
     if system.monomer_X.is_atom:
         scattering_type = ScatteringType.ATOM_DIATOM_MAGNETIC
         if not basis.is_atom_diatom:
@@ -50,15 +50,15 @@ def require_magnetic_system(
         if basis.is_atom_diatom:
             raise TypeError("AB+CD_magnetic system must hold a diatom-diatom channel basis")
     else:
-        raise TypeError("monomer_X must be an atomic or diatomic SpinMagneticMonomerBasis")
+        raise TypeError("monomer_X must be an atomic or diatomic Magnetic")
     if system.two_M is None or basis.two_M != system.two_M:
-        raise ValueError("System and SpinMagneticChannelBasis must have the same two_M")
+        raise ValueError("System and MagneticChannelBasis must have the same two_M")
     if system.system_parity is None or basis.system_parity != system.system_parity:
-        raise ValueError("System and SpinMagneticChannelBasis must have the same system_parity")
+        raise ValueError("System and MagneticChannelBasis must have the same system_parity")
     if basis.is_atom_diatom and (system.molecule_exchange != 0 or basis.molecule_exchange != 0):
         raise ValueError("A+BC_magnetic does not support molecule_exchange")
     if basis.molecule_exchange != system.molecule_exchange:
-        raise ValueError("System and SpinMagneticChannelBasis must have the same molecule_exchange")
+        raise ValueError("System and MagneticChannelBasis must have the same molecule_exchange")
     if system.reflection_symmetry != 0:
         raise ValueError("Magnetic-field scattering does not support reflection_symmetry")
     if system.dd_ele_ele_coeff != 0.0:

@@ -9,16 +9,16 @@ import numpy as np
 
 from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.kblock import KBlock
-from pyticc.basis.monomer import DiabaticDiatomBasis, DiatomBasis
-from pyticc.basis.triatom import TriatomBasis
+from pyticc.basis.monomer import DiabaticDiatom, DiatomBasis
+from pyticc.basis.triatom import Triatom
 from pyticc.constants import AU2CM, AU2KVCM, magnetic_field_from_au
 from pyticc.energy import EnergyInput, get_Etot
 from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.result import KBlockResult
-from pyticc.spin import FSElectricChannelBasis, SpinChannelBasis, SpinMagneticChannelBasis, SpinMonomerBasis
+from pyticc.spin import ElectricChannelBasis, MagneticChannelBasis, Monomer, SpinChannelBasis
 from pyticc.system import MolInnerState
 
-ReportBasis: TypeAlias = ChannelBasis | SpinChannelBasis | FSElectricChannelBasis | SpinMagneticChannelBasis | DelvesAsymptoticBasis
+ReportBasis: TypeAlias = ChannelBasis | SpinChannelBasis | ElectricChannelBasis | MagneticChannelBasis | DelvesAsymptoticBasis
 
 
 # ----------------------------------------------------------------------------------------
@@ -38,20 +38,27 @@ def _table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
 
 
 # ----------------------------------------------------------------------------------------
-def rovib_levels(basis: DiatomBasis | DiabaticDiatomBasis | TriatomBasis) -> str:
+def rovib_levels(basis: Monomer | DiatomBasis | DiabaticDiatom | Triatom) -> str:
     """
-    Format the retained diatomic or triatomic rovibrational levels as a text table.
+    Format the retained monomer levels as a text table.
 
     Electronic-state labels are included for a diabatic basis. Levels are
     sorted by internal energy, and energies are converted to cm-1.
 
     Inputs:
-        basis: DiatomBasis | DiabaticDiatomBasis | TriatomBasis - molecular basis to report
+        basis: Monomer | DiatomBasis | DiabaticDiatom | Triatom - monomer to report
 
     Returns:
         output: str - formatted rovibrational-level table
     """
-    states = sorted(basis.mis_iter(float("inf")), key=lambda state: state.Eint)
+    if isinstance(basis, Monomer):
+        if basis.is_atom or basis.has_nuclear_spin or getattr(basis.fs, "rovib", None) is None:
+            return spin_levels(basis)
+        states = sorted(
+            (MolInnerState(j=b.two_f // 2, v=b.v, Eint=float(b.energies[0] - basis.energy_zero)) for b in basis.blocks), key=lambda state: state.Eint
+        )
+    else:
+        states = sorted(basis.mis_iter(float("inf")), key=lambda state: state.Eint)
     columns = _state_columns(states)
     headers = [name for name, _ in columns] + ["E_int/cm-1"]
     rows = [[*(_state_value(state, key) for _, key in columns), f"{state.Eint * AU2CM:.6f}"] for state in states]
@@ -62,7 +69,7 @@ def rovib_levels(basis: DiatomBasis | DiabaticDiatomBasis | TriatomBasis) -> str
 
 
 # ----------------------------------------------------------------------------------------
-def spin_levels(basis: SpinMonomerBasis) -> str:
+def spin_levels(basis: Monomer) -> str:
     """Format retained atomic or diatomic fine/hyperfine monomer levels."""
     ang = "f" if basis.has_nuclear_spin else "j"
     fmt = ".12f" if basis.has_nuclear_spin else ".8f"
@@ -81,12 +88,12 @@ def spin_levels(basis: SpinMonomerBasis) -> str:
 
 
 # ----------------------------------------------------------------------------------------
-def _fs_electric_atom_two_j(basis: FSElectricChannelBasis, channel) -> int:
+def _fs_electric_atom_two_j(basis: ElectricChannelBasis, channel) -> int:
     level = basis.level_X(channel)
     return int(basis.monomer_X.monomer.blocks[level.block].two_f)
 
 
-def _fs_electric_notes(basis: FSElectricChannelBasis) -> list[str]:
+def _fs_electric_notes(basis: ElectricChannelBasis) -> list[str]:
     notes = [
         f"electric_strength={basis.electric_strength:.6e} a.u. ({basis.electric_strength * AU2KVCM:.6f} kV/cm), "
         f"M={basis.M:g}, energy_zero={basis.energy_zero:.10f} a.u."
@@ -98,7 +105,7 @@ def _fs_electric_notes(basis: FSElectricChannelBasis) -> list[str]:
     return notes
 
 
-def _fs_magnetic_notes(basis: SpinMagneticChannelBasis) -> list[str]:
+def _fs_magnetic_notes(basis: MagneticChannelBasis) -> list[str]:
     strength = basis.magnetic_strength
     notes = [
         f"magnetic_strength={strength:.6e} a.u. ({magnetic_field_from_au(strength, 'T'):.6e} T, "
@@ -170,8 +177,8 @@ def channels(basis: ReportBasis) -> str:
         ]
         return _table(("n", "a", "v", "j", "K", "E_int/cm-1"), rows)
 
-    if isinstance(basis, FSElectricChannelBasis):
-        show_atom_j = basis.is_atom_diatom and not basis.monomer_X.monomer.has_nuclear_spin
+    if isinstance(basis, ElectricChannelBasis):
+        show_atom_j = basis.monomer_X.is_identity_expansion and not basis.monomer_X.monomer.has_nuclear_spin
         rows = [
             [
                 str(index),
@@ -193,7 +200,7 @@ def channels(basis: ReportBasis) -> str:
         prefix = "\n".join(_fs_electric_notes(basis)) + "\n"
         return prefix + _table(headers, rows)
 
-    if isinstance(basis, SpinMagneticChannelBasis):
+    if isinstance(basis, MagneticChannelBasis):
         rows = [
             [
                 str(index),

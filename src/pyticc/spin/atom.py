@@ -40,6 +40,21 @@ class AtomFSBasis:
     energy_zero: float
 
     @property
+    def L(self) -> float:
+        """Return the orbital angular momentum in units of hbar."""
+        return self.two_L / 2
+
+    @property
+    def S(self) -> float:
+        """Return the electronic spin in units of hbar."""
+        return self.two_S / 2
+
+    @property
+    def j_levels(self) -> tuple[float, ...]:
+        """Return the retained atomic angular momenta."""
+        return tuple(j / 2 for j in self.two_j_levels)
+
+    @property
     def thresholds(self) -> NDArray[np.float64]:
         """Return level energies relative to energy_zero in Hartree."""
         return self.level_energies - self.energy_zero

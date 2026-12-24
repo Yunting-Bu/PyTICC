@@ -12,7 +12,7 @@ import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
 
-from pyticc.basis.monomer.spin_magnetic import SpinMagneticMonomerBasis, available_magnetic_keys
+from pyticc.basis.monomer.magnetic import Magnetic, available_magnetic_keys
 
 if TYPE_CHECKING:
     from pyticc.basis.channel import OpenClosedChannels
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class SpinMagneticChannel:
+class MagneticChannel:
     r"""One field-dressed hyperfine SF asymptotic channel.
 
     Formula:
@@ -72,7 +72,7 @@ class SpinMagneticChannel:
 
 
 @dataclass(frozen=True)
-class SpinMagneticExchangeAdaptation:
+class MagneticExchangeAdaptation:
     """Normalized identical-molecule exchange expansion of magnetic SF channels.
 
     Members:
@@ -83,7 +83,7 @@ class SpinMagneticExchangeAdaptation:
     """
 
     eta: int
-    source: SpinMagneticChannelBasis
+    source: MagneticChannelBasis
     source_indices: NDArray[np.int64]
     coefficients: NDArray[np.float64]
 
@@ -106,7 +106,7 @@ class SpinMagneticExchangeAdaptation:
 
 
 @dataclass(frozen=True)
-class SpinMagneticChannelBasis(Sequence[SpinMagneticChannel]):
+class MagneticChannelBasis(Sequence[MagneticChannel]):
     """Field-dressed hyperfine SF channel basis for fixed (two_M, P).
 
     Members:
@@ -118,15 +118,15 @@ class SpinMagneticChannelBasis(Sequence[SpinMagneticChannel]):
         exchange: optional expansion in the unadapted basis
     """
 
-    channels: tuple[SpinMagneticChannel, ...]
-    monomer_X: SpinMagneticMonomerBasis
-    monomer_Y: SpinMagneticMonomerBasis
+    channels: tuple[MagneticChannel, ...]
+    monomer_X: Magnetic
+    monomer_Y: Magnetic
     two_M: int
     system_parity: int
     lmax: int
     E_X_cut: float
     E_Y_cut: float
-    exchange: SpinMagneticExchangeAdaptation | None = None
+    exchange: MagneticExchangeAdaptation | None = None
     _E_int: NDArray[np.float64] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -170,7 +170,7 @@ class SpinMagneticChannelBasis(Sequence[SpinMagneticChannel]):
         return self._E_int
 
     @property
-    def unadapted_source(self) -> SpinMagneticChannelBasis:
+    def unadapted_source(self) -> MagneticChannelBasis:
         """Return the channels before exchange adaptation."""
         return self.exchange.source if self.exchange is not None else self
 
@@ -190,12 +190,12 @@ class SpinMagneticChannelBasis(Sequence[SpinMagneticChannel]):
         return self.n_channel
 
     @overload
-    def __getitem__(self, index: int) -> SpinMagneticChannel: ...
+    def __getitem__(self, index: int) -> MagneticChannel: ...
 
     @overload
-    def __getitem__(self, index: slice) -> tuple[SpinMagneticChannel, ...]: ...
+    def __getitem__(self, index: slice) -> tuple[MagneticChannel, ...]: ...
 
-    def __getitem__(self, index: int | slice) -> SpinMagneticChannel | tuple[SpinMagneticChannel, ...]:
+    def __getitem__(self, index: int | slice) -> MagneticChannel | tuple[MagneticChannel, ...]:
         return self.channels[index]
 
 
@@ -206,7 +206,7 @@ def _integer(value: int, name: str) -> int:
 
 
 def _retained_magnetic_states(
-    monomer: SpinMagneticMonomerBasis,
+    monomer: Magnetic,
     cutoff: float,
 ) -> tuple[tuple[int, int, tuple[tuple[int, float], ...]], ...]:
     retained: list[tuple[int, int, tuple[tuple[int, float], ...]]] = []
@@ -239,10 +239,10 @@ def _required_missing_keys(
     return tuple(sorted(required))
 
 
-def adapt_SpinMagnetic_molecule_exchange(
-    basis: SpinMagneticChannelBasis,
+def adapt_magnetic_molecule_exchange(
+    basis: MagneticChannelBasis,
     eta: int,
-) -> SpinMagneticChannelBasis:
+) -> MagneticChannelBasis:
     r"""Construct normalized exchange eigenchannels at fixed projection and parity.
 
     Formula:
@@ -271,7 +271,7 @@ def adapt_SpinMagnetic_molecule_exchange(
     lookup = {(c.two_m_X, c.parity_X, c.alpha_X, c.two_m_Y, c.parity_Y, c.alpha_Y, c.l, c.m_l): i for i, c in enumerate(source)}
     if len(lookup) != len(source):
         raise ValueError("Exchange source channels must be unique")
-    retained: list[SpinMagneticChannel] = []
+    retained: list[MagneticChannel] = []
     positions: list[tuple[int, int]] = []
     weights: list[tuple[float, float]] = []
     for index, channel in enumerate(source):
@@ -290,13 +290,13 @@ def adapt_SpinMagnetic_molecule_exchange(
         weights.append((1.0, 0.0) if left == right else (1.0 / sqrt(2.0), eta_int * phase / sqrt(2.0)))
     source_indices = np.asarray(positions, dtype=np.int64).reshape(-1, 2)
     coefficients = np.asarray(weights, dtype=np.float64).reshape(-1, 2)
-    exchange = SpinMagneticExchangeAdaptation(eta_int, basis, source_indices, coefficients)
+    exchange = MagneticExchangeAdaptation(eta_int, basis, source_indices, coefficients)
     return replace(basis, channels=tuple(retained), exchange=exchange)
 
 
-def build_SpinMagneticChannels(
-    monomer_X: SpinMagneticMonomerBasis,
-    monomer_Y: SpinMagneticMonomerBasis,
+def build_magnetic_channels(
+    monomer_X: Magnetic,
+    monomer_Y: Magnetic,
     two_M: int,
     system_parity: int,
     lmax: int,
@@ -304,12 +304,12 @@ def build_SpinMagneticChannels(
     E_X_cut: float = np.inf,
     E_Y_cut: float = np.inf,
     molecule_exchange: int = 0,
-) -> SpinMagneticChannelBasis:
+) -> MagneticChannelBasis:
     r"""Enumerate field-dressed hyperfine SF channels for magnetic-field A+BC or AB+CD.
 
     Inputs:
-        monomer_X: SpinMagneticMonomerBasis - dressed atomic or diatomic monomer X
-        monomer_Y: SpinMagneticMonomerBasis - dressed diatomic monomer Y
+        monomer_X: Magnetic - dressed atomic or diatomic monomer X
+        monomer_Y: Magnetic - dressed diatomic monomer Y
         two_M: int - conserved doubled total SF projection
         system_parity: int - conserved total parity P (+1 or -1)
         lmax: int - largest retained end-over-end angular momentum
@@ -317,10 +317,10 @@ def build_SpinMagneticChannels(
         molecule_exchange: int - identical-diatom exchange eigenvalue (+1/-1), or 0
 
     Returns:
-        basis: SpinMagneticChannelBasis - channels sorted by threshold
+        basis: MagneticChannelBasis - channels sorted by threshold
     """
-    if not isinstance(monomer_X, SpinMagneticMonomerBasis) or not isinstance(monomer_Y, SpinMagneticMonomerBasis):
-        raise TypeError("Magnetic channel construction requires SpinMagneticMonomerBasis monomers")
+    if not isinstance(monomer_X, Magnetic) or not isinstance(monomer_Y, Magnetic):
+        raise TypeError("Magnetic channel construction requires Magnetic monomers")
     if not monomer_Y.is_diatom:
         raise TypeError("Magnetic channel construction requires a diatomic monomer_Y")
     if not (monomer_X.is_atom or monomer_X.is_diatom):
@@ -362,7 +362,7 @@ def build_SpinMagneticChannels(
         if missing_Y:
             logger.warning("Magnetic monomer_Y omits {} coupled (two_m, parity) blocks; channels use retained blocks only", len(missing_Y))
 
-    channels: list[SpinMagneticChannel] = []
+    channels: list[MagneticChannel] = []
     for two_m_X, parity_X, states_X in kept_X:
         for two_m_Y, parity_Y, states_Y in kept_Y:
             two_m_l = two_M_int - two_m_X - two_m_Y
@@ -377,7 +377,7 @@ def build_SpinMagneticChannels(
                 for alpha_X, energy_X in states_X:
                     for alpha_Y, energy_Y in states_Y:
                         channels.append(
-                            SpinMagneticChannel(
+                            MagneticChannel(
                                 two_m_X=two_m_X,
                                 parity_X=parity_X,
                                 alpha_X=alpha_X,
@@ -403,7 +403,7 @@ def build_SpinMagneticChannels(
             channel.m_l,
         )
     )
-    basis = SpinMagneticChannelBasis(
+    basis = MagneticChannelBasis(
         channels=tuple(channels),
         monomer_X=monomer_X,
         monomer_Y=monomer_Y,
@@ -414,6 +414,6 @@ def build_SpinMagneticChannels(
         E_Y_cut=float(E_Y_cut),
     )
     if exchange:
-        basis = adapt_SpinMagnetic_molecule_exchange(basis, exchange)
+        basis = adapt_magnetic_molecule_exchange(basis, exchange)
     logger.debug("Prepared {} magnetic-field-dressed hyperfine SF channels for two_M={}, P={:+d}", basis.n_channel, two_M_int, parity)
     return basis

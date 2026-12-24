@@ -14,7 +14,7 @@ import pyticc.matrix.interaction.triatom_diatom as vmat
 from pyticc.basis.angle import gauss_legendre_dvr
 from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.monomer import DiatomBasis
-from pyticc.basis.triatom import TriatomBasis
+from pyticc.basis.triatom import Triatom
 from pyticc.pes.adiabatic import PESWrapper, get_Vgrid_triatom_diatom
 from pyticc.scattering.hamiltonian import ScattHamiltonian
 from pyticc.scattering.potential import CompressionMode, PotentialGrid, StoragePath, _potential_radial_grid, _require_type, build_potential_grid
@@ -40,7 +40,7 @@ def _diatom_exchange_selected(basis: ChannelBasis) -> bool:
 
 
 def _quadrature(
-    triatom: TriatomBasis,
+    triatom: Triatom,
     basis: ChannelBasis,
     n_theta: int | None,
     n_beta_X: int,
@@ -51,7 +51,7 @@ def _quadrature(
     """Build the five angular quadratures with available exchange reductions."""
     if n_theta is None:
         if triatom.cos_theta is None or triatom.theta_weights is None:
-            raise ValueError("TriatomBasis has no stored bending quadrature; provide n_theta")
+            raise ValueError("Triatom has no stored bending quadrature; provide n_theta")
         cos_theta, theta_weights = triatom.cos_theta, triatom.theta_weights
     else:
         cos_theta, theta_weights = gauss_legendre_dvr(-1.0, 1.0, n_theta)
@@ -113,16 +113,16 @@ def prepare_potential(
     Returns:
         potential_grid: PotentialGrid - raw 9D interaction values and quadrature data
     """
-    if not isinstance(system.monomer_X, TriatomBasis) or not isinstance(system.monomer_Y, DiatomBasis):
-        raise TypeError("Triatom-diatom potential preparation requires TriatomBasis X and DiatomBasis Y")
+    if not isinstance(system.monomer_X, Triatom) or not isinstance(system.monomer_Y, DiatomBasis):
+        raise TypeError("Triatom-diatom potential preparation requires Triatom X and DiatomBasis Y")
     if not isinstance(system.potential, PESWrapper):
         raise TypeError("Triatom-diatom potential preparation requires a scalar PESWrapper")
     if not isinstance(system.basis, ChannelBasis):
-        raise TypeError("Triatom-diatom potential preparation requires channels from build_ScattSystem")
+        raise TypeError("Triatom-diatom potential preparation requires channels from build_system")
     triatom = system.monomer_X
     diatom = system.monomer_Y
     if triatom.radial_1 is None or triatom.radial_2 is None:
-        raise ValueError("Triatom-diatom scattering requires radial PODVR data in TriatomBasis")
+        raise ValueError("Triatom-diatom scattering requires radial PODVR data in Triatom")
 
     (
         (cos_theta, theta_weights),
@@ -179,7 +179,7 @@ def prepare_potential(
             alpha_Y,
             np.arccos(cos_beta_Y),
             processes=processes,
-            workspace_memory_mb=workspace_memory_mb,
+            memory_mb=workspace_memory_mb,
         ),
         storage=storage,
         memory_mb=memory_mb,
@@ -197,7 +197,7 @@ def build_hamiltonian(
     n_alpha_Y: int = 22,
     n_beta_Y: int = 14,
     wavefunction_cutoff: float = 1.0e-9,
-    contraction_memory_mb: float = 512.0,
+    memory_mb: float = 512.0,
     potential_grid: PotentialGrid | None = None,
 ) -> ScattHamiltonian:
     """Build a streamed full-dimensional triatom-diatom Hamiltonian.
@@ -208,25 +208,25 @@ def build_hamiltonian(
         n_beta_X, n_gamma_X: int - ABC external angular orders
         n_alpha_Y, n_beta_Y: int - DE external angular orders
         wavefunction_cutoff: float - non-negative per-channel wavefunction screening threshold
-        contraction_memory_mb: float - wavefunction-tile workspace target
+        memory_mb: float - wavefunction-tile workspace target
         potential_grid: PotentialGrid | None - optional precomputed raw PES grid
 
     Returns:
         hamiltonian: ScattHamiltonian - projected channel Hamiltonian
     """
-    if not isinstance(system.monomer_X, TriatomBasis) or not isinstance(system.monomer_Y, DiatomBasis):
-        raise TypeError("Triatom-diatom Hamiltonian requires TriatomBasis X and DiatomBasis Y")
+    if not isinstance(system.monomer_X, Triatom) or not isinstance(system.monomer_Y, DiatomBasis):
+        raise TypeError("Triatom-diatom Hamiltonian requires Triatom X and DiatomBasis Y")
     if not isinstance(system.potential, PESWrapper):
         raise TypeError("Triatom-diatom Hamiltonian requires a scalar PESWrapper")
     if system.reduced_mass is None:
         raise ValueError("Triatom-diatom Hamiltonian requires a collision reduced mass")
     if not isinstance(system.basis, ChannelBasis):
-        raise TypeError("Triatom-diatom Hamiltonian requires channels from build_ScattSystem")
+        raise TypeError("Triatom-diatom Hamiltonian requires channels from build_system")
     triatom = system.monomer_X
     diatom = system.monomer_Y
     basis = system.basis
     if triatom.radial_1 is None or triatom.radial_2 is None:
-        raise ValueError("Triatom-diatom scattering requires radial PODVR data in TriatomBasis")
+        raise ValueError("Triatom-diatom scattering requires radial PODVR data in Triatom")
 
     if potential_grid is None:
         (
@@ -275,7 +275,7 @@ def build_hamiltonian(
         cos_beta_Y,
         beta_Y_weights,
         wavefunction_cutoff=wavefunction_cutoff,
-        memory_mb=contraction_memory_mb,
+        memory_mb=memory_mb,
     )
     theta = np.arccos(cos_theta)
     beta_X = np.arccos(cos_beta_X)
@@ -296,7 +296,7 @@ def build_hamiltonian(
             diatom.rovib.grids,
             alpha_Y,
             beta_Y,
-            workspace_memory_mb=max(8.0, min(256.0, contraction_memory_mb / 4.0)),
+            memory_mb=max(8.0, min(256.0, memory_mb / 4.0)),
         )
 
     def Vmat(radial_points: float | NDArray[np.float64]) -> NDArray[np.float64]:
@@ -313,7 +313,7 @@ def build_hamiltonian(
 
     logger.info(
         f"Triatom-diatom projection prepared: channels={basis.n_channel}, grid={prod(V_basis.grid_shape)}, "
-        f"wavefunction_cutoff={wavefunction_cutoff:.1e}, workspace={contraction_memory_mb:.1f} MiB"
+        f"wavefunction_cutoff={wavefunction_cutoff:.1e}, workspace={memory_mb:.1f} MiB"
     )
     return ScattHamiltonian(
         basis=basis,

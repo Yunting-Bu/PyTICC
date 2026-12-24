@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from pyticc._typing import JaxDevice
 from pyticc.basis.angle import norm_YjK
 from pyticc.basis.channel import Channel, ChannelBasis
-from pyticc.basis.monomer import DiabaticDiatomBasis
+from pyticc.basis.monomer import DiabaticDiatom
 from pyticc.matrix.interaction.projection import (
     channel_selection,
     kernel_budget_bytes,
@@ -97,7 +97,7 @@ def _diatomic_inner_state(channel: Channel) -> MolInnerState:
 # ----------------------------------------------------------------------------------------
 def prepare(
     basis: ChannelBasis,
-    diabatic_basis: DiabaticDiatomBasis,
+    diabatic_basis: DiabaticDiatom,
     cos_theta: NDArray[np.float64],
     theta_weights: NDArray[np.float64],
 ) -> DiabaticVBasisBF:
@@ -108,7 +108,7 @@ def prepare(
 
     Inputs:
         basis: ChannelBasis - electronically labelled atom-diatom channels
-        diabatic_basis: DiabaticDiatomBasis - state-specific and shared radial bases
+        diabatic_basis: DiabaticDiatom - state-specific and shared radial bases
         cos_theta: NDArray[np.float64] - Gauss-Legendre nodes on [-1, 1]
         theta_weights: NDArray[np.float64] - corresponding quadrature weights
 

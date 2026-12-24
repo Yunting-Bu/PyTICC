@@ -20,7 +20,7 @@ def run(energy_cm: float = 300.0) -> ticc.ScatteringResult:
     masses = (m_H, m_O, m_H)
 
     # Prepare the triatomic rovibrational basis.
-    H2O = ticc.prepare_Triatom(
+    H2O = ticc.prepare_triatom(
         potential=water,
         r=((1.2, 2.8), (1.2, 2.8)),
         n_dvr=(24, 24),
@@ -37,7 +37,7 @@ def run(energy_cm: float = 300.0) -> ticc.ScatteringResult:
     )
 
     # Prepare the diatomic basis.
-    H2 = ticc.prepare_Diatom(
+    H2 = ticc.prepare_diatom(
         potential=hydrogen,
         r=(0.6, 3.2),
         n_dvr=48,
@@ -55,7 +55,7 @@ def run(energy_cm: float = 300.0) -> ticc.ScatteringResult:
     )
 
     # Build the scattering system.
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         monomer_X=H2O,
         monomer_Y=H2,
         Jtot=0,
@@ -78,7 +78,7 @@ def run(energy_cm: float = 300.0) -> ticc.ScatteringResult:
 
     # Propagate and match the scattering solutions.
     return ticc.solve(
-        problem=system, Etot=[energy_cm * ticc.CM2AU], potential_grid=grid, propagation=ticc.Propagation()
+        system=system, Etot=[energy_cm * ticc.CM2AU], potential_grid=grid, propagation=ticc.Propagation()
     )
 
 

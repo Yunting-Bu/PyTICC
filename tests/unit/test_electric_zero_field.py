@@ -5,7 +5,7 @@ from pyticc.spin import FSConstants
 
 
 def test_energy_truncated_zero_field_scattering_preserves_total_J() -> None:
-    """Use zero initial anisotropy so the diagonal LogD boundary preserves J."""
+    """Use zero initial anisotropy so the initial radial matrix is diagonal in J."""
     zeros = np.zeros(2)
     response = ticc.ElectricResponseTable(r=np.array([0.7, 3.3]), mu_z=zeros, alpha_xx=zeros, alpha_zz=zeros, beta_zzz=zeros, beta_xxz=zeros)
 
@@ -18,26 +18,26 @@ def test_energy_truncated_zero_field_scattering_preserves_total_J() -> None:
         return 0.002 * envelope * (cosine + 0.3 * (3.0 * cosine**2 - 1.0))
 
     B_rot = 1.0 / (2.0 * 1000.0 * 1.8**2)
-    diatom_free = ticc.prepare_diatom_monomer(
+    diatom_free = ticc.prepare_diatom(
         monomer_pot,
         r=(0.8, 3.2),
         n_dvr=40,
         n_podvr=2,
         vmax=0,
         mass=1000.0,
-        two_jmax=6,
-        two_lambda_abs=0,
-        two_S=0,
+        jmax=3,
+        Lambda=0,
+        S=0,
         constants=FSConstants(B=B_rot),
     )
-    electric = ticc.build_DiatomFSElectricBasis(diatom_free, response, electric_strength=0.0)
+    electric = ticc.prepare_electric(diatom_free, response, strength=0.0)
     # Keep v=0, j <= 2 and exclude j = 3 via E_Y_cut.
     energies_m0 = electric.relative_energies(0)
     cutoff = float(0.5 * (energies_m0[2] + energies_m0[3]))
-    system = ticc.build_ScattSystem(
-        ticc.prepare_structureless_atom(),
+    system = ticc.build_system(
+        ticc.prepare_atom(),
         electric,
-        two_M=0,
+        M=0,
         lmax=2,
         channel=ticc.ChannelSpec(E_Y_cut=cutoff),
         potential=ticc.PESWrapper(interaction=interaction, monomer_Y=monomer_pot),
@@ -48,7 +48,7 @@ def test_energy_truncated_zero_field_scattering_preserves_total_J() -> None:
         grid = ticc.prepare_potential(system, (3.0, 9.0), (half_step,), n_theta=8)
         result = ticc.solve(system, np.array([0.00015]), grid, ticc.Propagation(device="cpu"))
         assert isinstance(result, ticc.ScatteringResult)
-        assert isinstance(result.basis, ticc.FSElectricChannelBasis)
+        assert isinstance(result.basis, ticc.ElectricChannelBasis)
         assert result.basis.n_channel == 19
         assert result.open_closed.n_closed[0] > 0
         indices = result.open_channel_indices[0]

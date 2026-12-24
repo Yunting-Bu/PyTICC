@@ -25,7 +25,7 @@ class DelvesDiatomBasis:
     PODVR contraction.
 
     Members:
-        mass: tuple[float,float,float] - atomic masses ``(A,B,C)`` in atomic units
+        masses: tuple[float,float,float] - atomic masses ``(A,B,C)`` in atomic units
         jmax: int - largest solved diatomic rotational angular momentum
         E_max: float - maximum internal energy in any ABC channel, in Hartree
         rho_min: float - ABC inner hyperradial hard wall in bohr
@@ -42,7 +42,7 @@ class DelvesDiatomBasis:
             in Hartree
     """
 
-    mass: tuple[float, float, float]
+    masses: tuple[float, float, float]
     jmax: int
     E_max: float
     rho_min: float
@@ -84,34 +84,34 @@ class DelvesDiatomBasis:
 
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
-class DelvesMonomer:
+class Delves:
     """
     Physical monomer information required by a Delves reactive system.
 
     The ABC asymptotic eigenstates, automatic sine basis, and reaction channels
-    are deliberately absent. They are constructed later by ``build_ScattSystem``
+    are deliberately absent. They are constructed later by ``build_system``
     from ``ChannelSpec.E_Y_cut`` and the angular truncations.
 
     Members:
-        mass: tuple[float,float,float] - atomic masses ``(A,B,C)`` in atomic units
+        masses: tuple[float,float,float] - atomic masses ``(A,B,C)`` in atomic units
         energy_zero: float - native total-PES energy subtracted from every
             threshold, total energy, and Hamiltonian value, in Hartree
     """
 
-    mass: tuple[float, float, float]
+    masses: tuple[float, float, float]
     energy_zero: float = 0.0
 
     def __post_init__(self) -> None:
-        masses = tuple(float(value) for value in self.mass)
+        masses = tuple(float(value) for value in self.masses)
         if len(masses) != 3 or any(not np.isfinite(value) or value <= 0.0 for value in masses):
-            message = f"Delves mass must contain three finite positive values, but got {self.mass!r}"
+            message = f"Delves masses must contain three finite positive values, but got {self.masses!r}"
             logger.error(message)
             raise ValueError(message)
         if not np.isfinite(self.energy_zero):
             message = f"Delves energy_zero must be finite, but got {self.energy_zero}"
             logger.error(message)
             raise ValueError(message)
-        object.__setattr__(self, "mass", masses)
+        object.__setattr__(self, "masses", masses)
 
 
 # ----------------------------------------------------------------------------------------
@@ -119,8 +119,8 @@ class DelvesMonomer:
 
 # ----------------------------------------------------------------------------------------
 def _minimum_asymptotic_energy(
-    total_potential: TotalPES,
-    mass: tuple[float, float, float],
+    potential: TotalPES,
+    masses: tuple[float, float, float],
     scaled_r_step: float,
     scaled_r_scan_max: float,
 ) -> float:
@@ -137,8 +137,8 @@ def _minimum_asymptotic_energy(
         V_a^asym(s) = V_total[R_a=100 bohr,s,gamma_a=pi/2].
 
     Inputs:
-        total_potential: TotalPES - native total three-body PES
-        mass: tuple[float,float,float] - atomic masses in atomic units
+        potential: TotalPES - native total three-body PES
+        masses: tuple[float,float,float] - atomic masses in atomic units
         scaled_r_step: float - asymptotic scan spacing in bohr
         scaled_r_scan_max: float - largest scanned mass-scaled bond coordinate
             in bohr
@@ -159,10 +159,10 @@ def _minimum_asymptotic_energy(
 
     n_scan = int(np.floor(scaled_r_scan_max / scaled_r_step + 1.0e-12))
     scaled_r = scaled_r_step * np.arange(1, n_scan + 1, dtype=np.float64)
-    potential = asymptotic_potential(total_potential, mass)
+    asym = asymptotic_potential(potential, masses)
     minima: list[float] = []
     for arrangement in range(1, 4):
-        values = potential(arrangement, scaled_r)
+        values = asym(arrangement, scaled_r)
         minimum_index = int(np.argmin(values))
         minimum = float(values[minimum_index])
         if 0 < minimum_index < scaled_r.size - 1:
@@ -171,7 +171,7 @@ def _minimum_asymptotic_energy(
             refined = cast(
                 Any,
                 minimize_scalar(
-                    lambda coordinate, arrangement=arrangement: float(potential(arrangement, np.asarray([coordinate]))[0]),
+                    lambda coordinate, arrangement=arrangement: float(asym(arrangement, np.asarray([coordinate]))[0]),
                     bounds=(lower, upper),
                     method="bounded",
                     options={"xatol": 1.0e-12},
@@ -187,21 +187,21 @@ def _minimum_asymptotic_energy(
 
 
 # ----------------------------------------------------------------------------------------
-def prepare_Delves(
-    total_potential: TotalPES,
-    mass: tuple[float, float, float],
+def prepare_delves(
+    potential: TotalPES,
+    masses: tuple[float, float, float],
     *,
     energy_zero: str = "native",
     scaled_r_step: float = 0.01,
     scaled_r_scan_max: float = 10.0,
-) -> DelvesMonomer:
+) -> Delves:
     r"""
     Prepare physical monomer information for Delves reactive scattering.
 
     This step selects the common energy zero but does not construct an ABC sine
     basis, solve asymptotic rovibrational states, or truncate channels. Those
     operations require the channel-level ``E_Y_cut`` and belong to
-    ``build_ScattSystem``.
+    ``build_system``.
 
     Formula:
         V_a^asym(s)=V_total[R_a=100,s,gamma_a=pi/2],
@@ -212,8 +212,8 @@ def prepare_Delves(
         arrangement-asymptotic minimum for ``energy_zero='minimum'``.
 
     Inputs:
-        total_potential: TotalPES - native scalar total three-body PES
-        mass: tuple[float,float,float] - atomic masses in atomic units
+        potential: TotalPES - native scalar total three-body PES
+        masses: tuple[float,float,float] - atomic masses in atomic units
         energy_zero: str - ``'native'`` or ``'minimum'``
         scaled_r_step: float - spacing used only to bracket an optional energy
             minimum, in bohr
@@ -221,15 +221,15 @@ def prepare_Delves(
             minimum search, in bohr
 
     Returns:
-        monomer: DelvesMonomer - masses and selected total-PES energy zero
+        monomer: Delves - masses and selected total-PES energy zero
     """
-    if not isinstance(total_potential, TotalPES):
+    if not isinstance(potential, TotalPES):
         message = "Delves monomer preparation requires a TotalPES"
         logger.error(message)
         raise TypeError(message)
-    masses = tuple(float(value) for value in mass)
-    if len(masses) != 3:
-        message = f"mass must contain three values, but got {mass!r}"
+    mass_tuple = tuple(float(value) for value in masses)
+    if len(mass_tuple) != 3:
+        message = f"masses must contain three values, but got {masses!r}"
         logger.error(message)
         raise ValueError(message)
     if energy_zero not in ("native", "minimum"):
@@ -239,9 +239,9 @@ def prepare_Delves(
 
     zero = 0.0
     if energy_zero == "minimum":
-        zero = _minimum_asymptotic_energy(total_potential, masses, scaled_r_step, scaled_r_scan_max)
+        zero = _minimum_asymptotic_energy(potential, mass_tuple, scaled_r_step, scaled_r_scan_max)
         logger.info(f"Delves energy zero set to asymptotic minimum {zero:.12e} Hartree in the native PES convention")
-    return DelvesMonomer(mass=masses, energy_zero=zero)
+    return Delves(masses=mass_tuple, energy_zero=zero)
 
 
 # ----------------------------------------------------------------------------------------
@@ -250,7 +250,7 @@ def prepare_Delves(
 # ----------------------------------------------------------------------------------------
 def build_delves_diatom_basis(
     asymptotic_potential: AsymptoticPotential,
-    mass: Sequence[float],
+    masses: Sequence[float],
     jmax: int,
     E_max: float,
     *,
@@ -296,7 +296,7 @@ def build_delves_diatom_basis(
         raise ValueError(message)
     masses, rho_min, scaled_r_max, n_sine, n_vib_quad, n_gamma_quad = _resolve_delves_sizes(
         asymptotic_potential,
-        mass,
+        masses,
         jmax,
         E_max,
         scaled_r_step=scaled_r_step,
@@ -325,7 +325,7 @@ def build_delves_diatom_basis(
         raise ValueError(message)
     records.sort(key=lambda item: item[0])
     return DelvesDiatomBasis(
-        mass=masses,
+        masses=masses,
         jmax=jmax,
         E_max=float(E_max),
         rho_min=rho_min,

@@ -27,9 +27,9 @@ def _is_structureless_x(states: Sequence[StateKey]) -> bool:
     if first_kind == "closed_shell":
         return all(s.get("j_X") == 0 and s.get("v_X") is None and s.get("t_X") is None and s.get("electronic_state_X") is None for s in states)
     if first_kind == "spin":
-        return all(s.get("two_f_X") == 0 and s.get("tau_X") == 0 and s.get("parity_X") == 1 and "v_X" not in s.as_dict() for s in states)
+        return all(s.get("f_X") == 0 and s.get("tau_X") == 0 and s.get("parity_X") == 1 and "v_X" not in s.as_dict() for s in states)
     if first_kind in ("electric", "magnetic"):
-        x_vals = {(s.get("two_m_X"), s.get("alpha_X"), s.get("parity_X")) for s in states}
+        x_vals = {(s.get("m_X"), s.get("alpha_X"), s.get("parity_X")) for s in states}
         return len(x_vals) == 1
     return False
 
@@ -76,12 +76,10 @@ def _normalize_state_mapping(mapping: Mapping[str, Any], states: Sequence[StateK
                 "state": "electronic_state_Y",
                 "electronic_state": "electronic_state_Y",
                 "f": "f_Y",
-                "two_f": "two_f_Y",
                 "tau": "tau_Y",
                 "parity": "parity_Y",
                 "epsilon": "parity_Y",
                 "m": "m_Y",
-                "two_m": "two_m_Y",
                 "alpha": "alpha_Y",
             }
             if key in short_map:
@@ -97,17 +95,17 @@ def _normalize_state_mapping(mapping: Mapping[str, Any], states: Sequence[StateK
         elif key == "epsilon_Y":
             key = "parity_Y"
         elif key in ("f_X", "j_X") and kind == "spin":
-            key = "two_f_X"
-            val = _to_doubled_int(val, raw_key)
+            key = "f_X"
+            val = _to_doubled_int(val, raw_key) / 2
         elif key in ("f_Y", "j_Y") and kind == "spin":
-            key = "two_f_Y"
-            val = _to_doubled_int(val, raw_key)
+            key = "f_Y"
+            val = _to_doubled_int(val, raw_key) / 2
         elif key == "m_X" and kind in ("electric", "magnetic"):
-            key = "two_m_X"
-            val = _to_doubled_int(val, raw_key)
+            key = "m_X"
+            val = _to_doubled_int(val, raw_key) / 2
         elif key == "m_Y" and kind in ("electric", "magnetic"):
-            key = "two_m_Y"
-            val = _to_doubled_int(val, raw_key)
+            key = "m_Y"
+            val = _to_doubled_int(val, raw_key) / 2
 
         if key not in available_keys:
             raise ValueError(f"Unknown state selector key {raw_key!r}; available keys: {sorted(available_keys)}")

@@ -30,7 +30,7 @@ from pyticc.spin.field_transform import (
     _prepare_vk,
     _set_vd_slice_device,
 )
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.monomer import Monomer
 
 
 @dataclass(frozen=True)
@@ -65,8 +65,8 @@ class FieldDressedProjection:
 class SharedCoupledPlan:
     """Cross-field shared V^K -> V_c plan and per-field V_c -> V_d projections."""
 
-    monomer_X: SpinMonomerBasis
-    monomer_Y: SpinMonomerBasis
+    monomer_X: Monomer
+    monomer_Y: Monomer
     a_labels: tuple[ALabel, ...]
     jp_blocks: tuple[SharedJPBlock, ...]
     fields: tuple[FieldDressedProjection, ...]

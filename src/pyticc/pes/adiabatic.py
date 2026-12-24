@@ -232,7 +232,7 @@ def get_Vgrid_triatom_diatom(
     beta_Y: NDArray[np.float64],
     *,
     processes: int = 1,
-    workspace_memory_mb: float = 256.0,
+    memory_mb: float = 256.0,
 ) -> NDArray[np.float64]:
     r"""Evaluate an ``ABC+DE`` interaction without materializing coordinate meshes.
 
@@ -256,15 +256,15 @@ def get_Vgrid_triatom_diatom(
         r_3: NDArray[np.float64] - DE bond-length nodes in bohr
         alpha_Y, beta_Y: NDArray[np.float64] - DE orientation nodes in radians
         processes: int - temporary PES worker processes for a radial batch
-        workspace_memory_mb: float - coordinate and PES-evaluation workspace target
+        memory_mb: float - coordinate and PES-evaluation workspace target
 
     Returns:
         V: NDArray[np.float64] - interaction values with shape
             ``(n_r1,n_r2,n_theta,n_beta_X,n_gamma_X,n_r3,n_alpha_Y,n_beta_Y)``
             for scalar R, or the same shape preceded by ``n_R``
     """
-    if not np.isfinite(workspace_memory_mb) or workspace_memory_mb <= 0.0:
-        raise ValueError("workspace_memory_mb must be positive and finite")
+    if not np.isfinite(memory_mb) or memory_mb <= 0.0:
+        raise ValueError("memory_mb must be positive and finite")
     axes = tuple(np.asarray(values, dtype=np.float64) for values in (r_1, r_2, theta, beta_X, gamma_X, r_3, alpha_Y, beta_Y))
     if any(values.ndim != 1 or values.size == 0 for values in axes):
         raise ValueError("Triatom-diatom coordinate axes must be non-empty one-dimensional arrays")
@@ -277,7 +277,7 @@ def get_Vgrid_triatom_diatom(
     n_grid = int(np.prod(grid_shape, dtype=np.int64))
     output = np.empty((radial_size, n_grid), dtype=np.float64)
     bytes_per_point = 8 * (len(axes) + 2 * max(1, radial_size))
-    tile_size = max(1, min(n_grid, int(workspace_memory_mb * 1024**2 // bytes_per_point)))
+    tile_size = max(1, min(n_grid, int(memory_mb * 1024**2 // bytes_per_point)))
     traversal_order = (0, 1, 2, 5, 3, 4, 6, 7)
     traversal_shape = tuple(grid_shape[index] for index in traversal_order)
     inverse_traversal_order = tuple(traversal_order.index(index) for index in range(len(axes)))

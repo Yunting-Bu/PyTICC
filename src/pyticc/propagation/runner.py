@@ -24,7 +24,6 @@ from pyticc.propagation.logd import (
     propagate_logD_points,
 )
 from pyticc.spin.channel import SpinChannelBasis
-from pyticc.spin.electric_channel import FSElectricChannelBasis
 
 if TYPE_CHECKING:
     from pyticc.scattering.hamiltonian import ScattHamiltonian
@@ -204,10 +203,6 @@ def propagate(
         config,
         hamiltonian.potential_grid_size,
         matrix_itemsize=hamiltonian.interaction_itemsize,
-        adiabatic_boundary=(
-            config.inelastic_boundary == "adiabatic"
-            or (config.inelastic_boundary == "auto" and isinstance(hamiltonian.basis, FSElectricChannelBasis))
-        ),
     )[0]
 
 
@@ -224,7 +219,6 @@ def _propagate_blocks(
     potential_grid_size: int,
     *,
     matrix_itemsize: int = 8,
-    adiabatic_boundary: bool = False,
 ) -> tuple[jax.Array, ...]:
     """
     Propagate prepared channel blocks through shared radial windows.
@@ -264,13 +258,13 @@ def _propagate_blocks(
     block_sizes = tuple(len(indices) for indices in blocks)
     resident_elements = sum(size**2 for size in block_sizes)
     correction_workspace_bytes = _correction_workspace_bytes(config)
-    state_itemsize = max(np.dtype(np.complex128 if config.mode == "capture" else np.float64).itemsize, matrix_itemsize)
+    state_itemsize = max(np.dtype(np.complex128 if config.boundary == "capture" else np.float64).itemsize, matrix_itemsize)
     planned_window_size = radial_window_size(
         len(radial_sectors),
         n_grid=potential_grid_size,
         n_channel=max(block_sizes),
         n_energy=energies.size,
-        memory_limit_mb=config.memory_mb,
+        memory_mb=config.memory_mb,
         state_matrix_elements=resident_elements,
         matrix_elements_per_point=resident_elements,
         state_itemsize=state_itemsize,
@@ -281,7 +275,7 @@ def _propagate_blocks(
         n_grid=potential_grid_size,
         n_channel=max(block_sizes),
         n_energy=energies.size,
-        memory_limit_mb=config.memory_mb,
+        memory_mb=config.memory_mb,
         state_matrix_elements=resident_elements,
         matrix_elements_per_point=resident_elements,
         state_itemsize=state_itemsize,
@@ -351,7 +345,6 @@ def _propagate_blocks(
                 sector_half_steps,
                 selected_device.device,
                 config,
-                adiabatic_boundary,
                 correction_workspace_bytes,
             )
             del W_points
@@ -437,7 +430,6 @@ def propagate_blocks(
         config,
         hamiltonian.potential_grid_size,
         matrix_itemsize=hamiltonian.interaction_itemsize,
-        adiabatic_boundary=config.inelastic_boundary == "adiabatic",
     )
 
 
@@ -461,14 +453,11 @@ def _advance_window(
     steps: NDArray[np.float64],
     device: JaxDevice,
     config: Propagation,
-    adiabatic: bool,
     workspace_bytes: int,
 ) -> jax.Array:
     """Initialize or resume the energy batch and advance it through one radial window."""
     if state is None:
-        state = initialize_logD_energies(
-            jax.device_put(points[0], device), jax.device_put(energies, device), reduced_mass, mode=config.mode, adiabatic=adiabatic
-        )
+        state = initialize_logD_energies(jax.device_put(points[0], device), jax.device_put(energies, device), reduced_mass, boundary=config.boundary)
     elif not isinstance(state, jax.Array):
         state = jax.device_put(state, device)
     return propagate_logD_points(state, energies, reduced_mass, steps, points, device=device, workspace_bytes=workspace_bytes)

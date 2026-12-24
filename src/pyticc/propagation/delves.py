@@ -130,7 +130,7 @@ def propagate_delves(
         logger.error(message)
         raise ValueError(message)
     selected_device = resolve_device(config.device)
-    reduced_mass, _ = mass_scale(basis.mass)
+    reduced_mass, _ = mass_scale(basis.masses)
     n_sector = len(radial_sectors)
     surface_current: DelvesSurface | None = None
     Y_current: jax.Array | None = None
@@ -144,7 +144,7 @@ def propagate_delves(
         surface_next = hamiltonian.surface(sector.radial_mid)
         width = sector.radial_end - sector.radial_start
         if Y_current is None:
-            if config.mode == "capture":
+            if config.boundary == "capture":
                 W_initial = _surface_W(surface_next.energies, reduced_mass, energies)
                 Y_initial = initialize_logD_capture(jax.device_put(W_initial, selected_device.device))
                 Y_current = _propagate_constant_sector(

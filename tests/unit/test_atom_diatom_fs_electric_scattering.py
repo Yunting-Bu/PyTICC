@@ -30,20 +30,20 @@ def _response(r0: float = 2.0, mu: float = 0.3) -> ticc.ElectricResponseTable:
     )
 
 
-def _sigma_monomer(jmax: int = 2, r0: float = 2.0, mass: float = 1000.0) -> ticc.SpinMonomerBasis:
+def _sigma_monomer(jmax: int = 2, r0: float = 2.0, mass: float = 1000.0) -> ticc.Monomer:
     vib = VibPODVR(np.array([r0]), np.array([0.0]), np.ones((1, 1)))
     rotor = FSConstants(B=1.0 / (2.0 * mass * r0**2))
     return build_spin_monomer(build_diatom_fs_basis(vib, tuple(2 * j for j in range(jmax + 1)), 0, 0, rotor))
 
 
-def _pi_monomer(two_js: tuple[int, ...] = (1, 3), r0: float = 2.0, mass: float = 1000.0) -> ticc.SpinMonomerBasis:
+def _pi_monomer(two_js: tuple[int, ...] = (1, 3), r0: float = 2.0, mass: float = 1000.0) -> ticc.Monomer:
     vib = VibPODVR(np.array([r0]), np.array([0.0]), np.ones((1, 1)))
     constants = FSConstants(A=0.008, B=1.0 / (2.0 * mass * r0**2), gamma=0.0004, P=0.0002, Q=0.0001)
     return build_spin_monomer(build_diatom_fs_basis(vib, two_js, 2, 1, constants))
 
 
-def _odd_p_atom() -> ticc.SpinMonomerBasis:
-    return ticc.prepare_atom_monomer(2, 1, -1, (1, 3), (0.0, 4.0e-4), unit="au", energy_zero=0.0)
+def _odd_p_atom() -> ticc.Monomer:
+    return ticc.prepare_atom(1, 0.5, -1, (0.5, 1.5), (0.0, 4.0e-4), unit="au", energy_zero=0.0)
 
 
 def _scalar_anisotropic_envelope(R: float | np.ndarray, coords: np.ndarray, *, center: float = 5.0, width: float = 1.2) -> np.ndarray:
@@ -69,12 +69,12 @@ def _lambda_anisotropic_pes(*, attractive: bool = False) -> LambdaPES:
 
 
 def _complex_atom_diatom_pes(
-    atom: ticc.SpinMonomerBasis,
-    diatom: ticc.SpinMonomerBasis,
+    atom: ticc.Monomer,
+    diatom: ticc.Monomer,
     *,
     attractive: bool = False,
 ) -> SpinResolvedPES:
-    spins = allowed_total_spins(atom.two_S, diatom.two_S)
+    spins = allowed_total_spins(atom.S, diatom.S)
     orbitals = orbital_product_states(atom, diatom)
     n_orb = len(orbitals)
 
@@ -99,12 +99,12 @@ def _complex_atom_diatom_pes(
                     out[:, s_idx, j, i] = val.conj()
         return out
 
-    return SpinResolvedPES(interaction=interaction, two_total_spins=spins, orbital_states=orbitals)
+    return SpinResolvedPES(interaction=interaction, total_spins=spins, orbital_states=orbitals)
 
 
 def _assert_zero_field_jp_blocks_match(
-    atom: ticc.SpinMonomerBasis,
-    diatom: ticc.SpinMonomerBasis,
+    atom: ticc.Monomer,
+    diatom: ticc.Monomer,
     pes: PESWrapper | LambdaPES | SpinResolvedPES,
     *,
     two_M: int,
@@ -117,11 +117,11 @@ def _assert_zero_field_jp_blocks_match(
     half_step: float = 0.01,
 ) -> None:
     """Verify zero-field S^(M) decouples across (J, P) and matches field-free spin_resolved BF."""
-    dressed_zero = ticc.build_DiatomFSElectricBasis(diatom, None, electric_strength=0.0)
-    sys_ele = ticc.build_ScattSystem(atom, dressed_zero, two_M=two_M, lmax=lmax, potential=pes, reduced_mass=reduced_mass)
-    assert isinstance(sys_ele.basis, ticc.FSElectricChannelBasis)
+    dressed_zero = ticc.prepare_electric(diatom, None, strength=0.0)
+    sys_ele = ticc.build_system(atom, dressed_zero, M=two_M / 2, lmax=lmax, potential=pes, reduced_mass=reduced_mass)
+    assert isinstance(sys_ele.basis, ticc.ElectricChannelBasis)
     grid_ele = ticc.prepare_potential(sys_ele, boundaries, (half_step,), n_theta=n_theta)
-    res_ele = ticc.solve(sys_ele, energies, grid_ele, ticc.Propagation(device="cpu", inelastic_boundary="adiabatic"))
+    res_ele = ticc.solve(sys_ele, energies, grid_ele, ticc.Propagation(device="cpu", boundary="adiabatic"))
     assert isinstance(res_ele, ticc.ScatteringResult)
 
     # Check unitarity on every open block.
@@ -150,12 +150,12 @@ def _assert_zero_field_jp_blocks_match(
 
     for parity in (1, -1):
         idx_jp_all = [i for i, jp in enumerate(jp_labels) if jp == (target_two_J, parity)]
-        sys_bf = ticc.build_ScattSystem(atom, diatom, two_J=target_two_J, system_parity=parity, potential=pes, reduced_mass=reduced_mass)
+        sys_bf = ticc.build_system(atom, diatom, Jtot=target_two_J / 2, system_parity=parity, potential=pes, reduced_mass=reduced_mass)
         assert isinstance(sys_bf.basis, ticc.SpinChannelBasis)
         if sys_bf.n_channel == 0:
             assert idx_jp_all == []
             continue
-        res_bf = ticc.solve(sys_bf, energies, grid_ele, ticc.Propagation(device="cpu", inelastic_boundary="adiabatic"))
+        res_bf = ticc.solve(sys_bf, energies, grid_ele, ticc.Propagation(device="cpu", boundary="adiabatic"))
         assert isinstance(res_bf, ticc.ScatteringResult)
         bf_indices = {(c.block_X, c.tau_X, c.block_Y, c.tau_Y, c.two_fXY, c.two_K): i for i, c in enumerate(sys_bf.basis)}
         bf_rows = [i for i, row in enumerate(transform.bf) if (row.two_J, row.parity) == (target_two_J, parity)]
@@ -194,11 +194,11 @@ def _check_free_scattering_and_reports() -> None:
     """Check analytical free-scattering phases, multi-energy outputs, and atom-diatom report filters."""
     atom = _odd_p_atom()
     sigma = _sigma_monomer(jmax=2)
-    dressed = ticc.build_DiatomFSElectricBasis(sigma, _response(mu=0.3), electric_strength=1.0e-3)
+    dressed = ticc.prepare_electric(sigma, _response(mu=0.3), strength=1.0e-3)
     zero_pes = PESWrapper(interaction=lambda R, coords: np.zeros(coords.shape[1]))
     reduced_mass = 2000.0
-    system = ticc.build_ScattSystem(atom, dressed, two_M=1, lmax=1, potential=zero_pes, reduced_mass=reduced_mass)
-    assert isinstance(system.basis, ticc.FSElectricChannelBasis)
+    system = ticc.build_system(atom, dressed, M=0.5, lmax=1, potential=zero_pes, reduced_mass=reduced_mass)
+    assert isinstance(system.basis, ticc.ElectricChannelBasis)
     R_start, R_end = 4.0, 9.0
     pgrid = ticc.prepare_potential(system, (R_start, R_end), (0.02,), n_theta=6)
 
@@ -239,10 +239,10 @@ def _check_free_scattering_and_reports() -> None:
 
     full_s = ticc.report.smatrix(result, energy_indices=0)
     assert "j_X" in full_s and "j_X'" in full_s and "alpha_Y" in full_s
-    filtered_s = ticc.report.smatrix(result, energy_indices=1, two_j_X=1, two_m_X=1, alpha_Y=0, l=0, two_j_X_prime=3, l_prime=1)
+    filtered_s = ticc.report.smatrix(result, energy_indices=1, j_X=0.5, m_X=0.5, alpha_Y=0, l=0, j_X_prime=1.5, l_prime=1)
     assert "Etot/cm-1" in filtered_s and len(filtered_s.splitlines()) > 3
     with pytest.raises(ValueError, match="initial electric-field selection"):
-        ticc.report.smatrix(result, two_j_X=9)
+        ticc.report.smatrix(result, j_X=4.5)
     with pytest.raises(ValueError, match="final electric-field selection"):
         ticc.report.smatrix(result, l_prime=99)
     with pytest.raises(ValueError, match="Filters v do not apply to A\\+BC_electric"):
@@ -251,26 +251,26 @@ def _check_free_scattering_and_reports() -> None:
         ticc.report.smatrix(result, block_index=0)
 
     # Atom-only two_j_X filter is rejected on AB+CD_electric.
-    sys_22 = ticc.build_ScattSystem(dressed, dressed, two_M=0, lmax=0, potential=zero_pes, reduced_mass=reduced_mass)
+    sys_22 = ticc.build_system(dressed, dressed, M=0, lmax=0, potential=zero_pes, reduced_mass=reduced_mass)
     grid_22 = ticc.prepare_potential(sys_22, (4.0, 5.0), (0.5,), n_theta_X=4, n_theta_Y=4, n_phi=4)
     res_22 = ticc.solve(sys_22, np.array([2.0e-3]), grid_22, ticc.Propagation(device="cpu"))
     assert isinstance(res_22, ticc.ScatteringResult)
-    with pytest.raises(ValueError, match="Filters two_j_X do not apply to AB\\+CD_electric"):
-        ticc.report.smatrix(res_22, two_j_X=0)
+    with pytest.raises(ValueError, match="Filters j_X do not apply to AB\\+CD_electric"):
+        ticc.report.smatrix(res_22, j_X=0)
 
 
 def _check_zero_field_matches_spin_resolved_bf() -> None:
     """Zero-field S^(M) matches spin_resolved BF for 1S+1Sigma, 1S+2Pi (LambdaPES), and 2P+1Sigma (complex)."""
-    atom_s = ticc.prepare_structureless_atom()
+    atom_s = ticc.prepare_atom()
     sigma = _sigma_monomer(jmax=2)
     scalar_pes = PESWrapper(interaction=lambda R, c: 8.0e-4 * np.exp(-(((R - 4.0) / 0.4) ** 2)) * (1.0 + 0.4 * np.cos(c[1]) + 0.2 * np.cos(2 * c[1])))
 
     # 1. Integer M=0: 1S + 1Sigma, complete J=0, P=+/-1 blocks with shared .ptg and on-the-fly parity.
-    dressed_zero = ticc.build_DiatomFSElectricBasis(sigma, None, electric_strength=0.0)
-    sys_ele = ticc.build_ScattSystem(atom_s, dressed_zero, two_M=0, lmax=2, potential=scalar_pes, reduced_mass=2000.0)
-    assert isinstance(sys_ele.basis, ticc.FSElectricChannelBasis)
+    dressed_zero = ticc.prepare_electric(sigma, None, strength=0.0)
+    sys_ele = ticc.build_system(atom_s, dressed_zero, M=0, lmax=2, potential=scalar_pes, reduced_mass=2000.0)
+    assert isinstance(sys_ele.basis, ticc.ElectricChannelBasis)
     E_sigma = np.array([float(np.max(sys_ele.basis.E_int) + 2.0e-4)])
-    sys_sr = ticc.build_ScattSystem(atom_s, sigma, two_J=0, system_parity=1, potential=scalar_pes, reduced_mass=2000.0)
+    sys_sr = ticc.build_system(atom_s, sigma, Jtot=0, system_parity=1, potential=scalar_pes, reduced_mass=2000.0)
     grid_sr = ticc.prepare_potential(sys_sr, (4.0, 8.0), (0.01,), n_theta=8)
     grid_ele = ticc.prepare_potential(sys_ele, (4.0, 8.0), (0.01,), n_theta=8)
     res_own = ticc.solve(sys_ele, E_sigma, grid_ele, ticc.Propagation(device="cpu"))
@@ -283,28 +283,28 @@ def _check_zero_field_matches_spin_resolved_bf() -> None:
 
     # Nuclear spins on both partners, with a nonzero diatom spin-rotation coupling.
     nucleus = ticc.NuclearSpinSpec
-    atom_hfs = build_spin_monomer(atom_s.fs, nuclear=nucleus((1,)))
+    atom_hfs = build_spin_monomer(atom_s.fs, nuclear=nucleus((0.5,)))
     diatom_hfs = build_spin_monomer(
-        _sigma_monomer(1).fs, nuclear=nucleus((0, 1)), hfs_constants=ticc.HFSConstants.from_unit("MHz", spin_rotation=(0, 50))
+        _sigma_monomer(1).fs, nuclear=nucleus((0, 0.5)), hfs_constants=ticc.HFSConstants.from_unit("MHz", spin_rotation=(0, 50))
     )
     _assert_zero_field_jp_blocks_match(atom_hfs, diatom_hfs, scalar_pes, two_M=0, lmax=2, target_two_J=0, energies=E_sigma)
-    dressed = ticc.build_DiatomFSElectricBasis(diatom_hfs, _response(), electric_strength=1e-4)
-    system = ticc.build_ScattSystem(atom_hfs, dressed, two_M=0, lmax=1, potential=scalar_pes, reduced_mass=2000.0)
+    dressed = ticc.prepare_electric(diatom_hfs, _response(), strength=1e-4)
+    system = ticc.build_system(atom_hfs, dressed, M=0, lmax=1, potential=scalar_pes, reduced_mass=2000.0)
     grid = ticc.prepare_potential(system, (4.0, 8.0), (0.05,), n_theta=8)
     prop = ticc.Propagation(device="cpu")
     reference = ticc.solve(system, E_sigma, grid, prop)
     assert "alpha_X" in ticc.report.channels(system.basis)
     assert "alpha_X" in ticc.report.smatrix(reference)
     with pytest.raises(ValueError):
-        ticc.report.smatrix(reference, two_j_X=0)
-    scan = ticc.scan_fields(
+        ticc.report.smatrix(reference, j_X=0)
+    scan = ticc.scan_electric(
         atom_hfs,
         diatom_hfs,
         None,
         _response(),
         [0.0, 1e-4],
         E_sigma,
-        two_M=0,
+        M=0,
         lmax=1,
         potential=scalar_pes,
         reduced_mass=2000.0,
@@ -339,22 +339,22 @@ def _check_zero_field_matches_spin_resolved_bf() -> None:
 
 def _check_finite_field_benchmark_and_symmetries() -> None:
     """Match finite-field S^(M) against 4D direct SF, verify M=0 reflection blocking, and +/-M mapping."""
-    atom_s = ticc.prepare_structureless_atom()
+    atom_s = ticc.prepare_atom()
     sigma = _sigma_monomer(jmax=2)
-    dressed = ticc.build_DiatomFSElectricBasis(sigma, _response(mu=0.35), electric_strength=1.5e-3)
+    dressed = ticc.prepare_electric(sigma, _response(mu=0.35), strength=1.5e-3)
     reduced_mass = 2000.0
     pes = PESWrapper(interaction=_scalar_anisotropic_envelope)
 
-    center = ticc.build_ScattSystem(atom_s, dressed, two_M=0, lmax=1, potential=pes, reduced_mass=reduced_mass)
-    assert isinstance(center.basis, ticc.FSElectricChannelBasis)
+    center = ticc.build_system(atom_s, dressed, M=0, lmax=1, potential=pes, reduced_mass=reduced_mass)
+    assert isinstance(center.basis, ticc.ElectricChannelBasis)
     pgrid = ticc.prepare_potential(center, (4.0, 9.5), (0.01,), n_theta=8)
     thresholds = np.unique(np.round(center.basis.E_int, 14))
     energies = np.array([0.5 * (thresholds[0] + thresholds[1]), float(thresholds[-1] + 1.5e-3)])
 
     # 1. Compare M = -1, 0, +1 against independent 4D SF integral propagation.
     for two_M in (-2, 0, 2):
-        system = ticc.build_ScattSystem(atom_s, dressed, two_M=two_M, lmax=1, potential=pes, reduced_mass=reduced_mass)
-        assert isinstance(system.basis, ticc.FSElectricChannelBasis)
+        system = ticc.build_system(atom_s, dressed, M=two_M / 2, lmax=1, potential=pes, reduced_mass=reduced_mass)
+        assert isinstance(system.basis, ticc.ElectricChannelBasis)
         result = ticc.solve(system, energies, pgrid, ticc.Propagation(device="cpu"))
         assert isinstance(result, ticc.ScatteringResult)
         for smat in result.Smat:
@@ -382,7 +382,7 @@ def _check_finite_field_benchmark_and_symmetries() -> None:
             np.testing.assert_allclose(actual, expected, atol=1e-10, rtol=0.0)
 
     # 2. M=0 reflection_symmetry blocking (+1/-1) recombines to unblocked S^(0) (including empty block).
-    prop_ad = ticc.Propagation(device="cpu", inelastic_boundary="adiabatic")
+    prop_ad = ticc.Propagation(device="cpu", boundary="adiabatic")
     res_full = ticc.solve(center, energies[1:], pgrid, prop_ad)
     assert isinstance(res_full, ticc.ScatteringResult)
     V_full_mid = build_hamiltonian(center, potential_grid=pgrid).V(5.0)
@@ -390,8 +390,8 @@ def _check_finite_field_benchmark_and_symmetries() -> None:
     S_rec = np.zeros_like(res_full.Smat[0])
     total_ch = 0
     for sigma_ref in (1, -1):
-        sys_ref = ticc.build_ScattSystem(atom_s, dressed, two_M=0, lmax=1, reflection_symmetry=sigma_ref, potential=pes, reduced_mass=reduced_mass)
-        assert isinstance(sys_ref.basis, ticc.FSElectricChannelBasis)
+        sys_ref = ticc.build_system(atom_s, dressed, M=0, lmax=1, reflection_symmetry=sigma_ref, potential=pes, reduced_mass=reduced_mass)
+        assert isinstance(sys_ref.basis, ticc.ElectricChannelBasis)
         total_ch += sys_ref.n_channel
         Q = sys_ref.basis.adaptation_matrix()
         assert Q is not None
@@ -399,7 +399,7 @@ def _check_finite_field_benchmark_and_symmetries() -> None:
         res_ref = ticc.solve(sys_ref, energies[1:], pgrid, prop_ad)
         assert isinstance(res_ref, ticc.ScatteringResult)
         with pytest.raises(ValueError, match="projection"):
-            ticc.report.smatrix(res_ref, two_m_Y=2)
+            ticc.report.smatrix(res_ref, m_Y=1)
         S_rec += Q @ res_ref.Smat[0] @ Q.T
     assert total_ch == center.n_channel
     np.testing.assert_allclose(V_rec, V_full_mid, atol=1e-14, rtol=0.0)
@@ -407,8 +407,8 @@ def _check_finite_field_benchmark_and_symmetries() -> None:
 
     # Empty reflection block (1S + 1Sigma, j=0, lmax=0 has only sigma=+1; sigma=-1 has 0 channels).
     sig0 = _sigma_monomer(jmax=0)
-    dsig0 = ticc.build_DiatomFSElectricBasis(sig0, _response(mu=0.3), electric_strength=1.0e-3)
-    sys_empty = ticc.build_ScattSystem(atom_s, dsig0, two_M=0, lmax=0, reflection_symmetry=-1, potential=pes, reduced_mass=reduced_mass)
+    dsig0 = ticc.prepare_electric(sig0, _response(mu=0.3), strength=1.0e-3)
+    sys_empty = ticc.build_system(atom_s, dsig0, M=0, lmax=0, reflection_symmetry=-1, potential=pes, reduced_mass=reduced_mass)
     assert sys_empty.n_channel == 0
     res_empty = ticc.solve(sys_empty, np.array([1.0e-3]), pgrid, ticc.Propagation(device="cpu"))
     assert isinstance(res_empty, ticc.ScatteringResult)
@@ -416,11 +416,11 @@ def _check_finite_field_benchmark_and_symmetries() -> None:
 
     # 3. Half-integer +/-M reflection relation S^(-1/2) = R S^(+1/2) R^T on 1S + 2Pi LambdaPES.
     pi = _pi_monomer(two_js=(1, 3))
-    dressed_pi = ticc.build_DiatomFSElectricBasis(pi, _response(mu=0.3), electric_strength=1.0e-3)
+    dressed_pi = ticc.prepare_electric(pi, _response(mu=0.3), strength=1.0e-3)
     lambda_pes = _lambda_anisotropic_pes(attractive=False)
-    sys_p = ticc.build_ScattSystem(atom_s, dressed_pi, two_M=1, lmax=1, potential=lambda_pes, reduced_mass=reduced_mass)
-    sys_m = ticc.build_ScattSystem(atom_s, dressed_pi, two_M=-1, lmax=1, potential=lambda_pes, reduced_mass=reduced_mass)
-    assert isinstance(sys_p.basis, ticc.FSElectricChannelBasis) and isinstance(sys_m.basis, ticc.FSElectricChannelBasis)
+    sys_p = ticc.build_system(atom_s, dressed_pi, M=0.5, lmax=1, potential=lambda_pes, reduced_mass=reduced_mass)
+    sys_m = ticc.build_system(atom_s, dressed_pi, M=-0.5, lmax=1, potential=lambda_pes, reduced_mass=reduced_mass)
+    assert isinstance(sys_p.basis, ticc.ElectricChannelBasis) and isinstance(sys_m.basis, ticc.ElectricChannelBasis)
     grid_pi = ticc.prepare_potential(sys_p, (4.0, 8.5), (0.04,), n_theta=8)
     E_pi = np.array([float(np.max(sys_p.basis.E_int) + 1.0e-3)])
     res_p = ticc.solve(sys_p, E_pi, grid_pi, ticc.Propagation(device="cpu"))
@@ -435,21 +435,21 @@ def _check_finite_field_benchmark_and_symmetries() -> None:
 
 def _check_capture_boundary_and_convergence() -> None:
     """Check capture flux loss & R_max convergence (real & complex V_d), plus parameter sensitivity."""
-    atom_s = ticc.prepare_structureless_atom()
+    atom_s = ticc.prepare_atom()
     reduced_mass = 2000.0
 
     # 1. Capture mode on 1S + 2Pi attractive LambdaPES (real V_d, multi-energy).
     pi = _pi_monomer(two_js=(1,))
-    dressed_pi = ticc.build_DiatomFSElectricBasis(pi, _response(mu=0.25), electric_strength=1.0e-3)
+    dressed_pi = ticc.prepare_electric(pi, _response(mu=0.25), strength=1.0e-3)
     cap_pes = _lambda_anisotropic_pes(attractive=True)
-    sys_cap = ticc.build_ScattSystem(atom_s, dressed_pi, two_M=1, lmax=1, potential=cap_pes, reduced_mass=reduced_mass)
-    assert isinstance(sys_cap.basis, ticc.FSElectricChannelBasis)
+    sys_cap = ticc.build_system(atom_s, dressed_pi, M=0.5, lmax=1, potential=cap_pes, reduced_mass=reduced_mass)
+    assert isinstance(sys_cap.basis, ticc.ElectricChannelBasis)
     energies_cap = np.array([float(sys_cap.basis.E_int[0] + 4.0e-4), float(np.max(sys_cap.basis.E_int) + 1.2e-3)])
 
     cap_results = []
     for R_end in (8.0, 10.0, 12.0):
         grid = ticc.prepare_potential(sys_cap, (3.5, R_end), (0.04,), n_theta=6)
-        res = ticc.solve(sys_cap, energies_cap, grid, ticc.Propagation(mode="capture", device="cpu"))
+        res = ticc.solve(sys_cap, energies_cap, grid, ticc.Propagation(boundary="capture", device="cpu"))
         assert isinstance(res, ticc.ScatteringResult)
         assert res.Y_propagated.dtype == np.complex128
         for smat in res.Smat:
@@ -467,11 +467,11 @@ def _check_capture_boundary_and_convergence() -> None:
     # 2. Capture mode on open-shell 2P + 1Sigma attractive complex matrix PES.
     atom_p = _odd_p_atom()
     sigma_j1 = _sigma_monomer(jmax=1)
-    dressed_sig1 = ticc.build_DiatomFSElectricBasis(sigma_j1, _response(mu=0.25), electric_strength=1.0e-3)
+    dressed_sig1 = ticc.prepare_electric(sigma_j1, _response(mu=0.25), strength=1.0e-3)
     cx_cap_pes = _complex_atom_diatom_pes(atom_p, sigma_j1, attractive=True)
-    sys_cx_cap = ticc.build_ScattSystem(atom_p, dressed_sig1, two_M=1, lmax=0, potential=cx_cap_pes, reduced_mass=reduced_mass)
+    sys_cx_cap = ticc.build_system(atom_p, dressed_sig1, M=0.5, lmax=0, potential=cx_cap_pes, reduced_mass=reduced_mass)
     grid_cx = ticc.prepare_potential(sys_cx_cap, (3.5, 9.0), (0.05,), n_theta=6)
-    res_cx_cap = ticc.solve(sys_cx_cap, np.array([1.2e-3]), grid_cx, ticc.Propagation(mode="capture", device="cpu"))
+    res_cx_cap = ticc.solve(sys_cx_cap, np.array([1.2e-3]), grid_cx, ticc.Propagation(boundary="capture", device="cpu"))
     assert isinstance(res_cx_cap, ticc.ScatteringResult)
     smat_cx = res_cx_cap.Smat[0]
     loss_cx = np.eye(smat_cx.shape[0]) - smat_cx.conj().T @ smat_cx
@@ -486,9 +486,9 @@ def _check_capture_boundary_and_convergence() -> None:
 
     pes_conv = PESWrapper(interaction=poly_pes)
     sigma2 = _sigma_monomer(jmax=2)
-    dressed2 = ticc.build_DiatomFSElectricBasis(sigma2, _response(mu=0.35), electric_strength=1.5e-3)
-    sys_base = ticc.build_ScattSystem(atom_s, dressed2, two_M=0, lmax=1, potential=pes_conv, reduced_mass=reduced_mass)
-    assert isinstance(sys_base.basis, ticc.FSElectricChannelBasis)
+    dressed2 = ticc.prepare_electric(sigma2, _response(mu=0.35), strength=1.5e-3)
+    sys_base = ticc.build_system(atom_s, dressed2, M=0, lmax=1, potential=pes_conv, reduced_mass=reduced_mass)
+    assert isinstance(sys_base.basis, ticc.ElectricChannelBasis)
     E_test = np.array([float(dressed2.relative_energies(0)[0] + 1.0e-4)])  # Only ground-state channels open; excited closed.
 
     # Radial half-step h convergence (O(h^4)).
@@ -529,10 +529,10 @@ def _check_capture_boundary_and_convergence() -> None:
         return complex(r.Smat[0][0, 0])
 
     s00_j1 = solve_s00(
-        ticc.build_ScattSystem(
+        ticc.build_system(
             atom_s,
-            ticc.build_DiatomFSElectricBasis(_sigma_monomer(jmax=1), _response(mu=0.35), electric_strength=1.5e-3),
-            two_M=0,
+            ticc.prepare_electric(_sigma_monomer(jmax=1), _response(mu=0.35), strength=1.5e-3),
+            M=0,
             lmax=1,
             potential=pes_conv,
             reduced_mass=reduced_mass,
@@ -540,10 +540,10 @@ def _check_capture_boundary_and_convergence() -> None:
     )
     s00_j2 = solve_s00(sys_base)
     s00_j3 = solve_s00(
-        ticc.build_ScattSystem(
+        ticc.build_system(
             atom_s,
-            ticc.build_DiatomFSElectricBasis(_sigma_monomer(jmax=3), _response(mu=0.35), electric_strength=1.5e-3),
-            two_M=0,
+            ticc.prepare_electric(_sigma_monomer(jmax=3), _response(mu=0.35), strength=1.5e-3),
+            M=0,
             lmax=1,
             potential=pes_conv,
             reduced_mass=reduced_mass,
@@ -552,10 +552,10 @@ def _check_capture_boundary_and_convergence() -> None:
     assert abs(s00_j2 - s00_j3) < abs(s00_j1 - s00_j3)
 
     s00_no_closed = solve_s00(
-        ticc.build_ScattSystem(
+        ticc.build_system(
             atom_s,
             dressed2,
-            two_M=0,
+            M=0,
             lmax=1,
             channel=ticc.ChannelSpec(E_Y_cut=1.0e-6),
             potential=pes_conv,
@@ -564,8 +564,8 @@ def _check_capture_boundary_and_convergence() -> None:
     )
     assert abs(s00_no_closed - s00_j2) > 1e-6
 
-    s00_l0 = solve_s00(ticc.build_ScattSystem(atom_s, dressed2, two_M=0, lmax=0, potential=pes_conv, reduced_mass=reduced_mass))
-    s00_l2 = solve_s00(ticc.build_ScattSystem(atom_s, dressed2, two_M=0, lmax=2, potential=pes_conv, reduced_mass=reduced_mass))
+    s00_l0 = solve_s00(ticc.build_system(atom_s, dressed2, M=0, lmax=0, potential=pes_conv, reduced_mass=reduced_mass))
+    s00_l2 = solve_s00(ticc.build_system(atom_s, dressed2, M=0, lmax=2, potential=pes_conv, reduced_mass=reduced_mass))
     assert abs(s00_j2 - s00_l2) < abs(s00_l0 - s00_l2)
 
 
@@ -576,8 +576,8 @@ def test_atom_diatom_electric_stage3_scattering() -> None:
     _check_finite_field_benchmark_and_symmetries()
     _check_capture_boundary_and_convergence()
     atom, pi = _odd_p_atom(), _pi_monomer((1,))
-    dressed = ticc.build_DiatomFSElectricBasis(pi, _response(), electric_strength=1e-4)
-    system = ticc.build_ScattSystem(atom, dressed, two_M=0, lmax=1, potential=_complex_atom_diatom_pes(atom, pi), reduced_mass=2000.0)
+    dressed = ticc.prepare_electric(pi, _response(), strength=1e-4)
+    system = ticc.build_system(atom, dressed, M=0, lmax=1, potential=_complex_atom_diatom_pes(atom, pi), reduced_mass=2000.0)
     transform = ticc.build_electric_transform(atom, pi, system.basis)
     b = transform.Tt @ transform.U
     np.testing.assert_allclose(b.conj().T @ b, np.eye(system.n_channel), atol=1e-12, rtol=0)
@@ -588,14 +588,14 @@ def test_atom_diatom_electric_stage3_scattering() -> None:
     assert len(smat) > 1
     np.testing.assert_allclose(smat.conj().T @ smat, np.eye(len(smat)), atol=1e-11, rtol=0)
 
-    scan = ticc.scan_fields(
+    scan = ticc.scan_electric(
         atom,
         pi,
         None,
         _response(),
         [0.0, 1e-4],
         [0.002],
-        two_M=0,
+        M=0,
         lmax=1,
         potential=system.potential,
         reduced_mass=2000.0,
@@ -607,3 +607,27 @@ def test_atom_diatom_electric_stage3_scattering() -> None:
     )
     np.testing.assert_allclose(scan[1].result.Smat[0], smat, atol=1e-11, rtol=0)
     assert scan[0].result.basis.monomer_X is scan[1].result.basis.monomer_X
+    assert scan[0].result.basis.monomer_X.electric_strength is None
+    assert scan[0].result.basis.electric_strength != scan[1].result.basis.electric_strength
+
+    from pyticc.tensor import derive
+
+    scan = ticc.scan_electric(
+        atom,
+        pi,
+        None,
+        None,
+        [0.0, 1e-4],
+        [0.002],
+        field_terms_Y=derive("Electric", "-mu*E*C(1)").bind({"mu": 0.3}),
+        M=0,
+        lmax=1,
+        potential=system.potential,
+        reduced_mass=2000.0,
+        boundaries=(4.0, 8.0),
+        half_steps=(0.05,),
+        potential_grid=grid,
+        propagation=ticc.Propagation(device="cpu", memory_mb=0.15),
+        _use_device_kernels=True,
+    )
+    np.testing.assert_allclose(scan[1].result.Smat[0], smat, atol=1e-11, rtol=0)

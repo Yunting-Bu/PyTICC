@@ -43,7 +43,7 @@ def run() -> ticc.ScatteringResult:
 
         # Prepare the monomers.
         Cl = ticc.prepare_atom()
-        H2O = ticc.prepare_Triatom(
+        H2O = ticc.prepare_triatom(
             potential=monomer_potential,
             r=((1.2, 2.8), (1.2, 2.8)),
             n_dvr=(24, 24),
@@ -63,7 +63,7 @@ def run() -> ticc.ScatteringResult:
         reduced_mass = ticc.reduced_mass(mass1=m_Cl, mass2=2.0 * m_H + m_O)
 
         # Build the scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=Cl,
             monomer_Y=H2O,
             Jtot=0,
@@ -84,7 +84,7 @@ def run() -> ticc.ScatteringResult:
 
         # Propagate and match the scattering solutions.
         return ticc.solve(
-            problem=system,
+            system=system,
             Etot=np.array([300.0]) * ticc.CM2AU,
             potential_grid=grid,
             propagation=ticc.Propagation(device="cpu"),

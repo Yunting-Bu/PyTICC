@@ -25,7 +25,7 @@ def run() -> ticc.CoupledStatesResult:
         m_KRb = m_Rb + m_K
 
         # Prepare the diatomic basis.
-        KRb = ticc.prepare_Diatom(
+        KRb = ticc.prepare_diatom(
             potential=pes.monomer_X,
             r=(4.8, 13.2),
             n_dvr=99,
@@ -36,7 +36,7 @@ def run() -> ticc.CoupledStatesResult:
         )
 
         # Build the scattering system.
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             monomer_X=KRb,
             monomer_Y=KRb,
             Jtot=2,
@@ -69,11 +69,11 @@ def run() -> ticc.CoupledStatesResult:
 
         # Propagate and match the scattering solutions.
         return ticc.solve(
-            problem=system,
+            system=system,
             Etot=np.array([1.0e-8, 1.0e-7, 1.0e-6, 1.0e-5, 1.0e-4, 1.0]) * ticc.CM2AU,
             potential_grid=grid,
             propagation=ticc.Propagation(
-                mode="capture",
+                boundary="capture",
                 memory_mb=512.0,
                 device="auto",
                 print_verbose=False,

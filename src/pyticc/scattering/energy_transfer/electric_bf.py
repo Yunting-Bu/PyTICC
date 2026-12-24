@@ -7,8 +7,7 @@ from collections.abc import Callable, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from pyticc.basis.monomer.atom_electric_fs import AtomFSElectricBasis
-from pyticc.basis.monomer.diatom_electric_fs import DiatomFSElectricBasis
+from pyticc.basis.monomer.electric import Electric
 from pyticc.matrix.interaction.spin_amplitudes import AngularQuadrature
 from pyticc.pes.adiabatic import PESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
@@ -36,8 +35,8 @@ from pyticc.scattering.potential import (
     PotentialGrid,
     StoragePath,
 )
-from pyticc.spin.electric_channel import FSElectricChannelBasis
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
+from pyticc.spin.monomer import Monomer
 from pyticc.system import Approx, ScatteringType, ScattSystem
 
 ElectricBFVBasis = FieldBFVBasis
@@ -51,47 +50,40 @@ extract_bf_vk = extract_field_bf_vk
 
 def require_electric_system(
     system: ScattSystem,
-) -> tuple[FSElectricChannelBasis, SpinMonomerBasis, SpinMonomerBasis, PESWrapper | SpinResolvedPES, ScatteringType]:
+) -> tuple[ElectricChannelBasis, Monomer, Monomer, PESWrapper | SpinResolvedPES, ScatteringType]:
     """Validate an A+BC_electric or AB+CD_electric ScattSystem and return its unpacked components."""
-    if not isinstance(system.monomer_Y, DiatomFSElectricBasis):
-        raise TypeError("Electric-field scattering requires a DiatomFSElectricBasis as monomer_Y")
-    if not isinstance(system.basis, FSElectricChannelBasis):
-        raise TypeError("Electric-field channels must be prepared by build_ScattSystem")
+    if not isinstance(system.monomer_Y, Electric) or not system.monomer_Y.is_diatom:
+        raise TypeError("Electric-field scattering requires a diatomic Electric monomer_Y")
+    if not isinstance(system.basis, ElectricChannelBasis):
+        raise TypeError("Electric-field channels must be prepared by build_system")
     basis = system.basis
 
-    if isinstance(system.monomer_X, DiatomFSElectricBasis):
-        scattering_type = ScatteringType.DIATOM_DIATOM_ELECTRIC
-        if basis.is_atom_diatom:
-            raise TypeError("AB+CD_electric system cannot hold an atom-diatom channel basis")
+    if isinstance(system.monomer_X, Electric):
+        mon_X = system.monomer_X.monomer
+        scattering_type = ScatteringType.ATOM_DIATOM_ELECTRIC if mon_X.is_atom else ScatteringType.DIATOM_DIATOM_ELECTRIC
+        if basis.is_atom_diatom != mon_X.is_atom:
+            raise TypeError(f"{scattering_type.value} does not match the electric channel basis")
         if basis.monomer_X is not system.monomer_X:
-            raise ValueError("System and FSElectricChannelBasis must use the same field-dressed monomer_X object")
-        mon_X = system.monomer_X.monomer
-    elif isinstance(system.monomer_X, AtomFSElectricBasis):
-        scattering_type = ScatteringType.ATOM_DIATOM_ELECTRIC
-        if not basis.is_atom_diatom:
-            raise TypeError("A+BC_electric system must hold an atom-diatom channel basis")
-        if basis.monomer_X is not system.monomer_X or basis.monomer_X.monomer is not system.monomer_X.monomer:
-            raise ValueError("System and FSElectricChannelBasis must use the same AtomFSElectricBasis object")
-        mon_X = system.monomer_X.monomer
-    elif isinstance(system.monomer_X, SpinMonomerBasis) and system.monomer_X.is_atom:
+            raise ValueError("System and ElectricChannelBasis must use the same Electric monomer_X object")
+    elif isinstance(system.monomer_X, Monomer) and system.monomer_X.is_atom:
         scattering_type = ScatteringType.ATOM_DIATOM_ELECTRIC
         if not basis.is_atom_diatom:
             raise TypeError("A+BC_electric system must hold an atom-diatom channel basis")
         if basis.monomer_X.monomer is not system.monomer_X:
-            raise ValueError("System and FSElectricChannelBasis must use the same field-free atom monomer object")
+            raise ValueError("System and ElectricChannelBasis must use the same field-free atom monomer object")
         mon_X = system.monomer_X
     else:
-        raise TypeError("Electric-field scattering requires an atomic SpinMonomerBasis, AtomFSElectricBasis, or DiatomFSElectricBasis for monomer_X")
+        raise TypeError("Electric-field scattering requires an atomic Monomer or Electric for monomer_X")
 
     label = scattering_type.value
     if basis.monomer_Y is not system.monomer_Y:
-        raise ValueError("System and FSElectricChannelBasis must use the same field-dressed monomer_Y object")
+        raise ValueError("System and ElectricChannelBasis must use the same field-dressed monomer_Y object")
     if system.two_M is None or basis.two_M != system.two_M:
-        raise ValueError("System and FSElectricChannelBasis must have the same two_M")
+        raise ValueError("System and ElectricChannelBasis must have the same two_M")
     if basis.is_atom_diatom and (system.molecule_exchange != 0 or basis.molecule_exchange != 0):
         raise ValueError(f"{label} does not support molecule_exchange")
     if basis.molecule_exchange != system.molecule_exchange or basis.reflection_symmetry != system.reflection_symmetry:
-        raise ValueError("System and FSElectricChannelBasis must have the same molecule_exchange and reflection_symmetry")
+        raise ValueError("System and ElectricChannelBasis must have the same molecule_exchange and reflection_symmetry")
     if system.dd_ele_ele_coeff != 0.0:
         raise ValueError(f"{label} does not yet support dd_ele_ele_coeff")
     if system.approx is not Approx.EXACT:
@@ -107,7 +99,7 @@ def require_electric_system(
 
 def build_electric_hamiltonian(
     system: ScattSystem,
-    channels: FSElectricChannelBasis,
+    channels: ElectricChannelBasis,
     potential: PESWrapper | SpinResolvedPES,
     quadrature: AngularQuadrature,
     *,

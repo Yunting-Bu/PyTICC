@@ -104,7 +104,7 @@ def test_toml_storage_settings_use_input_directory(tmp_path: Path) -> None:
         {
             "potential_grid": {
                 "file": "cache/potential.ptg",
-                "memory_limit_mb": 128.0,
+                "memory_mb": 128.0,
                 "compression": "small",
                 "reuse": False,
                 "overwrite": True,

@@ -14,10 +14,10 @@ from pyticc.constants import AMU2AU
 def run() -> ticc.ScatteringResult:
     # Ca(3P), [Ar]4s5p, L=1, S=1, J=0,1,2, parity=-1
     Ca = ticc.prepare_atom(
-        two_L=2,
-        two_S=2,
+        L=1,
+        S=1,
         atom_parity=-1,
-        two_j_levels=(0, 2, 4),
+        j_levels=(0, 1, 2),
         level_energies=(0.0, 7.076, 27.44),
         unit="cm-1",
     )
@@ -25,10 +25,10 @@ def run() -> ticc.ScatteringResult:
     total_energies = np.array([113.04080295]) * ticc.CM2AU
 
     # Build the scattering system.
-    system = ticc.build_ScattSystem(
+    system = ticc.build_system(
         monomer_X=Ca,
         monomer_Y=He,
-        two_J=2,
+        Jtot=1,
         system_parity=-1,
         approx=ticc.Approx.EXACT,
         potential=pes,
@@ -44,10 +44,10 @@ def run() -> ticc.ScatteringResult:
 
     # Propagate and match the scattering solutions.
     result = ticc.solve(
-        problem=system,
+        system=system,
         Etot=total_energies,
         potential_grid=grid,
-        propagation=ticc.Propagation(mode="inelastic"),
+        propagation=ticc.Propagation(boundary="adiabatic"),
     )
     return result
 

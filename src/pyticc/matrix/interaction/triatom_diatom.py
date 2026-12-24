@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from pyticc.basis.angle import clebsch_gordan, norm_reduced_wigner_d, norm_YjK
 from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.monomer import DiatomBasis
-from pyticc.basis.triatom import TriatomBasis, _grid_expansion
+from pyticc.basis.triatom import Triatom, _grid_expansion
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,7 @@ class TriatomDiatomVBasis:
             grouped by the conserved interaction helicity K
         amplitudes: tuple[_ChannelAmplitude,...] - factorized channel rows in
             complete-basis order
-        triatom: TriatomBasis - contracted ABC monomer basis
+        triatom: Triatom - contracted ABC monomer basis
         diatom: DiatomBasis - contracted DE monomer basis
         cos_beta_X, gamma_X, alpha_Y, cos_beta_Y: NDArray[np.float64] - external
             angular quadrature nodes
@@ -70,7 +70,7 @@ class TriatomDiatomVBasis:
     grid_shape: tuple[int, ...]
     channel_indices: dict[int, tuple[int, ...]]
     amplitudes: tuple[_ChannelAmplitude, ...]
-    triatom: TriatomBasis
+    triatom: Triatom
     diatom: DiatomBasis
     cos_beta_X: NDArray[np.float64]
     beta_X_weights: NDArray[np.float64]
@@ -91,7 +91,7 @@ class TriatomDiatomVBasis:
 
 
 def _internal_amplitudes(
-    triatom: TriatomBasis,
+    triatom: Triatom,
     j_X: int,
     K: int,
     t: int,
@@ -103,7 +103,7 @@ def _internal_amplitudes(
     radial_1 = triatom.radial_1
     radial_2 = triatom.radial_2
     if radial_1 is None or radial_2 is None:
-        raise ValueError("Triatom-diatom projection requires radial PODVR data in TriatomBasis")
+        raise ValueError("Triatom-diatom projection requires radial PODVR data in Triatom")
 
     qn, coefficients = _grid_expansion(triatom, j_X, K, t, parity_block_sign)
     omega_values = tuple(sorted(int(value) for value in np.unique(qn[:, 1])))
@@ -122,7 +122,7 @@ def _internal_amplitudes(
 
 def prepare(
     basis: ChannelBasis,
-    triatom: TriatomBasis,
+    triatom: Triatom,
     diatom: DiatomBasis,
     cos_theta: NDArray[np.float64],
     theta_weights: NDArray[np.float64],
@@ -169,7 +169,7 @@ def prepare(
 
     Inputs:
         basis: ChannelBasis - parity-adapted triatom-diatom channels
-        triatom: TriatomBasis - ABC eigenstates and radial PODVR data
+        triatom: Triatom - ABC eigenstates and radial PODVR data
         diatom: DiatomBasis - DE rovibrational eigenstates
         cos_theta, theta_weights: NDArray[np.float64] - ABC bend nodes and weights
         cos_beta_X, beta_X_weights: NDArray[np.float64] - ABC external polar nodes and weights
@@ -187,7 +187,7 @@ def prepare(
     if memory_mb <= 0.0 or not np.isfinite(memory_mb):
         raise ValueError(f"memory_mb must be positive and finite, but got {memory_mb}")
     if triatom.radial_1 is None or triatom.radial_2 is None:
-        raise ValueError("Triatom-diatom projection requires radial PODVR data in TriatomBasis")
+        raise ValueError("Triatom-diatom projection requires radial PODVR data in Triatom")
 
     arrays = (
         cos_theta,

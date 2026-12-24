@@ -1,6 +1,6 @@
 diatom_X = ["H", "H"]
 diatom_Y = ["H", "F"]
-two_M = 0
+M = 0
 lmax = 5
 energies_cm = [450.0, 650.0]
 
@@ -8,7 +8,8 @@ energies_cm = [450.0, 650.0]
 path = "../pes/pes.toml"
 
 [electric]
-strength_kv_cm = 50.0
+unit = "kV/cm"
+strength = 50.0
 unit_dipoles_X_au = [[0.0]]
 response_Y_csv = "HF_ele.csv"
 
@@ -19,9 +20,9 @@ n_podvr = 5
 vmax = 0
 
 [spin.diatom_X]
-two_lambda_abs = 0
-two_S = 0
-two_j_values = [0, 4]
+Lambda = 0
+S = 0
+j_values = [0, 2]
 constants = { unit = "cm-1", B = 60.853 }
 
 [basis_Y]
@@ -31,9 +32,9 @@ n_podvr = 3
 vmax = 0
 
 [spin.diatom_Y]
-two_lambda_abs = 0
-two_S = 0
-two_jmax = 4
+Lambda = 0
+S = 0
+jmax = 2
 constants = { unit = "cm-1", B = 20.559 }
 
 [quadrature]
@@ -42,10 +43,10 @@ n_theta_Y = 6
 n_phi = 8
 
 [potential_grid]
-radial_boundaries = [4.5, 6.5, 10.5, 16.5]
-radial_half_steps = [0.025, 0.05, 0.15]
+boundaries = [4.5, 6.5, 10.5, 16.5]
+half_steps = [0.025, 0.05, 0.15]
 processes = 4
 
 [propagation]
-mode = "inelastic"
+boundary = "adiabatic"
 device = "cpu"

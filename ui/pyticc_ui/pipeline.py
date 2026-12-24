@@ -11,10 +11,10 @@ import numpy as np
 from .cache import basis_key, fingerprint
 from .config import Project, literal, write_toml
 from .energy import summary, total_energies
-from .monomers import atomic_masses, prepare_monomer, species_name
+from .monomers import atomic_masses, plugin_entries, prepare_monomer, species_name
 from .providers import load_potential
 from .reports import channel_records, lowest_level, save_monomer_reports, save_result, save_text_report
-from .schema import SYSTEMS
+from .schema import SYSTEMS, selection_keys, uses_exchange
 
 
 def twice_angular_momentum(text: str) -> int:
@@ -39,8 +39,15 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
 
     def read(key: str) -> Any:
         text = values.get(key, "").strip()
-        defaults = {"E_X_cut": "inf", "E_Y_cut": "inf", "K_cut": "None", "two_K_cut": "None", "reduced_mass_amu": "None", "extra": "{}"}
-        if not text or key in ("E_X_cut", "E_Y_cut", "K_cut", "two_K_cut") and text.lower() == "unlimited":
+        defaults = {
+            "magnetic_dipole_coefficient": "0.0",
+            "E_X_cut": "inf",
+            "E_Y_cut": "inf",
+            "K_cut": "None",
+            "reduced_mass_amu": "None",
+            "extra": "{}",
+        }
+        if not text or key in ("E_X_cut", "E_Y_cut", "K_cut") and text.lower() == "unlimited":
             text = defaults.get(key, "")
         if not text:
             raise ValueError(f"Channels: {key} is required.")
@@ -52,19 +59,15 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
     if project.system == "A+BC_Delves" and not np.isfinite(read("E_Y_cut")):
         raise ValueError("Delves requires a finite channel maximum energy in cm-1 to construct its asymptotic basis.")
 
-    spin = "fine_structure" in project.system or project.system in ("A+BC_both_fs", "hyperfine")
-    electric = project.system == "A+BC_electric"
-    channel_keys = () if electric else ("vmin_X", "vmin_Y", "exchange_parity_X", "exchange_parity_Y", "K_cut")
-    if spin:
-        channel_keys = () if project.system == "hyperfine" else ("K_cut",)
+    spin = "fine_structure" in project.system or project.system == "A+BC_both_fs" or project.system.endswith("_hyperfine")
+    electric = project.system.endswith("_electric")
+    field = electric or project.system.endswith("_magnetic")
+    channel_keys = selection_keys(project.system)
     channel_kwargs = {key: read(key) for key in channel_keys}
-    if project.system == "hyperfine" and (cut := read("two_K_cut")) is not None:
-        if not isinstance(cut, int) or cut < 0:
-            raise ValueError("2K cutoff must be a nonnegative integer")
-        # Physical K has the same integer/half-integer parity as J.
-        channel_kwargs["K_cut"] = (cut + 1) // 2 if twice_angular_momentum(values["J"]) % 2 and cut % 2 else cut // 2
     channel_kwargs.update(E_X_cut=read("E_X_cut") * ticc.CM2AU, E_Y_cut=read("E_Y_cut") * ticc.CM2AU)
-    approximation = "exact" if electric or project.system in ("A+BC_Delves", "hyperfine") else values["approx"].strip()
+    approximation = (
+        "exact" if field or project.system.endswith("_hyperfine") or project.system in ("A+BC_Delves", "A+BC_diabatic") else values["approx"].strip()
+    )
     if not approximation:
         raise ValueError("Channels: Approximation is required. Select exact, cs or nncc.")
     kwargs = {
@@ -74,27 +77,32 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
         "K_delta": read("K_delta") if approximation == "nncc" else 1,
     }
     if spin:
-        kwargs.update(two_J=twice_angular_momentum(values["J"]))
-        if project.system != "hyperfine":
+        kwargs.update(Jtot=twice_angular_momentum(values["J"]) / 2)
+        if not project.system.endswith("_hyperfine"):
             kwargs.update(dd_ele_ele_coeff=read("magnetic_dipole_coefficient"))
         if project.system == "A+BC_fine_structure" and isinstance(monomers["X"], ticc.AtomSpec):
-            monomers = {**monomers, "X": ticc.prepare_structureless_atom()}
-    elif project.system == "A+BC_electric":
-        projection = 2 * float(read("M"))
-        if not projection.is_integer():
-            raise ValueError("M must be an integer or half-integer")
-        kwargs.update(two_M=int(projection), lmax=read("lmax"))
-        if isinstance(monomers["X"], ticc.AtomSpec):
             monomers = {**monomers, "X": ticc.prepare_atom()}
+    elif field:
+        kwargs.update(M=read("M"), lmax=read("lmax"))
+        if electric:
+            kwargs["reflection_symmetry"] = literal(values.get("reflection_symmetry", "").strip() or "0")
     else:
         doubled = twice_angular_momentum(values["J"])
         if doubled % 2:
             raise ValueError("This system requires integer total J")
         kwargs["Jtot"] = doubled // 2
-    if project.system.startswith("AB+CD") or project.system == "hyperfine":
-        kwargs["molecule_exchange"] = read("molecule_exchange")
+    if spin or field:
+        from pyticc.plugins.loader import configured_terms
+        from pyticc.tensor.registry import channel_id
+
+        entries = plugin_entries(values.get("interaction_plugins", ""))
+        if entries:
+            left, right = (getattr(monomers[side], "monomer", monomers[side]) for side in ("X", "Y"))
+            kwargs["interaction_terms"] = configured_terms({"plugins": entries}, project.base_dir, (channel_id(left, right),))
+    if uses_exchange(project):
+        kwargs["molecule_exchange"] = literal(values.get("molecule_exchange", "").strip() or "0")
     if project.system == "A+BC_Delves":
-        kwargs.update(jmax=read("jmax"), total_potential=potential)
+        kwargs.update(jmax=read("jmax"), potential=potential)
     else:
         from pyticc.constants import AMU2AU
 
@@ -104,9 +112,9 @@ def build_system(project: Project, monomers: dict[str, Any], masses: dict[str, f
     extra = read("extra")
     if not isinstance(extra, dict) or extra.keys() & kwargs.keys():
         raise ValueError("Additional system arguments must be a dictionary without duplicate dedicated fields")
-    system = ticc.build_ScattSystem(monomers["X"], monomers.get("Y"), **kwargs, **extra)
+    system = ticc.build_system(monomers["X"], monomers.get("Y"), **kwargs, **extra)
     expected_type = "spin_resolved" if spin else project.system
-    if system.scattering_type.value != expected_type:
+    if system.scattering_type.value != expected_type and not (spin and system.scattering_type.value == project.system.partition("_")[0]):
         raise ValueError(f"Prepared monomers imply {system.scattering_type.value}, but the selected system is {project.system}")
     return system
 
@@ -254,11 +262,10 @@ def run_project(project: Project, target: str, directory: Path, stage: Callable[
             energies,
             grid,
             ticc.Propagation(
-                mode=project.get("propagation", "mode"),
+                boundary=project.get("propagation", "boundary"),
                 device=project.get("propagation", "device"),
                 memory_mb=literal(project.get("propagation", "memory_mb")),
                 print_verbose=True,
-                inelastic_boundary=project.get("propagation", "inelastic_boundary") or "auto",
             ),
         )
         stage("results", "Saving S matrices and core reports")

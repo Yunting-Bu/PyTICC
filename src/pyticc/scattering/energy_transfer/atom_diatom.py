@@ -119,7 +119,7 @@ def build_hamiltonian(
         logger.error(message)
         raise ValueError(message)
     if not isinstance(system.basis, ChannelBasis):
-        message = "Atom-diatom Hamiltonian requires a field-free channel basis prepared by build_ScattSystem"
+        message = "Atom-diatom Hamiltonian requires a field-free channel basis prepared by build_system"
         logger.error(message)
         raise TypeError(message)
 

@@ -1,6 +1,6 @@
 """Unified fine-structure and hyperfine-structure monomer eigenbases (atoms and diatoms)."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 from math import sqrt
@@ -12,6 +12,7 @@ from loguru import logger
 from numpy.typing import NDArray
 
 from pyticc.basis.podvr import VibPODVR
+from pyticc.basis.rovib import RovibBasis
 from pyticc.constants import EnergyUnit
 from pyticc.spin.atom import (
     AtomFSBasis,
@@ -22,14 +23,11 @@ from pyticc.spin.atom import (
 from pyticc.spin.diatom import (
     SITE_CONSTANT_NAMES,
     DiatomFSBasis,
-    FSConstants,
-    FSConstantsTable,
     FSState,
     HFSConstants,
     HFSConstantsTable,
     RovibronicTensor,
     load_hfs_constants_csv,
-    prepare_diatom_fs,
     rovibronic_reduced_element,
 )
 from pyticc.spin.nuclear import (
@@ -57,6 +55,11 @@ class SpinCoupledState:
     fs_block: int
     tau_fs: int
     two_I: int
+
+    @property
+    def I(self) -> float:  # noqa: E743
+        """Return the total nuclear spin."""
+        return self.two_I / 2
 
 
 @dataclass(frozen=True, order=True)
@@ -92,6 +95,11 @@ class SpinLevelBlock:
     primitive_transform: NDArray[np.float64] | None = None
 
     @property
+    def f(self) -> float:
+        """Return the total monomer angular momentum including nuclear spin."""
+        return self.two_f / 2
+
+    @property
     def primitive_coefficients(self) -> NDArray[np.float64]:
         """Return signed diatomic primitive eigenvectors (n_primitive, n_tau)."""
         if self.primitive_transform is None:
@@ -100,7 +108,7 @@ class SpinLevelBlock:
 
 
 @dataclass(frozen=True)
-class SpinMonomerBasis:
+class Monomer:
     """Unified eigenbasis for an atom or diatom, with or without nuclear spin.
 
     Members:
@@ -130,6 +138,11 @@ class SpinMonomerBasis:
         return self.nuclear is not None
 
     @property
+    def S(self) -> float:
+        """Return the electronic spin."""
+        return self.two_S / 2
+
+    @property
     def two_S(self) -> int:
         return self.fs.two_S
 
@@ -152,11 +165,37 @@ class SpinMonomerBasis:
         return self.fs.vib
 
     @property
+    def rovib(self) -> RovibBasis:
+        """Return numerical radial functions with axes (grid, v, j)."""
+        if not isinstance(self.fs, DiatomFSBasis) or self.fs.rovib is None:
+            raise TypeError("Numerical rovibrational functions require a diatom prepared without constants")
+        return self.fs.rovib
+
+    @property
+    def Eint(self) -> NDArray[np.float64]:
+        """Return the numerical singlet thresholds [v, j] in hartree, infinity for omitted states."""
+        if self.has_nuclear_spin:
+            raise TypeError("Use the f-resolved level blocks for nuclear spin")
+        energies = np.full_like(self.rovib.E_vj, np.inf)
+        for block in self.blocks:
+            energies[block.v, block.two_f // 2] = block.energies[0] - self.energy_zero
+        return energies
+
+    @property
     def orbital_projections(self) -> tuple[int, ...]:
+        """Return signed orbital projections in units of hbar."""
+        return tuple(q // 2 for q in self.two_orbital_projections)
+
+    @property
+    def two_orbital_projections(self) -> tuple[int, ...]:
         """Return all signed doubled orbital projections a_i for this monomer."""
         if isinstance(self.fs, AtomFSBasis):
             return tuple(range(-self.fs.two_L, self.fs.two_L + 1, 2))
         return (0,) if self.fs.two_lambda_abs == 0 else (-self.fs.two_lambda_abs, self.fs.two_lambda_abs)
+
+    def fs_j(self, state: SpinCoupledState) -> float:
+        """Return the angular momentum of the fine-structure component."""
+        return self.fs_two_j(state) / 2
 
     def fs_two_j(self, state: SpinCoupledState) -> int:
         """Return twice the fine-structure angular momentum j of a coupled state."""
@@ -351,8 +390,8 @@ def build_spin_monomer(
     hfs_terms: Sequence["TensorTerm"] = (),
     two_f_values: Sequence[int] | None = None,
     energy_zero: float | None = None,
-) -> SpinMonomerBasis:
-    """Build a unified SpinMonomerBasis from an AtomFSBasis or DiatomFSBasis.
+) -> Monomer:
+    """Build a unified Monomer from an AtomFSBasis or DiatomFSBasis.
 
     When nuclear is None, nuclear spin is omitted (I=0, f=j, pure fine structure).
     When nuclear is supplied and hfs_constants is None, nuclear spin is retained
@@ -450,13 +489,16 @@ def build_spin_monomer(
                 else _diatom_hfs_matrix(fs, nuclear, states, two_f, per_v[v])
             )
             add_terms(hfs, states, two_f)
+            if fs.rovib is not None and np.any(hfs):
+                waves = np.column_stack([fs.radial_two_j(v, fs.blocks[s.fs_block].two_j) for s in states])
+                hfs *= waves.T @ waves
             blocks.append(_diagonalize_spin_block(fs, v, two_f, parity, states, energies, hfs))
 
     zero = fs.energy_zero if energy_zero is None else float(energy_zero)
     if not np.isfinite(zero):
         raise ValueError("Monomer energy_zero must be finite")
     logger.debug("Prepared {} {} spin monomer blocks ({} levels)", len(blocks), kind, sum(len(b.energies) for b in blocks))
-    return SpinMonomerBasis(kind, fs, nuclear, tuple(blocks), zero)
+    return Monomer(kind, fs, nuclear, tuple(blocks), zero)
 
 
 def prepare_atom(
@@ -473,7 +515,7 @@ def prepare_atom(
     hfs_terms: Sequence["TensorTerm"] = (),
     two_f_values: Sequence[int] | None = None,
     energy_zero: float | None = None,
-) -> SpinMonomerBasis:
+) -> Monomer:
     """Prepare an atomic monomer for ordinary, spin-resolved or electric-field scattering.
 
     Inputs:
@@ -488,7 +530,7 @@ def prepare_atom(
         two_f_values: retained doubled f values (default: all allowed)
 
     Returns:
-        Atomic SpinMonomerBasis. build_ScattSystem adapts a structureless atom
+        Atomic Monomer. build_system adapts a structureless atom
         to ordinary rovibrational channels automatically.
     """
     if two_L is None and two_S is None and two_j_levels is None and level_energies is None:
@@ -506,51 +548,6 @@ def prepare_atom(
 prepare_atom_monomer = prepare_atom
 
 
-def prepare_structureless_atom(atom_parity: int = 1) -> SpinMonomerBasis:
-    """Return a structureless (L=0, S=0, I=0, j=0, E=0) SpinMonomerBasis."""
+def prepare_structureless_atom(atom_parity: int = 1) -> Monomer:
+    """Return a structureless (L=0, S=0, I=0, j=0, E=0) Monomer."""
     return prepare_atom(atom_parity=atom_parity)
-
-
-def prepare_diatom_monomer(
-    potential: Callable[[NDArray[np.float64]], NDArray[np.float64]],
-    *,
-    r: tuple[float, float],
-    n_dvr: int,
-    n_podvr: int,
-    vmax: int,
-    vmin: int = 0,
-    mass: float,
-    two_jmax: int | None = None,
-    two_j_values: Sequence[int] | None = None,
-    two_lambda_abs: int,
-    two_S: int,
-    constants: Sequence[FSConstants] | FSConstants | FSConstantsTable | str | Path,
-    reflection_parity: int = 1,
-    fs_terms: Sequence["TensorTerm"] = (),
-    nuclear: NuclearSpinSpec | None = None,
-    hfs_constants: HFSConstants | HFSConstantsTable | Sequence[HFSConstants] | str | Path | None = None,
-    hfs_terms: Sequence["TensorTerm"] = (),
-    two_f_values: Sequence[int] | None = None,
-    energy_zero: float | None = None,
-) -> SpinMonomerBasis:
-    """Convenience constructor for a fine-structure or hyperfine diatomic SpinMonomerBasis."""
-    fs = prepare_diatom_fs(
-        potential,
-        r=r,
-        n_dvr=n_dvr,
-        n_podvr=n_podvr,
-        vmax=vmax,
-        vmin=vmin,
-        mass=mass,
-        two_jmax=two_jmax,
-        two_j_values=two_j_values,
-        two_lambda_abs=two_lambda_abs,
-        two_S=two_S,
-        constants=constants,
-        reflection_parity=reflection_parity,
-        fs_terms=fs_terms,
-        energy_zero=energy_zero,
-    )
-    return build_spin_monomer(
-        fs, nuclear=nuclear, hfs_constants=hfs_constants, hfs_terms=hfs_terms, two_f_values=two_f_values, energy_zero=fs.energy_zero
-    )

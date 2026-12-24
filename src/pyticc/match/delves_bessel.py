@@ -299,7 +299,7 @@ def _delves_reference_matrices(
     orbital_L: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """Return Pack--Parker A, B, C, and D projection matrices."""
-    reduced_mass, _ = mass_scale(basis.mass)
+    reduced_mass, _ = mass_scale(basis.masses)
     rho = channels.rho_match
     limit = float(theta_max(rho, basis.scaled_r_max))
     theta, weights = midpoint_quad(0.0, limit, basis.n_vib_quad)

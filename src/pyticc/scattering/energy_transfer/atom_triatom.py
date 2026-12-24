@@ -10,7 +10,7 @@ import pyticc.matrix.interaction.atom_triatom as vmat
 from pyticc.basis.angle import gauss_legendre_dvr
 from pyticc.basis.channel import ChannelBasis
 from pyticc.basis.monomer import AtomSpec
-from pyticc.basis.triatom import TriatomBasis
+from pyticc.basis.triatom import Triatom
 from pyticc.pes.adiabatic import PESWrapper, get_Vgrid_atom_triatom
 from pyticc.scattering.energy_transfer.scalar import scalar_hamiltonian
 from pyticc.scattering.hamiltonian import ScattHamiltonian
@@ -53,8 +53,8 @@ def prepare_potential(
     Returns:
         potential_grid: PotentialGrid - raw interaction values and quadrature data
     """
-    if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, TriatomBasis):
-        message = "Atom-triatom potential preparation requires AtomSpec and TriatomBasis monomers"
+    if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, Triatom):
+        message = "Atom-triatom potential preparation requires AtomSpec and Triatom monomers"
         logger.error(message)
         raise TypeError(message)
     if not isinstance(system.potential, PESWrapper):
@@ -65,7 +65,7 @@ def prepare_potential(
     triatom = system.monomer_Y
     if n_theta_1 is None:
         if triatom.cos_theta is None or triatom.theta_weights is None:
-            message = "TriatomBasis has no stored bending quadrature; provide n_theta_1"
+            message = "Triatom has no stored bending quadrature; provide n_theta_1"
             logger.error(message)
             raise ValueError(message)
         cos_theta_1 = triatom.cos_theta
@@ -77,7 +77,7 @@ def prepare_potential(
     radial_1 = triatom.radial_1
     radial_2 = triatom.radial_2
     if radial_1 is None or radial_2 is None:
-        message = "Atom-triatom scattering requires radial PODVR data in TriatomBasis"
+        message = "Atom-triatom scattering requires radial PODVR data in Triatom"
         logger.error(message)
         raise ValueError(message)
 
@@ -131,8 +131,8 @@ def build_hamiltonian(
     Returns:
         hamiltonian: ScattHamiltonian - projected channel Hamiltonian
     """
-    if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, TriatomBasis):
-        message = "Atom-triatom Hamiltonian requires AtomSpec as monomer_X and TriatomBasis as monomer_Y"
+    if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, Triatom):
+        message = "Atom-triatom Hamiltonian requires AtomSpec as monomer_X and Triatom as monomer_Y"
         logger.error(message)
         raise TypeError(message)
     if not isinstance(system.potential, PESWrapper):
@@ -144,7 +144,7 @@ def build_hamiltonian(
         logger.error(message)
         raise ValueError(message)
     if not isinstance(system.basis, ChannelBasis):
-        message = "Atom-triatom Hamiltonian requires channels prepared by build_ScattSystem"
+        message = "Atom-triatom Hamiltonian requires channels prepared by build_system"
         logger.error(message)
         raise TypeError(message)
 
@@ -163,7 +163,7 @@ def build_hamiltonian(
     else:
         if n_theta_1 is None:
             if triatom.cos_theta is None or triatom.theta_weights is None:
-                message = "TriatomBasis has no stored bending quadrature; provide n_theta_1"
+                message = "Triatom has no stored bending quadrature; provide n_theta_1"
                 logger.error(message)
                 raise ValueError(message)
             cos_theta_1 = triatom.cos_theta
@@ -188,7 +188,7 @@ def build_hamiltonian(
     radial_1 = triatom.radial_1
     radial_2 = triatom.radial_2
     if radial_1 is None or radial_2 is None:
-        message = "Atom-triatom scattering requires radial PODVR data in TriatomBasis"
+        message = "Atom-triatom scattering requires radial PODVR data in Triatom"
         logger.error(message)
         raise ValueError(message)
 

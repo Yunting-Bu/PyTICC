@@ -16,14 +16,14 @@ from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
 from pyticc.basis.angle import clebsch_gordan_half
-from pyticc.spin.electric_channel import FSElectricChannelBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
 from pyticc.spin.level import SpinLevelRef
-from pyticc.spin.monomer import SpinMonomerBasis
+from pyticc.spin.monomer import Monomer
 
 if TYPE_CHECKING:
-    from pyticc.basis.monomer.spin_magnetic import SpinMagneticMonomerBasis
+    from pyticc.basis.monomer.magnetic import Magnetic
     from pyticc.spin.electric_shared import SharedCoupledPlan, SharedJPBlock
-    from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
+    from pyticc.spin.magnetic_channel import MagneticChannelBasis
 
 
 @dataclass(frozen=True, order=True)
@@ -92,7 +92,7 @@ class JPBlockTransform:
         return self.coupled_slice.stop - self.coupled_slice.start
 
 
-def _two_K_min(monomer_X: SpinMonomerBasis, monomer_Y: SpinMonomerBasis, a: ALabel, two_J: int, parity: int) -> int:
+def _two_K_min(monomer_X: Monomer, monomer_Y: Monomer, a: ALabel, two_J: int, parity: int) -> int:
     if two_J % 2:
         return 1
     eps_X = monomer_X.blocks[a.beta_X.block].parity
@@ -101,14 +101,14 @@ def _two_K_min(monomer_X: SpinMonomerBasis, monomer_Y: SpinMonomerBasis, a: ALab
     return 0 if parity * pi > 0 else 2
 
 
-def _two_K_values(monomer_X: SpinMonomerBasis, monomer_Y: SpinMonomerBasis, a: ALabel, two_J: int, parity: int) -> range:
+def _two_K_values(monomer_X: Monomer, monomer_Y: Monomer, a: ALabel, two_J: int, parity: int) -> range:
     two_K_min = _two_K_min(monomer_X, monomer_Y, a, two_J, parity)
     return range(two_K_min, min(two_J, a.two_fXY) + 1, 2)
 
 
 def _build_jp_k_terms(
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
     block_states: Sequence[SFCoupledChannel],
     two_J: int,
     parity: int,
@@ -154,9 +154,9 @@ class FieldTransformBasis:
     a single parity sector automatically.
     """
 
-    monomer_X: SpinMonomerBasis
-    monomer_Y: SpinMonomerBasis
-    channels: FSElectricChannelBasis | SpinMagneticChannelBasis
+    monomer_X: Monomer
+    monomer_Y: Monomer
+    channels: ElectricChannelBasis | MagneticChannelBasis
     coupled: tuple[SFCoupledChannel, ...]
     bf: tuple[BFChannel, ...]
     a_labels: tuple[ALabel, ...]
@@ -207,8 +207,8 @@ class FieldTransformBasis:
 def _monomer_block(monomer_basis, two_m: int, parity: int | None = None):
     """Return a monomer block by two_m, optionally selecting the conserved magnetic parity."""
     if parity is None:
-        return monomer_basis.block(two_m)
-    return monomer_basis.block(two_m, parity)
+        return monomer_basis.block(two_m / 2)
+    return monomer_basis.block(two_m / 2, parity)
 
 
 def _active_level_indices(monomer_basis, used_alphas_by_key: dict[object, set[int]]) -> dict[object, tuple[int, ...]]:
@@ -223,9 +223,9 @@ def _active_level_indices(monomer_basis, used_alphas_by_key: dict[object, set[in
 
 
 def build_field_transform(
-    monomer_X: SpinMonomerBasis,
-    monomer_Y: SpinMonomerBasis,
-    channels: FSElectricChannelBasis | SpinMagneticChannelBasis,
+    monomer_X: Monomer,
+    monomer_Y: Monomer,
+    channels: ElectricChannelBasis | MagneticChannelBasis,
 ) -> FieldTransformBasis:
     r"""
     Build the block-structured BF-to-SF T-tilde and SF-to-field-dressed U transformations.
@@ -257,14 +257,14 @@ def build_field_transform(
         V_c is block-diagonal in (two_J, parity) and U is block-diagonal in l.
 
     Inputs:
-        monomer_X, monomer_Y: SpinMonomerBasis - field-free fine-structure monomers
-        channels: FSElectricChannelBasis | SpinMagneticChannelBasis - fixed-M field-dressed SF channels
+        monomer_X, monomer_Y: Monomer - field-free fine-structure monomers
+        channels: ElectricChannelBasis | MagneticChannelBasis - fixed-M field-dressed SF channels
 
     Returns:
         transform: FieldTransformBasis - block-structured T-tilde/U and channel labels
     """
-    if not isinstance(monomer_X, SpinMonomerBasis) or not isinstance(monomer_Y, SpinMonomerBasis):
-        raise TypeError("Field transform construction requires two SpinMonomerBasis monomers")
+    if not isinstance(monomer_X, Monomer) or not isinstance(monomer_Y, Monomer):
+        raise TypeError("Field transform construction requires two Monomer objects")
     if channels.monomer_X.monomer is not monomer_X or channels.monomer_Y.monomer is not monomer_Y:
         raise ValueError("Channel basis and transform monomers must use the same objects")
     if channels.n_channel == 0:
@@ -460,7 +460,7 @@ class BFVKMatrices:
             helicity, with axes (a_bra, a_ket) or (R, a_bra, a_ket)
         a_indices_by_K: mapping of int to array or None - indices into a_labels
             in each compact block's order. Blocks without an entry use all a_labels.
-        monomer_X, monomer_Y: SpinMonomerBasis - the original monomer basis objects
+        monomer_X, monomer_Y: Monomer - the original monomer basis objects
             that define the level labels, wavefunctions and their phases
     """
 
@@ -468,8 +468,8 @@ class BFVKMatrices:
     two_K: tuple[int, ...]
     matrices: Mapping[int, NDArray[np.float64] | NDArray[np.complex128]]
     a_indices_by_K: Mapping[int, NDArray[np.intp]] | None = None
-    monomer_X: SpinMonomerBasis = field(kw_only=True, repr=False)
-    monomer_Y: SpinMonomerBasis = field(kw_only=True, repr=False)
+    monomer_X: Monomer = field(kw_only=True, repr=False)
+    monomer_Y: Monomer = field(kw_only=True, repr=False)
 
     def matrix(self, two_K: int) -> NDArray[np.float64] | NDArray[np.complex128] | None:
         """Return the potential block for the requested doubled helicity, if present."""
@@ -871,7 +871,7 @@ def assemble_potential(
 
 def adapt_field_transform(
     transform: FieldTransformBasis,
-    adapted_basis: FSElectricChannelBasis | SpinMagneticChannelBasis,
+    adapted_basis: ElectricChannelBasis | MagneticChannelBasis,
     adaptation_matrix: NDArray[np.float64],
 ) -> FieldTransformBasis:
     """Fold an L-conserving orthonormal channel projection Q into LBlock.u_matrix."""
@@ -959,21 +959,21 @@ def adapt_field_transform(
 
 
 def build_magnetic_transform(
-    monomer_X: SpinMonomerBasis | SpinMagneticMonomerBasis,
-    monomer_Y: SpinMonomerBasis | SpinMagneticMonomerBasis,
-    channels: SpinMagneticChannelBasis,
+    monomer_X: Monomer | Magnetic,
+    monomer_Y: Monomer | Magnetic,
+    channels: MagneticChannelBasis,
 ) -> FieldTransformBasis:
     """Build the mixed-representation transform for a magnetic-field channel basis.
 
-    Accepts either field-free SpinMonomerBasis objects or their SpinMagneticMonomerBasis wrappers.
+    Accepts either field-free Monomer objects or their Magnetic wrappers.
     """
-    from pyticc.basis.monomer.spin_magnetic import SpinMagneticMonomerBasis
-    from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
+    from pyticc.basis.monomer.magnetic import Magnetic
+    from pyticc.spin.magnetic_channel import MagneticChannelBasis
 
-    if not isinstance(channels, SpinMagneticChannelBasis):
-        raise TypeError("build_magnetic_transform requires a SpinMagneticChannelBasis")
-    free_X = monomer_X.monomer if isinstance(monomer_X, SpinMagneticMonomerBasis) else monomer_X
-    free_Y = monomer_Y.monomer if isinstance(monomer_Y, SpinMagneticMonomerBasis) else monomer_Y
+    if not isinstance(channels, MagneticChannelBasis):
+        raise TypeError("build_magnetic_transform requires a MagneticChannelBasis")
+    free_X = monomer_X.monomer if isinstance(monomer_X, Magnetic) else monomer_X
+    free_Y = monomer_Y.monomer if isinstance(monomer_Y, Magnetic) else monomer_Y
     return build_field_transform(free_X, free_Y, channels)
 
 

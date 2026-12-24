@@ -1,7 +1,11 @@
 import numpy as np
+import pytest
 
+from pyticc.input.common import propagation
+from pyticc.propagation.config import Propagation
 from pyticc.propagation.logd import (
     initialize_logD_capture,
+    initialize_logD_energies,
     initialize_logD_inelastic,
     propagate_logD,
     propagate_logD_points,
@@ -37,6 +41,15 @@ def _dense_ldmd_sector(Ymat: np.ndarray, radial_half_step: float, W_start: np.nd
     return 0.5 * (Y_end + Y_end.T)
 
 
+def test_reject_diagonal_boundary() -> None:
+    with pytest.raises(ValueError, match="boundary"):
+        Propagation(boundary="diagonal")
+    with pytest.raises(ValueError, match="boundary"):
+        propagation({"propagation": {"boundary": "diagonal"}})
+    with pytest.raises(ValueError, match="boundary"):
+        initialize_logD_energies(np.eye(2), np.array([0.0]), 1.0, boundary="diagonal")
+
+
 def test_logD_initial_conditions_distinguish_inelastic_and_capture() -> None:
     Wmat = np.diag([4.0, -9.0])
 
@@ -61,7 +74,7 @@ def test_logD_initial_conditions_distinguish_inelastic_and_capture() -> None:
 
     transform = np.diag([1.0, 1.0j]) @ transform
     Wmat = transform @ np.diag(eigenvalues) @ transform.conj().T
-    adiabatic = initialize_logD_inelastic(Wmat, adiabatic=True)
+    adiabatic = initialize_logD_inelastic(Wmat)
     np.testing.assert_allclose(adiabatic, transform @ np.diag([3.0, 2.0]) @ transform.conj().T, atol=1.0e-13)
 
 

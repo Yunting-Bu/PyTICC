@@ -1,4 +1,4 @@
-"""Unified TOML input runner for spin-resolved X + Y (atom or diatom, FS or HFS)."""
+"""Field-free TOML driver for pairs of atomic and diatomic monomers."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +18,7 @@ from pyticc.input.common import (
     resolve_path,
     section,
 )
+from pyticc.monomers import prepare_atom, prepare_diatom
 from pyticc.pes.adiabatic import MonomerPES, PESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
 from pyticc.pes.spin_resolved import OrbitalState, SpinResolvedPES
@@ -28,21 +29,13 @@ from pyticc.spin import (
     AtomHFSConstants,
     FSConstants,
     HFSConstants,
+    Monomer,
     NuclearSpinSpec,
-    SpinMonomerBasis,
-    prepare_atom,
-    prepare_diatom_monomer,
 )
-from pyticc.system import ChannelSpec, ScattSystem, build_ScattSystem, element_masses_au, reduced_mass
+from pyticc.system import ChannelSpec, ScattSystem, element_masses_au, reduced_mass
+from pyticc.system import build_system as build_scatt_system
 
 _FS_CONSTANT_NAMES = ("A", "B", "D", "H", "gamma", "lambda_ss", "O", "P", "Q", "M", "N")
-
-
-def _int_seq(values: TomlTable, key: str) -> tuple[int, ...]:
-    raw = required(values, key)
-    if not isinstance(raw, list) or not raw or any(not isinstance(v, int) or isinstance(v, bool) for v in raw):
-        raise ValueError(f"{key} must be a nonempty list of integers, got {raw!r}")
-    return tuple(raw)
 
 
 def _diatom_fs_constants(values: TomlTable, base: Path) -> FSConstants | Path:
@@ -62,11 +55,12 @@ def _diatom_fs_constants(values: TomlTable, base: Path) -> FSConstants | Path:
 
 
 def _nuclear_spec(values: TomlTable) -> NuclearSpinSpec | None:
-    if "nuclear_two_spins" not in values:
+    if "I" not in values:
         return None
-    two_spins = _int_seq(values, "nuclear_two_spins")
+    spins = values["I"]
+    site_spins = tuple(spins) if isinstance(spins, list) else (spins,)
     exchange = values.get("nuclear_exchange_parity")
-    return NuclearSpinSpec(two_spins, None if exchange is None else int(exchange))
+    return NuclearSpinSpec(site_spins, None if exchange is None else int(exchange))
 
 
 def _atom_hfs_constants(values: TomlTable) -> AtomHFSConstants | None:
@@ -114,33 +108,50 @@ def _terms(values: TomlTable, base: Path, *bases: str):
     return configured_terms(values, base, bases)
 
 
-def _build_atom(values: TomlTable, base: Path) -> SpinMonomerBasis:
+def _check_keys(values: TomlTable, allowed: str, section_name: str) -> None:
+    unknown = values.keys() - set(allowed.split())
+    if unknown:
+        raise ValueError(f"Unknown {section_name} keys: {', '.join(sorted(unknown))}. Use physical quantum numbers.")
+
+
+_COMMON = "S I nuclear_exchange_parity hfs_constants f_values plugins zeeman"
+
+
+def _build_atom(values: TomlTable, base: Path) -> Monomer:
+    _check_keys(values, _COMMON + " L atom_parity j_levels level_energies unit energy_zero", "spin.atom")
     terms = _terms(values, base, "atom_fs", "atom_hfs")
     return prepare_atom(
-        two_L=int(required(values, "two_L")),
-        two_S=int(required(values, "two_S")),
-        atom_parity=int(required(values, "atom_parity")),
-        two_j_levels=_int_seq(values, "two_j_levels"),
-        level_energies=required(values, "level_energies"),
-        unit=cast(EnergyUnit, str(values.get("energy_unit", "cm-1"))),
+        L=values.get("L"),
+        S=values.get("S"),
+        atom_parity=int(values.get("atom_parity", 1)),
+        j_levels=values.get("j_levels"),
+        level_energies=values.get("level_energies"),
+        unit=cast(EnergyUnit, str(values.get("unit", "cm-1"))),
         nuclear=_nuclear_spec(values),
         hfs_constants=_atom_hfs_constants(values),
         fs_terms=tuple(t for t in terms if t.operator.basis == "atom_fs"),
         hfs_terms=tuple(t for t in terms if t.operator.basis == "atom_hfs"),
-        two_f_values=_int_seq(values, "two_f_values") if "two_f_values" in values else None,
+        f_values=values.get("f_values"),
         energy_zero=None if "energy_zero" not in values else float(values["energy_zero"]),
     )
 
 
 def _build_diatom(
     symbols: tuple[str, str], basis_values: TomlTable, spin_values: TomlTable, potential: MonomerPES, base: Path
-) -> tuple[SpinMonomerBasis, float]:
+) -> tuple[Monomer, float]:
+    _check_keys(basis_values, "r n_dvr n_podvr vmin vmax jmax j_values", "basis")
+    _check_keys(
+        spin_values, _COMMON + " vmin jmax j_values Lambda constants constants_csv reflection_parity hfs_constants_csv energy_zero", "spin.diatom"
+    )
+    duplicate = spin_values.keys() & basis_values.keys()
+    if duplicate:
+        raise ValueError(f"Specify {', '.join(sorted(duplicate))} in only one of basis and spin.diatom")
     interval = tuple(float(v) for v in required(basis_values, "r"))
     if len(interval) != 2:
         raise ValueError(f"basis r must contain two DVR boundaries, got {interval}")
     m1, m2 = element_masses_au(*symbols)
     terms = _terms(spin_values, base, "hund_a", "diatom_hfs")
-    monomer = prepare_diatom_monomer(
+    monomer = prepare_diatom(
         fs_terms=tuple(t for t in terms if t.operator.basis == "hund_a"),
         hfs_terms=tuple(t for t in terms if t.operator.basis == "diatom_hfs"),
         potential=potential,
@@ -149,16 +160,17 @@ def _build_diatom(
         n_podvr=int(required(basis_values, "n_podvr")),
         vmax=int(required(basis_values, "vmax")),
         mass=reduced_mass(m1, m2),
-        two_jmax=cast(int | None, spin_values.get("two_jmax")),
-        two_j_values=_int_seq(spin_values, "two_j_values") if "two_j_values" in spin_values else None,
-        two_lambda_abs=int(required(spin_values, "two_lambda_abs")),
-        two_S=int(required(spin_values, "two_S")),
-        constants=_diatom_fs_constants(spin_values, base),
+        jmax=spin_values.get("jmax", basis_values.get("jmax")),
+        j_values=spin_values.get("j_values", basis_values.get("j_values")),
+        vmin=spin_values.get("vmin", basis_values.get("vmin", 0)),
+        Lambda=spin_values.get("Lambda", 0),
+        S=spin_values.get("S", 0),
+        constants=_diatom_fs_constants(spin_values, base) if "constants" in spin_values or "constants_csv" in spin_values else None,
         reflection_parity=int(spin_values.get("reflection_parity", 1)),
         nuclear=_nuclear_spec(spin_values),
         hfs_constants=_diatom_hfs_constants(spin_values, base),
-        two_f_values=_int_seq(spin_values, "two_f_values") if "two_f_values" in spin_values else None,
-        energy_zero=None if "energy_zero_au" not in spin_values else float(spin_values["energy_zero_au"]),
+        f_values=spin_values.get("f_values"),
+        energy_zero=None if "energy_zero" not in spin_values else float(spin_values["energy_zero"]),
     )
     return monomer, m1 + m2
 
@@ -167,21 +179,21 @@ def _bind_pes_order(spin_table: TomlTable, pes: SpinResolvedPES) -> SpinResolved
     if "pes" not in spin_table:
         return pes
     values = section(spin_table, "pes")
-    spins = _int_seq(values, "two_total_spins")
+    spins = tuple(required(values, "total_spins"))
     raw_states = required(values, "orbital_states")
     if not isinstance(raw_states, list) or not raw_states or any(not isinstance(s, dict) for s in raw_states):
         raise ValueError("spin.pes orbital_states must be a nonempty array of inline tables")
     states = []
     for s in raw_states:
-        a_x = int(s["two_a_X"] if "two_a_X" in s else (s["two_lambda_X"] if "two_lambda_X" in s else s["two_lambda_atom"]))
-        a_y = int(s["two_a_Y"] if "two_a_Y" in s else s["two_lambda_Y"])
+        a_x = required(s, "a_X")
+        a_y = required(s, "a_Y")
         states.append(OrbitalState(a_x, a_y))
-    return replace(pes, two_total_spins=spins, orbital_states=tuple(states))
+    return replace(pes, total_spins=spins, orbital_states=tuple(states))
 
 
 def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrapper | LambdaPES) -> ScattSystem:
     """Build any unified spin-resolved X + Y system from TOML."""
-    spin_table = section(config, "spin") if "spin" in config else section(config, "fine_structure")
+    spin_table = config.get("spin", config.get("fine_structure", {}))
     channels = section(config, "channels")
     approx, K_delta = approximation(config)
 
@@ -189,25 +201,32 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrappe
         mon_X = _build_atom(section(spin_table, "atom_X"), base)
         mon_Y = _build_atom(section(spin_table, "atom_Y"), base)
         mu = float(required(config, "reduced_mass_amu")) * AMU2AU
-    elif "atom" in spin_table and "diatom" in spin_table:
+    elif "atom" in config and "diatom" in config:
         mon_pot = getattr(pes, "monomer_Y", None)
         if mon_pot is None:
-            raise ValueError("Atom+diatom spin input requires pes.monomer_Y")
-        mon_X = _build_atom(section(spin_table, "atom"), base)
+            raise ValueError("Atom+diatom input requires pes.monomer_Y")
+        mon_X = _build_atom(spin_table.get("atom", {}), base)
         mass_X = element_masses_au(str(required(config, "atom")))[0]
-        mon_Y, mass_Y = _build_diatom(diatom_symbols(config, "diatom"), section(config, "basis"), section(spin_table, "diatom"), mon_pot, base)
+        mon_Y, mass_Y = _build_diatom(diatom_symbols(config, "diatom"), section(config, "basis"), spin_table.get("diatom", {}), mon_pot, base)
         mu = reduced_mass(mass_X, mass_Y)
-    elif "diatom_X" in spin_table and "diatom_Y" in spin_table:
+    elif "diatom_X" in config and "diatom_Y" in config:
         mon_pot_X = getattr(pes, "monomer_X", None)
         mon_pot_Y = getattr(pes, "monomer_Y", None)
         if mon_pot_X is None or mon_pot_Y is None:
-            raise ValueError("Diatom+diatom spin input requires pes.monomer_X and pes.monomer_Y")
-        mon_X, mass_X = _build_diatom(
-            diatom_symbols(config, "diatom_X"), section(config, "basis_X"), section(spin_table, "diatom_X"), mon_pot_X, base
-        )
-        mon_Y, mass_Y = _build_diatom(
-            diatom_symbols(config, "diatom_Y"), section(config, "basis_Y"), section(spin_table, "diatom_Y"), mon_pot_Y, base
-        )
+            raise ValueError("Diatom+diatom input requires pes.monomer_X and pes.monomer_Y")
+        mon_X, mass_X = _build_diatom(diatom_symbols(config, "diatom_X"), section(config, "basis_X"), spin_table.get("diatom_X", {}), mon_pot_X, base)
+        if config.get("molecule_exchange", 0):
+            if (
+                config["diatom_X"] != config["diatom_Y"]
+                or config["basis_X"] != config["basis_Y"]
+                or spin_table.get("diatom_X", {}) != spin_table.get("diatom_Y", {})
+            ):
+                raise ValueError("Molecule exchange requires identical species and monomer parameters")
+            mon_Y, mass_Y = mon_X, mass_X
+        else:
+            mon_Y, mass_Y = _build_diatom(
+                diatom_symbols(config, "diatom_Y"), section(config, "basis_Y"), spin_table.get("diatom_Y", {}), mon_pot_Y, base
+            )
         mu = reduced_mass(mass_X, mass_Y)
     else:
         raise ValueError("TOML spin section must define (atom_X, atom_Y), (atom, diatom), or (diatom_X, diatom_Y)")
@@ -219,10 +238,10 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrappe
         interactions = _terms(section(spin_table, "interaction"), base, channel_id(mon_X, mon_Y))
     bound_pes = _bind_pes_order(spin_table, pes) if isinstance(pes, SpinResolvedPES) else pes
     dd_coeff = spin_table.get("dd_ele_ele_coeff_au_bohr3", config.get("dd_ele_ele_coeff"))
-    return build_ScattSystem(
+    return build_scatt_system(
         mon_X,
         mon_Y,
-        two_J=int(required(config, "two_J")),
+        Jtot=required(config, "Jtot"),
         system_parity=int(required(config, "system_parity")),
         approx=approx,
         K_delta=K_delta,
@@ -232,6 +251,10 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrappe
         dd_ele_ele_coeff=None if dd_coeff is None else float(dd_coeff),
         molecule_exchange=int(config.get("molecule_exchange", 0)),
         channel=ChannelSpec(
+            vmin_X=channels.get("vmin_X", 0),
+            vmin_Y=channels.get("vmin_Y", 0),
+            exchange_parity_X=channels.get("exchange_parity_X", 0),
+            exchange_parity_Y=channels.get("exchange_parity_Y", 0),
             E_X_cut=float(channels.get("E_X_cut_cm", float("inf"))) * CM2AU,
             E_Y_cut=float(channels.get("E_Y_cut_cm", float("inf"))) * CM2AU,
             K_cut=k_cut(channels) if "K_cut" in channels else None,
@@ -240,16 +263,29 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrappe
 
 
 def run(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrapper | LambdaPES) -> ScatteringResult | CoupledStatesResult:
-    """Run any spin-resolved X + Y calculation from parsed TOML."""
+    """Run a field-free X + Y calculation from parsed TOML."""
     system = build_system(config, base, pes)
+    if "collision_energies_cm" in config:
+        if "energies_cm" in config:
+            raise ValueError("Specify only one of energies_cm and collision_energies_cm")
+        from pyticc.basis.monomer import AtomSpec, DiatomBasis
+
+        if not isinstance(system.monomer_X, AtomSpec) or not isinstance(system.monomer_Y, DiatomBasis):
+            raise ValueError("incident_v and incident_j require a numerical atom-diatom basis")
+        v, j = required(config, "incident_v"), required(config, "incident_j")
+        if not (0 <= v <= system.monomer_Y.vmax and 0 <= j <= system.monomer_Y.jmax):
+            raise ValueError("Incident state outside diatom basis")
+        if system.monomer_Y.retained is not None and (v, j) not in system.monomer_Y.retained:
+            raise ValueError("Incident state excluded by monomer selection")
+        total = energies(config["collision_energies_cm"], base) + system.monomer_Y.Eint[v, j]
+    else:
+        total = energies(required(config, "energies_cm"), base)
     boundaries, half_steps, processes = potential_grid_settings(config)
-    assert isinstance(system.monomer_X, SpinMonomerBasis) and isinstance(system.monomer_Y, SpinMonomerBasis)
     quad_kwargs: dict[str, int] = {}
-    if system.monomer_X.is_diatom and system.monomer_Y.is_diatom:
+    if "diatom_X" in config:
         q = section(config, "quadrature")
-        quad_kwargs = {"n_theta_X": int(required(q, "n_theta_X")), "n_theta_Y": int(required(q, "n_theta_Y")), "n_phi": int(required(q, "n_phi"))}
-    elif system.monomer_X.is_diatom or system.monomer_Y.is_diatom:
-        q = section(config, "quadrature")
-        quad_kwargs = {"n_theta": int(required(q, "n_theta"))}
+        quad_kwargs = {key: int(required(q, key)) for key in ("n_theta_X", "n_theta_Y", "n_phi")}
+    elif "diatom" in config:
+        quad_kwargs = {"n_theta": int(required(section(config, "quadrature"), "n_theta"))}
     grid = prepare_potential(system, boundaries, half_steps, processes=processes, **quad_kwargs, **potential_storage_settings(config, base))
-    return solve(system, energies(required(config, "energies_cm"), base), grid, propagation(config))
+    return solve(system, total, grid, propagation(config))

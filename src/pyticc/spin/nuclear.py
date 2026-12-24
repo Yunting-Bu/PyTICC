@@ -3,10 +3,11 @@
 from dataclasses import dataclass
 from functools import cache
 from math import sqrt
-from numbers import Integral
 
 from sympy import Rational
 from sympy.physics.wigner import wigner_3j, wigner_6j, wigner_9j
+
+from pyticc.quantum import doubled
 
 
 @cache
@@ -47,24 +48,34 @@ class NuclearSpinSpec:
         epsilon (-1)^(s_1 + s_2 - I) = exchange_parity.
 
     Members:
-        two_spins: tuple[int, ...] - twice the isotope spins; length 1 for an atom,
+        spins: tuple[float, ...] - isotope spins in units of hbar; length 1 for an atom,
             length 2 for a diatom
         exchange_parity: int | None - required parity-exchange product +/-1 for
             homonuclear diatoms; None applies no identical-nucleus selection
     """
 
-    two_spins: tuple[int, ...]
+    spins: tuple[float, ...]
     exchange_parity: int | None = None
 
     def __post_init__(self) -> None:
-        if len(self.two_spins) not in (1, 2) or any(isinstance(s, bool) or not isinstance(s, Integral) or s < 0 for s in self.two_spins):
-            raise ValueError("two_spins must contain 1 (atom) or 2 (diatom) nonnegative twice-spin integers")
+        if len(self.spins) not in (1, 2):
+            raise ValueError("spins must contain 1 (atom) or 2 (diatom) isotope spins")
+        object.__setattr__(self, "spins", tuple(doubled(s, "I") / 2 for s in self.spins))
         if isinstance(self.exchange_parity, bool) or self.exchange_parity not in (None, -1, 1):
             raise ValueError("exchange_parity must be None, -1, or +1")
         if self.exchange_parity is not None:
             if len(self.two_spins) != 2 or self.two_spins[0] != self.two_spins[1]:
                 raise ValueError("Nuclear exchange selection requires a diatom with equal isotope spins")
-        object.__setattr__(self, "two_spins", tuple(int(s) for s in self.two_spins))
+
+    @property
+    def two_spins(self) -> tuple[int, ...]:
+        """Return doubled spins for Wigner algebra."""
+        return tuple(int(s * 2) for s in self.spins)
+
+    @property
+    def I_values(self) -> tuple[float, ...]:
+        """Return the allowed total nuclear spins."""
+        return tuple(i / 2 for i in self.two_I_values)
 
     @property
     def n_sites(self) -> int:

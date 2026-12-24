@@ -28,6 +28,8 @@ def podvr_grids(
         dvr_to_cfbr: NDArray[np.float64] - sine-DVR -> contracted-FBR transform, shape (n_dvr, n_podvr)
         po_to_cfbr: NDArray[np.float64] - PODVR -> contracted-FBR transform, shape (n_podvr, n_podvr)
     """
+    if n_podvr < 1:
+        raise ValueError("n_podvr must be positive")
     if n_podvr > dvr_wf.shape[1]:
         message = f"n_podvr = {n_podvr} exceeds available dvr_wf columns ({dvr_wf.shape[1]}); truncated."
         logger.warning(message)
@@ -66,18 +68,17 @@ def podvr_vib(po_to_cfbr: NDArray[np.float64], dvr_eigen: NDArray[np.float64], v
         po_WFvib: NDArray[np.float64] - vibrational wavefunctions on PODVR grids, shape (n_podvr, vmax + 1)
     """
     n_podvr = po_to_cfbr.shape[0]
+    if not 0 <= vmax < n_podvr:
+        raise ValueError(f"Require 0 <= vmax < n_podvr, got vmax={vmax}, n_podvr={n_podvr}")
     ref_eigen = dvr_eigen[:n_podvr]
-    n_keep = min(vmax + 1, n_podvr)
+    n_keep = vmax + 1
 
     H_ref = np.einsum("ia,i,ib->ab", po_to_cfbr, ref_eigen, po_to_cfbr, optimize=True)
     eigen_val, eigen_vec = eigh(H_ref)
     eigen_vec = phase_fix(eigen_vec)
 
-    po_Evib = np.zeros(vmax + 1, dtype=np.float64)
-    po_WFvib = np.zeros((n_podvr, vmax + 1), dtype=np.float64)
-    po_Evib[:n_keep] = eigen_val[:n_keep]
-    po_WFvib[:, :n_keep] = eigen_vec[:, :n_keep]
-    return po_Evib, po_WFvib
+    return eigen_val[:n_keep].copy(), eigen_vec[:, :n_keep].copy()
+
 
 
 # ----------------------------------------------------------------------------------------
@@ -116,8 +117,10 @@ def podvr_vibrot(
         po_WFvibrot: NDArray[np.float64] - rovibrational wavefunctions on PODVR grids, shape (n_podvr, vmax + 1, jmax + 1)
     """
     n_podvr = po_grids.shape[0]
+    if not 0 <= vmax < n_podvr:
+        raise ValueError(f"Require 0 <= vmax < n_podvr, got vmax={vmax}, n_podvr={n_podvr}")
     ref_eigen = dvr_eigen[:n_podvr]
-    n_v = min(vmax + 1, n_podvr)
+    n_v = vmax + 1
     po_Evibrot = np.zeros((vmax + 1, jmax + 1), dtype=np.float64)
     po_WFvibrot = np.zeros((n_podvr, vmax + 1, jmax + 1), dtype=np.float64)
 
@@ -131,8 +134,8 @@ def podvr_vibrot(
         eigen_val, eigen_vec = eigh(H)
         eigen_vec = phase_fix(eigen_vec)
 
-        po_Evibrot[:n_v, j] = eigen_val[:n_v]
-        po_WFvibrot[:, :n_v, j] = eigen_vec[:, :n_v]
+        po_Evibrot[:, j] = eigen_val[:n_v]
+        po_WFvibrot[:, :, j] = eigen_vec[:, :n_v]
 
     return po_Evibrot, po_WFvibrot
 

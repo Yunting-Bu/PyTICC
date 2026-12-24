@@ -60,7 +60,7 @@ def build_delves_asymptotic_basis(
     Build ABC's fixed Jacobi channels and final finite-rho matching basis.
 
     The fixed Jacobi labels, thresholds, and sine coefficients have already been
-    prepared by ``build_ScattSystem``. This function performs only ABC's final
+    prepared by ``build_system``. This function performs only ABC's final
     ``sbasis(mode=1)`` construction at ``rho_match`` in the same hyperangle
     primitive used by the propagated surface basis.
 
@@ -104,7 +104,7 @@ def build_delves_asymptotic_basis(
         raise ValueError(message)
 
     if not basis.n_channel:
-        message = "Delves matching requires channels prepared by build_ScattSystem"
+        message = "Delves matching requires channels prepared by build_system"
         logger.error(message)
         raise ValueError(message)
 

@@ -26,7 +26,7 @@ def _response(r0: float, mu: float) -> ticc.ElectricResponseTable:
     )
 
 
-def _single_grid_monomer(grid: float, mass: float, two_js: tuple[int, ...], two_lambda_abs: int, two_S: int, constants) -> ticc.SpinMonomerBasis:
+def _single_grid_monomer(grid: float, mass: float, two_js: tuple[int, ...], two_lambda_abs: int, two_S: int, constants) -> ticc.Monomer:
     vib = VibPODVR(np.array([grid]), np.array([0.0]), np.ones((1, 1)))
     return build_spin_monomer(build_diatom_fs_basis(vib, two_js, two_lambda_abs, two_S, constants))
 
@@ -43,7 +43,7 @@ def _anisotropic_scalar_pes(cos_tX: np.ndarray, cos_tY: np.ndarray, phi: np.ndar
     )
 
 
-def _direct_sf_7d_scalar_matrix(channels: ticc.FSElectricChannelBasis, nt: int = 8, nd: int = 10) -> np.ndarray:
+def _direct_sf_7d_scalar_matrix(channels: ticc.ElectricChannelBasis, nt: int = 8, nd: int = 10) -> np.ndarray:
     """Direct 7D SF angular quadrature benchmark for a single-grid 1Sigma + 1Sigma system."""
     xX, wxX = gauss_legendre_dvr(-1.0, 1.0, nt)
     xY, wxY = gauss_legendre_dvr(-1.0, 1.0, nt)
@@ -73,8 +73,8 @@ def _direct_sf_7d_scalar_matrix(channels: ticc.FSElectricChannelBasis, nt: int =
     mon_Y = channels.monomer_Y.monomer
     psi = np.zeros((channels.n_channel, *bshape), dtype=np.complex128)
     for idx, ch in enumerate(channels):
-        bX = channels.monomer_X.block(ch.two_m_X)
-        bY = channels.monomer_Y.block(ch.two_m_Y)
+        bX = channels.monomer_X.block(ch.m_X)
+        bY = channels.monomer_Y.block(ch.m_Y)
         mX, mY = ch.two_m_X // 2, ch.two_m_Y // 2
         ampX = np.zeros_like(xX)
         ampY = np.zeros_like(xY)
@@ -106,11 +106,11 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 
     sigma = _single_grid_monomer(grid, mass, (0, 2), 0, 0, rotor_constant)
     pi = _single_grid_monomer(grid, mass, (1, 3), 2, 1, pi_constants)
-    dressed_sigma = ticc.build_DiatomFSElectricBasis(sigma, _response(grid, 0.2), electric_strength=1.0e-3)
-    dressed_pi = ticc.build_DiatomFSElectricBasis(pi, _response(grid, 0.3), electric_strength=1.0e-3)
+    dressed_sigma = ticc.prepare_electric(sigma, _response(grid, 0.2), strength=1.0e-3)
+    dressed_pi = ticc.prepare_electric(pi, _response(grid, 0.3), strength=1.0e-3)
 
     # 1. Closed-shell integer-J: orthonormality, unit scalar PES, scalar phi_full == phi_half, real dtype.
-    channels = ticc.build_FSElectricChannels(dressed_sigma, dressed_sigma, two_M=0, lmax=1)
+    channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_sigma, two_M=0, lmax=1)
     transform = ticc.build_electric_transform(sigma, sigma, channels)
     np.testing.assert_allclose(transform.Tt.T @ transform.Tt, np.eye(transform.n_coupled), atol=1e-14, rtol=0.0)
     np.testing.assert_allclose(transform.B().T @ transform.B(), np.eye(channels.n_channel), atol=1e-14, rtol=0.0)
@@ -132,14 +132,14 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     np.testing.assert_allclose(vd_only, vd, atol=1e-15, rtol=0.0)
 
     # Reuse across M and the Stark diagonalization requires the same underlying monomers.
-    zero_dressed = ticc.build_DiatomFSElectricBasis(sigma, None, electric_strength=0.0)
-    zero_channels = ticc.build_FSElectricChannels(zero_dressed, zero_dressed, two_M=2, lmax=1)
+    zero_dressed = ticc.prepare_electric(sigma, None, strength=0.0)
+    zero_channels = ticc.spin.build_electric_channels(zero_dressed, zero_dressed, two_M=2, lmax=1)
     zero_transform = ticc.build_electric_transform(sigma, sigma, zero_channels)
     np.testing.assert_allclose(ticc.assemble_dressed_potential(zero_transform, vk_half)[0], np.eye(zero_channels.n_channel), atol=1e-12, rtol=0.0)
 
     other = _single_grid_monomer(3.0, mass, (0, 2), 0, 0, rotor_constant)
-    dressed_other = ticc.build_DiatomFSElectricBasis(other, _response(3.0, 0.2), electric_strength=1.0e-3)
-    other_channels = ticc.build_FSElectricChannels(dressed_other, dressed_sigma, two_M=0, lmax=1)
+    dressed_other = ticc.prepare_electric(other, _response(3.0, 0.2), strength=1.0e-3)
+    other_channels = ticc.spin.build_electric_channels(dressed_other, dressed_sigma, two_M=0, lmax=1)
     other_transform = ticc.build_electric_transform(other, sigma, other_channels)
     assert other_transform.a_labels == transform.a_labels
     with pytest.raises(ValueError, match="same field-free monomer basis objects"):
@@ -174,7 +174,7 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     aniso_pes = PESWrapper(interaction=lambda R, coords: _anisotropic_scalar_pes(np.cos(coords[2]), np.cos(coords[3]), coords[4]))
     e_cut = float(np.sort(dressed_sigma.relative_energies(0))[1])
     for two_M, cut in ((0, np.inf), (2, np.inf), (0, e_cut)):
-        ch_m = ticc.build_FSElectricChannels(dressed_sigma, dressed_sigma, two_M=two_M, lmax=1, E_X_cut=cut, E_Y_cut=cut)
+        ch_m = ticc.spin.build_electric_channels(dressed_sigma, dressed_sigma, two_M=two_M, lmax=1, E_X_cut=cut, E_Y_cut=cut)
         tr_m = ticc.build_electric_transform(sigma, sigma, ch_m)
         vk_m = ticc.extract_bf_vk(tr_m, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=12)
         vc_m, vd_m = ticc.assemble_potential(tr_m, vk_m)
@@ -188,10 +188,10 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
             assert max(diff_fxy) > 1e-2
 
     # 3. 2Pi + 2Pi anisotropic matrix PES (spin-dependent + off-diagonal Lambda' != Lambda): half vs full phi.
-    pi_channels = ticc.build_FSElectricChannels(dressed_pi, dressed_pi, two_M=0, lmax=0)
+    pi_channels = ticc.spin.build_electric_channels(dressed_pi, dressed_pi, two_M=0, lmax=0)
     pi_transform = ticc.build_electric_transform(pi, pi, pi_channels)
     assert any(state.two_K == 0 for state in pi_transform.bf)
-    spins = allowed_total_spins(pi.two_S, pi.two_S)
+    spins = allowed_total_spins(pi.S, pi.S)
     orbitals = orbital_product_states(pi, pi)
     orb_map = {(o.two_a_X, o.two_a_Y): idx for idx, o in enumerate(orbitals)}
 
@@ -236,7 +236,7 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     assert np.max(np.abs(vd_pi - np.diag(np.diag(vd_pi[0])))) > 1e-3
 
     # 4. Sigma + 2Pi: half-integer K ladders, multiple j_XY values, anisotropic scalar half vs full.
-    mixed_channels = ticc.build_FSElectricChannels(dressed_sigma, dressed_pi, two_M=1, lmax=1)
+    mixed_channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_pi, two_M=1, lmax=1)
     mixed = ticc.build_electric_transform(sigma, pi, mixed_channels)
     assert all(state.two_K % 2 == 1 for state in mixed.bf)
     assert len({label.two_fXY for label in mixed.a_labels}) > 1
@@ -253,8 +253,8 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 
     # 5. Zero-field pruning: unused field-free monomer levels are not pulled into coupled/a_labels.
     sigma_big = _single_grid_monomer(grid, mass, (0, 2, 4, 6), 0, 0, rotor_constant)
-    zero_dressed = ticc.build_DiatomFSElectricBasis(sigma_big, None, electric_strength=0.0)
-    ch_ground = ticc.build_FSElectricChannels(zero_dressed, zero_dressed, two_M=0, lmax=1, E_X_cut=1e-12, E_Y_cut=1e-12)
+    zero_dressed = ticc.prepare_electric(sigma_big, None, strength=0.0)
+    ch_ground = ticc.spin.build_electric_channels(zero_dressed, zero_dressed, two_M=0, lmax=1, E_X_cut=1e-12, E_Y_cut=1e-12)
     tr_ground = ticc.build_electric_transform(sigma_big, sigma_big, ch_ground)
     assert tr_ground.n_channel == 2
     assert tr_ground.n_coupled == 2
@@ -268,9 +268,9 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     zero_pes = PESWrapper(interaction=lambda R, coordinates: np.zeros(coordinates.shape[1]))
     phase3_pes = PESWrapper(interaction=phase3_interaction)
     for pes, expect_inelastic in ((zero_pes, False), (phase3_pes, True)):
-        system = ticc.build_ScattSystem(dressed_sigma, dressed_sigma, two_M=0, lmax=1, potential=pes, reduced_mass=2000.0)
+        system = ticc.build_system(dressed_sigma, dressed_sigma, M=0, lmax=1, potential=pes, reduced_mass=2000.0)
         assert system.scattering_type is ticc.ScatteringType.DIATOM_DIATOM_ELECTRIC
-        assert isinstance(system.basis, ticc.FSElectricChannelBasis)
+        assert isinstance(system.basis, ticc.ElectricChannelBasis)
         assert system.basis is not None
         potential_grid = ticc.prepare_potential(system, (4.0, 10.0), (0.1,), n_theta_X=8, n_theta_Y=8, n_phi=12)
         energy = np.array([float(np.max(system.basis.E_int) + 2.0e-3)])
@@ -287,8 +287,8 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 
     # Complex matrix-PES propagation: Hermitian electronic coupling and unitary S^(M).
     small_pi = _single_grid_monomer(grid, mass, (1,), 2, 1, pi_constants)
-    dressed_small_pi = ticc.build_DiatomFSElectricBasis(small_pi, _response(grid, 0.3), electric_strength=1.0e-3)
-    small_spins = allowed_total_spins(small_pi.two_S, small_pi.two_S)
+    dressed_small_pi = ticc.prepare_electric(small_pi, _response(grid, 0.3), strength=1.0e-3)
+    small_spins = allowed_total_spins(small_pi.S, small_pi.S)
     small_orbitals = orbital_product_states(small_pi, small_pi)
     small_map = {(o.two_a_X, o.two_a_Y): i for i, o in enumerate(small_orbitals)}
     i_plus = small_map[(2, 2)]
@@ -307,10 +307,10 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
         return values
 
     complex_pes = SpinResolvedPES(complex_interaction, small_spins, small_orbitals)
-    complex_system = ticc.build_ScattSystem(
+    complex_system = ticc.build_system(
         dressed_small_pi,
         dressed_small_pi,
-        two_M=0,
+        M=0,
         lmax=0,
         potential=complex_pes,
         reduced_mass=2000.0,
@@ -324,7 +324,7 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     np.testing.assert_allclose(complex_smat.conj().T @ complex_smat, np.eye(complex_smat.shape[0]), atol=1e-12, rtol=0.0)
 
     # 7. M=0 reflection: +/-1 eigenvalues, orthonormality, and commutation with V_d.
-    full_channels = ticc.build_FSElectricChannels(dressed_sigma, dressed_sigma, two_M=0, lmax=1)
+    full_channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_sigma, two_M=0, lmax=1)
     full_transform = ticc.build_electric_transform(sigma, sigma, full_channels)
     reflection = ticc.reflection_matrix(full_transform)
     np.testing.assert_allclose(reflection @ reflection, np.eye(reflection.shape[0]), atol=1e-14, rtol=0.0)
@@ -335,14 +335,14 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     np.testing.assert_allclose(reflection @ vd_reflection[0], vd_reflection[0] @ reflection, atol=1e-12, rtol=0.0)
 
     # 8. Identical-molecule exchange adaptation: normalized channels and unitary adapted S.
-    exchange_basis = ticc.build_FSElectricChannels(dressed_sigma, dressed_sigma, two_M=0, lmax=1, molecule_exchange=1)
+    exchange_basis = ticc.spin.build_electric_channels(dressed_sigma, dressed_sigma, two_M=0, lmax=1, molecule_exchange=1)
     assert exchange_basis.molecule_exchange == 1
     assert exchange_basis.exchange is not None
     np.testing.assert_allclose(np.sum(exchange_basis.exchange.coefficients**2, axis=1), 1.0, atol=1e-14, rtol=0.0)
-    exchange_system = ticc.build_ScattSystem(
+    exchange_system = ticc.build_system(
         dressed_sigma,
         dressed_sigma,
-        two_M=0,
+        M=0,
         lmax=1,
         potential=zero_pes,
         reduced_mass=2000.0,
@@ -364,7 +364,7 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 type = "AB+CD_electric"
 diatom_X = ["H", "H"]
 diatom_Y = ["H", "H"]
-two_M = 0
+M = 0
 lmax = 1
 energies_cm = [100.0]
 
@@ -381,19 +381,20 @@ n_podvr = 2
 vmax = 0
 
 [spin.diatom_X]
-two_lambda_abs = 0
-two_S = 0
-two_jmax = 2
+Lambda = 0
+S = 0
+jmax = 1
 constants = { unit = "cm-1", B = 60.853 }
 
 [spin.diatom_Y]
-two_lambda_abs = 0
-two_S = 0
-two_jmax = 2
+Lambda = 0
+S = 0
+jmax = 1
 constants = { unit = "cm-1", B = 60.853 }
 
 [electric]
-strength_au = 0.0
+unit = "au"
+strength = 0.0
 response_X_csv = "zero_response.csv"
 response_Y_csv = "zero_response.csv"
 
@@ -407,12 +408,12 @@ E_X_cut_cm = 1000.0
 E_Y_cut_cm = 1000.0
 
 [potential_grid]
-radial_boundaries = [4.0, 8.0]
-radial_half_steps = [0.2]
+boundaries = [4.0, 8.0]
+half_steps = [0.2]
 processes = 1
 
 [propagation]
-mode = "inelastic"
+boundary = "adiabatic"
 device = "cpu"
 """
     )
@@ -427,20 +428,20 @@ device = "cpu"
     )
     toml_result = ticc.run(input_toml, pes=toml_pes)
     assert isinstance(toml_result, ticc.ScatteringResult)
-    assert isinstance(toml_result.basis, ticc.FSElectricChannelBasis)
+    assert isinstance(toml_result.basis, ticc.ElectricChannelBasis)
     assert "Etot/cm-1" in ticc.report.smatrix(toml_result)
     assert "alpha_X" in ticc.report.channels(toml_result.basis)
 
     # 10. +/-M mapping: S^(-M) = R S^(M) R^T from the field-dressed reflection.
-    plus_M_channels = ticc.build_FSElectricChannels(dressed_sigma, dressed_pi, two_M=1, lmax=1)
-    minus_M_channels = ticc.build_FSElectricChannels(dressed_sigma, dressed_pi, two_M=-1, lmax=1)
+    plus_M_channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_pi, two_M=1, lmax=1)
+    minus_M_channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_pi, two_M=-1, lmax=1)
     plus_M_transform = ticc.build_electric_transform(sigma, pi, plus_M_channels)
     minus_M_transform = ticc.build_electric_transform(sigma, pi, minus_M_channels)
     between = ticc.reflection_matrix(plus_M_transform, minus_M_transform)
     np.testing.assert_allclose(between @ between.T, np.eye(between.shape[0]), atol=1e-14, rtol=0.0)
 
     def free_smatrix(two_M: int) -> np.ndarray:
-        system = ticc.build_ScattSystem(dressed_sigma, dressed_pi, two_M=two_M, lmax=1, potential=zero_pes, reduced_mass=2000.0)
+        system = ticc.build_system(dressed_sigma, dressed_pi, M=two_M / 2, lmax=1, potential=zero_pes, reduced_mass=2000.0)
         assert system.basis is not None
         grid = ticc.prepare_potential(system, (4.0, 8.0), (0.2,), n_theta_X=6, n_theta_Y=6, n_phi=8)
         energy = np.array([float(np.max(system.basis.E_int) + 1.0e-3)])

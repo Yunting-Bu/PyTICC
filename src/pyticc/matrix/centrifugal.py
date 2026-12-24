@@ -6,8 +6,8 @@ from numpy.typing import NDArray
 from pyticc.basis.angle import lambda_plus
 from pyticc.basis.channel import Channel, ChannelBasis
 from pyticc.spin.channel import SpinChannelBasis, validate_channel_indices
-from pyticc.spin.electric_channel import FSElectricChannelBasis
-from pyticc.spin.magnetic_channel import SpinMagneticChannelBasis
+from pyticc.spin.electric_channel import ElectricChannelBasis
+from pyticc.spin.magnetic_channel import MagneticChannelBasis
 from pyticc.system import MolInnerState
 
 CentrifugalKey = tuple[MolInnerState, MolInnerState, int]
@@ -85,7 +85,7 @@ def get_Umat_BF(
 
 
 def get_Umat_ElectricSF(
-    basis: FSElectricChannelBasis | SpinMagneticChannelBasis,
+    basis: ElectricChannelBasis | MagneticChannelBasis,
     channel_indices: Sequence[int] | None = None,
 ) -> NDArray[np.float64]:
     """Get the dimensionless centrifugal matrix in an external-field SF representation."""

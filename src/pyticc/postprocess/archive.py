@@ -102,9 +102,15 @@ def _channel_to_dict(ch: NormalizedChannel) -> dict[str, Any]:
 
 def _channel_from_dict(data: dict[str, Any]) -> NormalizedChannel:
     st = data["state"]
+    fields = []
+    for item in st["fields"]:
+        name, value = (item["name"], item.get("value")) if isinstance(item, dict) else item
+        if name in ("two_m_X", "two_m_Y", "two_f_X", "two_f_Y"):
+            name, value = name[4:], value / 2
+        fields.append((name, value))
     state = StateKey(
         kind=st["kind"],
-        fields=tuple((f["name"], f.get("value")) if isinstance(f, dict) else (str(f[0]), f[1]) for f in st["fields"]),
+        fields=tuple(fields),
         degeneracy=int(st["degeneracy"]),
         threshold=float(st["threshold"]),
         identical_pair=bool(st.get("identical_pair", False)),
@@ -156,7 +162,7 @@ def _write_block(archive: zipfile.ZipFile, prefix: str, block: NormalizedBlock) 
         "block_key": _block_key_to_dict(block.block_key),
         "channels": [_channel_to_dict(ch) for ch in block.channels],
         "reduced_mass": block.reduced_mass,
-        "mass": None if block.mass is None else list(block.mass),
+        "masses": None if block.masses is None else list(block.masses),
         "energy_zero": block.energy_zero,
         "n_energy": int(block.Etot.size),
         "approx": block.approx,
@@ -224,8 +230,8 @@ def _read_block(
     B = np.asarray(_read_npy(archive, f"{prefix}/B.npy"), dtype=np.float64) if meta.get("has_B") else None
     ref_src = tuple(_channel_from_dict(ch) for ch in meta["reflection_source_channels"]) if "reflection_source_channels" in meta else None
     ref_mat = np.asarray(_read_npy(archive, f"{prefix}/reflection_transform.npy"), dtype=np.float64) if meta.get("has_reflection_transform") else None
-    raw_mass = meta.get("mass")
-    mass = None if raw_mass is None else (float(raw_mass[0]), float(raw_mass[1]), float(raw_mass[2]))
+    raw_masses = meta.get("masses", meta.get("mass"))
+    masses = None if raw_masses is None else (float(raw_masses[0]), float(raw_masses[1]), float(raw_masses[2]))
 
     if rep == "coupled_states":
         k_blocks: list[NormalizedKBlock] = []
@@ -249,7 +255,7 @@ def _read_block(
             channels=channels,
             Etot=etot,
             reduced_mass=meta.get("reduced_mass"),
-            mass=mass,
+            masses=masses,
             approx=meta.get("approx"),
             k_blocks=tuple(k_blocks),
             energy_zero=float(meta.get("energy_zero", 0.0)),
@@ -263,7 +269,7 @@ def _read_block(
         channels=channels,
         Etot=etot,
         reduced_mass=meta.get("reduced_mass"),
-        mass=mass,
+        masses=masses,
         L=L,
         asymptotic_transform=B,
         open_channel_indices=open_list,
@@ -288,7 +294,7 @@ def save_smatrix(
     fields: float | Sequence[float] | NDArray[np.float64] | None = None,
     field_unit: FieldUnit = "au",
     reduced_mass: float | None = None,
-    mass: tuple[float, float, float] | None = None,
+    masses: tuple[float, float, float] | None = None,
     overwrite: bool = True,
 ) -> Path:
     """Persist S-matrices and minimal channel metadata to a pickle-free ZIP archive."""
@@ -297,7 +303,7 @@ def save_smatrix(
         raise FileExistsError(f"Archive already exists: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
 
-    dataset = normalize_results(results, reduced_mass=reduced_mass, mass=mass)
+    dataset = normalize_results(results, reduced_mass=reduced_mass, masses=masses)
     zip_compression, compresslevel = _zip_settings(compression)
 
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".writing", dir=destination.parent)

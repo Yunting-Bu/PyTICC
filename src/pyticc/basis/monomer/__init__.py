@@ -1,58 +1,48 @@
 from pyticc.basis.monomer.atom import AtomSpec
-from pyticc.basis.monomer.atom_electric_fs import (
-    AtomFSElectricBasis,
-    AtomFSElectricBlock,
-    available_atom_two_m_values,
-    build_AtomFSElectricBasis,
-)
-from pyticc.basis.monomer.delves import DelvesMonomer, prepare_Delves
-from pyticc.basis.monomer.diabatic import DiabaticDiatomBasis, DiabaticDiatomState, build_DiabaticDiatomBasis, prepare_DiabaticDiatom
-from pyticc.basis.monomer.diatom import DiatomBasis, DiatomSpec, build_DiatomBasis, prepare_Diatom
-from pyticc.basis.monomer.diatom_electric_fs import (
-    DiatomFSElectricBasis,
-    DiatomFSElectricBlock,
-    FSElectricLevelRef,
+from pyticc.basis.monomer.delves import Delves, prepare_delves
+from pyticc.basis.monomer.diabatic import DiabaticDiatom, DiabaticDiatomState, build_diabatic_diatom, prepare_diabatic_diatom
+from pyticc.basis.monomer.diatom import DiatomBasis, DiatomSpec, build_diatom_basis, prepare_Diatom
+from pyticc.basis.monomer.electric import (
+    Electric,
+    ElectricBlock,
     PreparedDipoleOperator,
+    available_atom_two_m_values,
     available_two_m_values,
-    build_DiatomFSElectricBasis,
+    build_atom_electric,
+    build_diatom_electric,
     prepare_dipole_integrals,
     prepare_dipole_operator,
 )
-from pyticc.basis.monomer.spin_magnetic import (
-    SpinMagneticBlock,
-    SpinMagneticLevelRef,
-    SpinMagneticMonomerBasis,
+from pyticc.basis.monomer.magnetic import (
+    Magnetic,
+    MagneticBlock,
     available_magnetic_keys,
-    build_SpinMagneticMonomerBasis,
+    build_magnetic,
 )
 
 __all__ = [
-    "AtomFSElectricBasis",
-    "AtomFSElectricBlock",
     "AtomSpec",
-    "DiabaticDiatomBasis",
+    "DiabaticDiatom",
     "DiabaticDiatomState",
     "DiatomBasis",
-    "DiatomFSElectricBasis",
-    "DiatomFSElectricBlock",
+    "Electric",
+    "ElectricBlock",
     "DiatomSpec",
-    "DelvesMonomer",
-    "FSElectricLevelRef",
+    "Delves",
     "PreparedDipoleOperator",
-    "SpinMagneticBlock",
-    "SpinMagneticLevelRef",
-    "SpinMagneticMonomerBasis",
+    "MagneticBlock",
+    "Magnetic",
     "available_atom_two_m_values",
     "available_magnetic_keys",
     "available_two_m_values",
-    "build_DiabaticDiatomBasis",
-    "build_DiatomBasis",
-    "build_DiatomFSElectricBasis",
-    "build_AtomFSElectricBasis",
-    "build_SpinMagneticMonomerBasis",
+    "build_diabatic_diatom",
+    "build_diatom_basis",
+    "build_diatom_electric",
+    "build_atom_electric",
+    "build_magnetic",
     "prepare_dipole_integrals",
     "prepare_dipole_operator",
     "prepare_Diatom",
-    "prepare_Delves",
-    "prepare_DiabaticDiatom",
+    "prepare_delves",
+    "prepare_diabatic_diatom",
 ]

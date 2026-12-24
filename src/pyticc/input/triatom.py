@@ -6,8 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from pyticc.basis.monomer import prepare_Delves
-from pyticc.basis.triatom import TriatomBasis, prepare_Triatom
+from pyticc.basis.monomer import prepare_delves
+from pyticc.basis.triatom import Triatom, prepare_triatom
 from pyticc.constants import CM2AU, energy_to_au
 from pyticc.input.common import (
     TomlTable,
@@ -30,7 +30,7 @@ from pyticc.scattering import delves
 from pyticc.scattering.potential import prepare_potential
 from pyticc.scattering.solver import solve
 from pyticc.spin.monomer import prepare_atom
-from pyticc.system import ChannelSpec, build_ScattSystem, element_mass_au, element_masses_au, reduced_mass
+from pyticc.system import ChannelSpec, build_system, element_mass_au, element_masses_au, reduced_mass
 
 
 def _masses(config: TomlTable) -> tuple[float, float, float]:
@@ -41,7 +41,7 @@ def _masses(config: TomlTable) -> tuple[float, float, float]:
     return a, b, c
 
 
-def run(config: TomlTable, base: Path) -> TriatomBasis | ScatteringResult:
+def run(config: TomlTable, base: Path) -> Triatom | ScatteringResult:
     """Build the triatom from a coordinate callback or a bond-distance PES."""
     values = section(config, "pes")
     masses = _masses(config)
@@ -62,7 +62,7 @@ def run(config: TomlTable, base: Path) -> TriatomBasis | ScatteringResult:
                 a, b, c = _triatom_cartesian(q, masses, basis.get("embedding", "bisector_z"))
                 return total(bonds=np.linalg.norm(np.stack((a - b, b - c, c - a)), axis=1))
 
-        triatom = prepare_Triatom(potential=potential, masses=masses, **basis)
+        triatom = prepare_triatom(potential=potential, masses=masses, **basis)
         if config["type"] == "ABC":
             return triatom
 
@@ -81,7 +81,7 @@ def run(config: TomlTable, base: Path) -> TriatomBasis | ScatteringResult:
                 masses=(*masses, *element_masses_au(*symbols)),
                 embedding=triatom.embedding,
             )
-        system = build_ScattSystem(
+        system = build_system(
             monomer_X=x,
             monomer_Y=y,
             Jtot=required(config, "Jtot"),
@@ -104,7 +104,7 @@ def run(config: TomlTable, base: Path) -> TriatomBasis | ScatteringResult:
             **potential_storage_settings(config, base),
         )
         return solve(
-            problem=system,
+            system=system,
             Etot=energies(required(config, "energies_cm"), base),
             potential_grid=grid,
             propagation=propagation(config),
@@ -127,13 +127,13 @@ def run_delves(config: TomlTable, base: Path) -> ReactiveScatteringResult:
             workdir=path,
         )
     ) as pes:
-        monomer = prepare_Delves(total_potential=pes, mass=_masses(config), energy_zero=required(config, "energy_zero"))
-        system = build_ScattSystem(
+        monomer = prepare_delves(potential=pes, masses=_masses(config), energy_zero=required(config, "energy_zero"))
+        system = build_system(
             monomer_X=monomer,
             Jtot=required(config, "Jtot"),
             system_parity=required(config, "system_parity"),
             jmax=required(config, "jmax"),
-            total_potential=pes,
+            potential=pes,
             channel=ChannelSpec(
                 exchange_parity_Y=required(channels, "exchange_parity_Y"),
                 E_Y_cut=required(channels, "E_Y_cut_eV") * ev,
@@ -144,9 +144,9 @@ def run_delves(config: TomlTable, base: Path) -> ReactiveScatteringResult:
         start = problem.basis.rho_min
         if stop <= start or count <= 0:
             raise ValueError("Delves propagation requires rho_max > rho_min and n_sectors > 0")
-        sectors = build_radial_sectors(radial_boundaries=(start, stop), radial_half_steps=((stop - start) / (2 * count),))
+        sectors = build_radial_sectors(boundaries=(start, stop), half_steps=((stop - start) / (2 * count),))
         return solve(
-            problem=problem,
+            system=problem,
             Etot=np.asarray(required(config, "energies_eV")) * ev,
             potential_grid=sectors,
             propagation=propagation(config),

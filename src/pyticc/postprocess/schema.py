@@ -63,14 +63,14 @@ class StateKey:
             parts.append(f"t={data[f't{suffix}']}")
         if f"j{suffix}" in data and data[f"j{suffix}"] is not None:
             parts.append(f"j={data[f'j{suffix}']}")
-        if f"two_f{suffix}" in data and data[f"two_f{suffix}"] is not None:
-            parts.append(f"f={_format_half_int(int(data[f'two_f{suffix}']))}")
+        if f"f{suffix}" in data and data[f"f{suffix}"] is not None:
+            parts.append(f"f={_format_half_int(int(2 * data[f'f{suffix}']))}")
         if f"tau{suffix}" in data and data[f"tau{suffix}"] is not None:
             parts.append(f"tau={data[f'tau{suffix}']}")
         if f"parity{suffix}" in data and data[f"parity{suffix}"] is not None:
             parts.append(f"eps={int(data[f'parity{suffix}']):+d}")
-        if f"two_m{suffix}" in data and data[f"two_m{suffix}"] is not None:
-            parts.append(f"m={_format_half_int(int(data[f'two_m{suffix}']))}")
+        if f"m{suffix}" in data and data[f"m{suffix}"] is not None:
+            parts.append(f"m={_format_half_int(int(2 * data[f'm{suffix}']))}")
         if f"alpha{suffix}" in data and data[f"alpha{suffix}"] is not None:
             parts.append(f"alpha={data[f'alpha{suffix}']}")
         return "(" + ", ".join(parts) + ")"
@@ -90,7 +90,7 @@ class StateKey:
             and data.get("electronic_state_X") is None
         ):
             return self._format_monomer("_Y")
-        if self.kind == "spin" and data.get("two_f_X") == 0 and data.get("tau_X") == 0 and data.get("parity_X") == 1 and "v_X" not in data:
+        if self.kind == "spin" and data.get("f_X") == 0 and data.get("tau_X") == 0 and data.get("parity_X") == 1 and "v_X" not in data:
             return self._format_monomer("_Y")
         return f"X{self._format_monomer('_X')} Y{self._format_monomer('_Y')}"
 

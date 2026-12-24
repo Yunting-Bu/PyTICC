@@ -36,14 +36,14 @@ from tests.hyperfine_models import h2_monomer, no_benchmark_rows, no_monomer
 
 
 def test_no_hyperfine_benchmark_matches_duo_and_pgopher() -> None:
-    """Verify unified SpinMonomerBasis reproduces all 24 published NO hyperfine frequencies."""
+    """Verify unified Monomer reproduces all 24 published NO hyperfine frequencies."""
     rows = no_benchmark_rows()
     assert len(rows) == 24
     for row in rows:
         np.testing.assert_allclose(row["calculated_MHz"], row["duo_MHz"], atol=0.1, rtol=1e-4)
 
     fs = no_monomer(3).fs
-    nuclear = NuclearSpinSpec((2, 1))
+    nuclear = NuclearSpinSpec((1.0, 0.5))
     ref = build_spin_monomer(fs, nuclear=nuclear, hfs_constants=HFSConstants.from_unit("MHz", fermi=(0, 3), quadrupole=(1, 0)))
     compiled = derive("HundCaseA_HFS", "b*dot(I2,S) + c*dot(axis,Q1)")
     custom = build_spin_monomer(fs, nuclear=nuclear, hfs_terms=compiled.bind({"b": 3, "c": 1}, "MHz"))
@@ -67,7 +67,7 @@ def test_atomic_hyperfine_diagonal_and_j_mixing() -> None:
         two_j_levels=(1, 3),
         level_energies=(0.0, 500.0),
         unit="cm-1",
-        nuclear=NuclearSpinSpec((3,)),
+        nuclear=NuclearSpinSpec((1.5,)),
         hfs_constants=AtomHFSConstants.from_unit("MHz", A_j=(A_12, A_32), B_j=(0.0, B_32)),
     )
     assert atom.is_atom and atom.has_nuclear_spin
@@ -94,7 +94,7 @@ def test_atomic_hyperfine_diagonal_and_j_mixing() -> None:
         two_j_levels=(1, 3),
         level_energies=(0.0, 1.0),
         unit="cm-1",
-        nuclear=NuclearSpinSpec((3,)),
+        nuclear=NuclearSpinSpec((1.5,)),
         hfs_constants=AtomHFSConstants.from_unit("MHz", fermi=500.0),
     )
     block_mix = next(b for b in atom_mix.blocks if b.two_f == 2)
@@ -117,7 +117,7 @@ def test_atom_atom_hfs_exchange_dd_ele_ele_and_dd_ele_nuc() -> None:
         two_j_levels=(1,),
         level_energies=(0.0,),
         unit="cm-1",
-        nuclear=NuclearSpinSpec((1,)),
+        nuclear=NuclearSpinSpec((0.5,)),
         hfs_constants=AtomHFSConstants.from_unit("MHz", fermi=1420.4),
     )
     # Verify f=0 and f=1 splitting is 1420.4 MHz
@@ -131,15 +131,15 @@ def test_atom_atom_hfs_exchange_dd_ele_ele_and_dd_ele_nuc() -> None:
         v_triplet = 0.05 * np.exp(-0.5 * (R - 2.0))
         return np.array([[[v_singlet]], [[v_triplet]]], dtype=np.float64)
 
-    pes = SpinResolvedPES(interaction, allowed_total_spins(1, 1), orbital_product_states(atom, atom))
+    pes = SpinResolvedPES(interaction, allowed_total_spins(0.5, 0.5), orbital_product_states(atom, atom))
     mH = ticc.element_mass_au("H")
     dd_mon = DDMonomer((mH,), (PROTON_G,))
 
     for eta in (0, 1, -1):
-        system = ticc.build_ScattSystem(
+        system = ticc.build_system(
             atom,
             atom,
-            two_J=2,
+            Jtot=1,
             system_parity=1,
             potential=pes,
             reduced_mass=ticc.reduced_mass(mH, mH),
@@ -176,7 +176,7 @@ def _check_pair_generators() -> None:
     """Check F² and L² identities, including nuclear spectators and mixed FS/HFS partners."""
     atom = prepare_atom_monomer(2, 1, -1, (1, 3), (0.0, 1.0))
     atom_hfs = prepare_atom_monomer(
-        2, 1, -1, (1, 3), (0.0, 1.0), nuclear=NuclearSpinSpec((1,)), hfs_constants=AtomHFSConstants.from_unit("MHz", fermi=500.0)
+        2, 1, -1, (1, 3), (0.0, 1.0), nuclear=NuclearSpinSpec((0.5,)), hfs_constants=AtomHFSConstants.from_unit("MHz", fermi=500.0)
     )
     diatom_hfs = no_monomer(3)
     diatom = build_spin_monomer(diatom_hfs.fs)
@@ -225,7 +225,7 @@ def test_mixed_atom_diatom_hfs_and_diatom_atom_symmetry() -> None:
         two_j_levels=(1,),
         level_energies=(0.0,),
         unit="cm-1",
-        nuclear=NuclearSpinSpec((1,)),
+        nuclear=NuclearSpinSpec((0.5,)),
         hfs_constants=AtomHFSConstants.from_unit("MHz", fermi=500.0),
     )
     _check_pair_generators()
@@ -246,14 +246,14 @@ def test_mixed_atom_diatom_hfs_and_diatom_atom_symmetry() -> None:
             out[:, s_idx, 1, 0] = v_dif
         return out
 
-    pes_ad = SpinResolvedPES(pes_fn, (0, 2), orbital_product_states(atom, diatom))
-    pes_da = SpinResolvedPES(pes_fn, (0, 2), orbital_product_states(diatom, atom))
+    pes_ad = SpinResolvedPES(pes_fn, (0, 1), orbital_product_states(atom, diatom))
+    pes_da = SpinResolvedPES(pes_fn, (0, 1), orbital_product_states(diatom, atom))
 
-    sys_ad = ticc.build_ScattSystem(
-        atom, diatom, two_J=3, system_parity=1, potential=pes_ad, reduced_mass=1000.0, dd_ele_ele_coeff=dd_ele_ele_coeff_au()
+    sys_ad = ticc.build_system(
+        atom, diatom, Jtot=1.5, system_parity=1, potential=pes_ad, reduced_mass=1000.0, dd_ele_ele_coeff=dd_ele_ele_coeff_au()
     )
-    sys_da = ticc.build_ScattSystem(
-        diatom, atom, two_J=3, system_parity=1, potential=pes_da, reduced_mass=1000.0, dd_ele_ele_coeff=dd_ele_ele_coeff_au()
+    sys_da = ticc.build_system(
+        diatom, atom, Jtot=1.5, system_parity=1, potential=pes_da, reduced_mass=1000.0, dd_ele_ele_coeff=dd_ele_ele_coeff_au()
     )
     assert sys_ad.n_channel == sys_da.n_channel > 0
 

@@ -30,10 +30,10 @@ n_theta_2 = 5
 n_phi = 6
 
 [potential_grid]
-radial_boundaries = [5.0, 7.0, 10.0]
-radial_half_steps = [0.25, 0.5]
+boundaries = [5.0, 7.0, 10.0]
+half_steps = [0.25, 0.5]
 processes = 1
 
 [propagation]
-mode = "inelastic"
+boundary = "adiabatic"
 device = "cpu"

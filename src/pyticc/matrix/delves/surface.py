@@ -113,14 +113,14 @@ def get_surface_matrices_delves(
 
     theta, theta_weights, sine_values = delves_theta_basis(basis, rho)
     cos_gamma, gamma_weights, angular_values = delves_angular_basis(basis)
-    reference_potential = asymptotic_potential(total_pes, basis.mass)
+    reference_potential = asymptotic_potential(total_pes, basis.masses)
     total_grids: dict[int, NDArray[np.float64]] = {}
     references: dict[int, NDArray[np.float64]] = {}
 
     for arrangement in arrangements:
         block = blocks[arrangement]
         qns = tuple((j, K) for value_arrangement, j, K in basis.angular_qns if value_arrangement == arrangement)
-        total_grids[arrangement] = get_Vgrid_delves(total_pes, rho, arrangement, theta, cos_gamma, basis.mass)
+        total_grids[arrangement] = get_Vgrid_delves(total_pes, rho, arrangement, theta, cos_gamma, basis.masses)
         references[arrangement] = reference_potential(arrangement, rho * np.sin(theta))
         if coefficients is not None:
             assert reference_energies is not None
@@ -410,12 +410,12 @@ def get_delves_reference_basis(
         logger.error(message)
         raise ValueError(message)
 
-    reduced_mass, _ = mass_scale(basis.mass)
+    reduced_mass, _ = mass_scale(basis.masses)
     theta, weights, values = delves_theta_basis(basis, rho)
     theta_limit = float(np.sum(weights))
     kinetic = sine_kinetic(basis.n_sine, theta_limit, reduced_mass * rho**2, theta=True)
     scaled_r = rho * np.sin(theta)
-    reference = asymptotic_potential(total_pes, basis.mass)
+    reference = asymptotic_potential(total_pes, basis.masses)
     radial_factor = 1.0 / (2.0 * reduced_mass * rho**2)
     angular_positions = {label: index for index, label in enumerate(basis.angular_qns)}
     coefficients = np.zeros((basis.n_primitive, basis.n_channel), dtype=np.float64)
