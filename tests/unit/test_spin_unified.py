@@ -27,7 +27,7 @@ from pyticc.spin import (
     build_spin_channels,
     build_spin_monomer,
     dd_ele_ele_coeff_au,
-    prepare_atom_monomer,
+    prepare_atom,
 )
 from pyticc.spin.atom import AtomFSBasis
 from pyticc.tensor import channel_block, derive
@@ -54,13 +54,13 @@ def test_no_hyperfine_benchmark_matches_duo_and_pgopher() -> None:
 def test_atomic_hyperfine_diagonal_and_j_mixing() -> None:
     """Verify atomic HFS: diagonal A_j/B_j matches analytical Casimir formula, and S.I mixes j."""
     terms = derive("Atom_FS", "A*dot(l,S)").bind({"A": 2.0})
-    shifted = prepare_atom_monomer(2, 1, -1, (1, 3), (0.0, 0.0), fs_terms=terms, energy_zero=0.0)
+    shifted = prepare_atom(2, 1, -1, (1, 3), (0.0, 0.0), fs_terms=terms, energy_zero=0.0)
     assert isinstance(shifted.fs, AtomFSBasis)
     np.testing.assert_allclose(shifted.fs.level_energies, [-2.0, 1.0])
     # Case 1: 2P atom (L=1, S=1/2, j=1/2, 3/2) with I=3/2 and diagonal A_j, B_j
     A_12, A_32 = 100.0, 40.0  # MHz
     B_32 = 12.0  # MHz
-    atom = prepare_atom_monomer(
+    atom = prepare_atom(
         two_L=2,
         two_S=1,
         atom_parity=-1,
@@ -87,7 +87,7 @@ def test_atomic_hyperfine_diagonal_and_j_mixing() -> None:
     np.testing.assert_allclose(shift_f3, expected_f3, atol=1e-8)
 
     # Case 2: j-mixing via fermi S . I (non-diagonal in j for f=1, 2)
-    atom_mix = prepare_atom_monomer(
+    atom_mix = prepare_atom(
         two_L=2,
         two_S=1,
         atom_parity=-1,
@@ -110,7 +110,7 @@ def test_atomic_hyperfine_diagonal_and_j_mixing() -> None:
 def test_atom_atom_hfs_exchange_dd_ele_ele_and_dd_ele_nuc() -> None:
     """Test Atom+Atom with HFS, identical-atom exchange, V_ele_ele, V_ele_nuc, and exact propagation."""
     # Two identical 2S1/2 atoms (L=0, S=1/2, I=1/2 -> f=0, 1), e.g., H + H
-    atom = prepare_atom_monomer(
+    atom = prepare_atom(
         two_L=0,
         two_S=1,
         atom_parity=1,
@@ -174,8 +174,8 @@ def test_atom_atom_hfs_exchange_dd_ele_ele_and_dd_ele_nuc() -> None:
 
 def _check_pair_generators() -> None:
     """Check F² and L² identities, including nuclear spectators and mixed FS/HFS partners."""
-    atom = prepare_atom_monomer(2, 1, -1, (1, 3), (0.0, 1.0))
-    atom_hfs = prepare_atom_monomer(
+    atom = prepare_atom(2, 1, -1, (1, 3), (0.0, 1.0))
+    atom_hfs = prepare_atom(
         2, 1, -1, (1, 3), (0.0, 1.0), nuclear=NuclearSpinSpec((0.5,)), hfs_constants=AtomHFSConstants.from_unit("MHz", fermi=500.0)
     )
     diatom_hfs = no_monomer(3)
@@ -218,7 +218,7 @@ def _check_pair_generators() -> None:
 
 def test_mixed_atom_diatom_hfs_and_diatom_atom_symmetry() -> None:
     """Verify Atom(HFS)+Diatom(FS) and Diatom(FS)+Atom(HFS) produce identical spectra and unitary S."""
-    atom = prepare_atom_monomer(
+    atom = prepare_atom(
         two_L=0,
         two_S=1,
         atom_parity=1,
@@ -249,12 +249,8 @@ def test_mixed_atom_diatom_hfs_and_diatom_atom_symmetry() -> None:
     pes_ad = SpinResolvedPES(pes_fn, (0, 1), orbital_product_states(atom, diatom))
     pes_da = SpinResolvedPES(pes_fn, (0, 1), orbital_product_states(diatom, atom))
 
-    sys_ad = ticc.build_system(
-        atom, diatom, Jtot=1.5, system_parity=1, potential=pes_ad, reduced_mass=1000.0, dd_ele_ele_coeff=dd_ele_ele_coeff_au()
-    )
-    sys_da = ticc.build_system(
-        diatom, atom, Jtot=1.5, system_parity=1, potential=pes_da, reduced_mass=1000.0, dd_ele_ele_coeff=dd_ele_ele_coeff_au()
-    )
+    sys_ad = ticc.build_system(atom, diatom, Jtot=1.5, system_parity=1, potential=pes_ad, reduced_mass=1000.0, dd_ele_ele_coeff=dd_ele_ele_coeff_au())
+    sys_da = ticc.build_system(diatom, atom, Jtot=1.5, system_parity=1, potential=pes_da, reduced_mass=1000.0, dd_ele_ele_coeff=dd_ele_ele_coeff_au())
     assert sys_ad.n_channel == sys_da.n_channel > 0
 
     grid_ad = ticc.prepare_potential(sys_ad, (5.0, 8.0), (0.2,), n_theta=12)

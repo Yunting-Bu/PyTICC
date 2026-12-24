@@ -267,7 +267,7 @@ def _matrix_pes(
 
 
 def _fixed_jp_block_differences(
-    transform: ticc.ElectricTransformBasis,
+    transform: ticc.FieldTransformBasis,
     potential: SpinResolvedPES,
     quadrature: AngularQuadrature,
     *,
@@ -277,7 +277,7 @@ def _fixed_jp_block_differences(
     atom_monomer, diatom_monomer = transform.monomer_X, transform.monomer_Y
     assert quadrature.theta_Y is not None
     raw = get_spin_resolved_grid(potential, R, diatom_monomer.vib.grids, quadrature.theta_Y)
-    vk = ticc.extract_bf_vk(transform, potential, [R], quadrature=quadrature)
+    vk = ticc.extract_field_bf_vk(transform, potential, [R], quadrature=quadrature)
     vc, _ = ticc.assemble_potential(transform, vk)
     t_full = transform.Tt
     max_diff = 0.0
@@ -444,7 +444,7 @@ def _check_bf_projection() -> None:
     atom_basis = ticc.basis.monomer.build_atom_electric(atom)
     sigma_basis, _ = _dressed_sigma(strength=1.0e-3, mu=0.3, jmax=2)
     channels = ticc.spin.build_electric_channels(atom_basis, sigma_basis, two_M=0, lmax=1)
-    transform = ticc.build_electric_transform(atom, sigma_basis.monomer, channels)
+    transform = ticc.build_field_transform(atom, sigma_basis.monomer, channels)
     np.testing.assert_allclose(transform.Tt.T @ transform.Tt, np.eye(transform.n_coupled), atol=1e-14, rtol=0.0)
     np.testing.assert_allclose(transform.U.T @ transform.U, np.eye(channels.n_channel), atol=1e-14, rtol=0.0)
     b_matrix = transform.B()
@@ -453,10 +453,10 @@ def _check_bf_projection() -> None:
     assert len({label.two_fXY for label in transform.a_labels}) > 1
 
     scalar_pes = PESWrapper(interaction=_scalar_anisotropic_pes)
-    unit_vk = ticc.extract_bf_vk(transform, PESWrapper(interaction=lambda R, c: np.ones(c.shape[1])), [5.0], n_theta=8)
+    unit_vk = ticc.extract_field_bf_vk(transform, PESWrapper(interaction=lambda R, c: np.ones(c.shape[1])), [5.0], n_theta=8)
     _, unit_vd = ticc.assemble_potential(transform, unit_vk)
     np.testing.assert_allclose(unit_vd, np.eye(channels.n_channel)[None, :, :], atol=1e-12, rtol=0.0)
-    vk = ticc.extract_bf_vk(transform, scalar_pes, [5.0], n_theta=8)
+    vk = ticc.extract_field_bf_vk(transform, scalar_pes, [5.0], n_theta=8)
     vc, vd = ticc.assemble_potential(transform, vk)
     np.testing.assert_allclose(vd[0], vd[0].T, atol=1e-14, rtol=0.0)
     direct_sf = _direct_sigma_scalar_sf_matrix(channels, sigma_basis, sigma_basis.monomer, _scalar_anisotropic_pes)
@@ -480,16 +480,16 @@ def _check_bf_projection() -> None:
     odd_atom_basis = ticc.basis.monomer.build_atom_electric(odd_atom)
     sigma_small, _ = _dressed_sigma(strength=1.0e-3, mu=0.25, jmax=1)
     half_channels = ticc.spin.build_electric_channels(odd_atom_basis, sigma_small, two_M=1, lmax=1)
-    half_transform = ticc.build_electric_transform(odd_atom, sigma_small.monomer, half_channels)
+    half_transform = ticc.build_field_transform(odd_atom, sigma_small.monomer, half_channels)
     assert all(state.two_K % 2 == 1 for state in half_transform.bf)
     assert len({label.two_fXY for label in half_transform.a_labels}) > 1
     np.testing.assert_allclose(half_transform.B().T @ half_transform.B(), np.eye(half_channels.n_channel), atol=1e-13, rtol=0.0)
     unit_pes, _, _ = _matrix_pes(odd_atom, sigma_small.monomer, unit=True)
-    unit_matrix_vk = ticc.extract_bf_vk(half_transform, unit_pes, [5.0], n_theta=8)
+    unit_matrix_vk = ticc.extract_field_bf_vk(half_transform, unit_pes, [5.0], n_theta=8)
     unit_matrix_vd = ticc.assemble_dressed_potential(half_transform, unit_matrix_vk)
     np.testing.assert_allclose(unit_matrix_vd[0], np.eye(half_channels.n_channel), atol=1e-12, rtol=0.0)
     matrix_pes, _, _ = _matrix_pes(odd_atom, sigma_small.monomer)
-    matrix_vk = ticc.extract_bf_vk(half_transform, matrix_pes, [5.0], n_theta=8)
+    matrix_vk = ticc.extract_field_bf_vk(half_transform, matrix_pes, [5.0], n_theta=8)
     _, matrix_vd = ticc.assemble_potential(half_transform, matrix_vk)
     np.testing.assert_allclose(matrix_vd[0], matrix_vd[0].conj().T, atol=1e-13, rtol=0.0)
     assert np.max(np.abs(matrix_vd[0] - np.diag(np.diag(matrix_vd[0])))) > 1e-7
@@ -501,17 +501,17 @@ def _check_bf_projection() -> None:
     pi_monomer = _pi_monomer()
     pi_zero = ticc.prepare_electric(pi_monomer, None, strength=0.0)
     pi_zero_channels = ticc.spin.build_electric_channels(odd_atom_basis, pi_zero, two_M=0, lmax=0)
-    pi_transform = ticc.build_electric_transform(odd_atom, pi_monomer, pi_zero_channels)
+    pi_transform = ticc.build_field_transform(odd_atom, pi_monomer, pi_zero_channels)
     pi_pes, _, _ = _matrix_pes(odd_atom, pi_monomer)
     pi_unit, _, _ = _matrix_pes(odd_atom, pi_monomer, unit=True)
-    pi_unit_vk = ticc.extract_bf_vk(pi_transform, pi_unit, [5.0], n_theta=8)
+    pi_unit_vk = ticc.extract_field_bf_vk(pi_transform, pi_unit, [5.0], n_theta=8)
     np.testing.assert_allclose(
         ticc.assemble_dressed_potential(pi_transform, pi_unit_vk)[0],
         np.eye(pi_zero_channels.n_channel),
         atol=1e-12,
         rtol=0.0,
     )
-    pi_vk = ticc.extract_bf_vk(pi_transform, pi_pes, [5.0], n_theta=8)
+    pi_vk = ticc.extract_field_bf_vk(pi_transform, pi_pes, [5.0], n_theta=8)
     _, pi_vd = ticc.assemble_potential(pi_transform, pi_vk)
     np.testing.assert_allclose(pi_vd[0], pi_vd[0].conj().T, atol=1e-13, rtol=0.0)
     cos_t, w_t = gauss_legendre_dvr(-1.0, 1.0, 8)
@@ -689,7 +689,7 @@ def test_atom_diatom_fs_electric_grid_system_and_ptg_validation(tmp_path: Path) 
     cos_t, w_t = gauss_legendre_dvr(-1.0, 1.0, 6)
     lambda_quad = AngularQuadrature(theta_Y=np.arccos(cos_t), theta_weights_Y=w_t)
     assert isinstance(lambda_system.basis, ticc.ElectricChannelBasis)
-    lambda_transform = ticc.build_electric_transform(atom, pi_monomer, lambda_system.basis)
+    lambda_transform = ticc.build_field_transform(atom, pi_monomer, lambda_system.basis)
     assert _fixed_jp_block_differences(lambda_transform, promoted_lambda, lambda_quad) < 1e-12
     for value in lambda_values:
         np.testing.assert_allclose(value, value.conj().T, atol=1e-13, rtol=0.0)

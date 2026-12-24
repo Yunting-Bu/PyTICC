@@ -8,7 +8,7 @@ import pytest
 import pyticc as ticc
 from pyticc.basis.podvr import VibPODVR
 from pyticc.spin.diatom import FSConstants, build_diatom_fs_basis
-from pyticc.spin.monomer import build_spin_monomer, prepare_atom, prepare_structureless_atom
+from pyticc.spin.monomer import build_spin_monomer, prepare_atom
 from pyticc.spin.nuclear import NuclearSpinSpec
 
 
@@ -34,7 +34,7 @@ def _dressed(monomer: ticc.Monomer, constants, strength: float) -> ticc.Magnetic
 
 def _he_oh_basis(lmax: int) -> ticc.MagneticChannelBasis:
     mon = _oh_spin_monomer()
-    he = prepare_structureless_atom()
+    he = prepare_atom()
     dressed_he = _dressed(he, ticc.AtomZeemanConstants(), 1.0e-4)
     dressed_oh = _dressed(mon, ticc.DiatomZeemanConstants(), 1.0e-4)
     return ticc.spin.build_magnetic_channels(dressed_he, dressed_oh, two_M=0, system_parity=1, lmax=lmax)

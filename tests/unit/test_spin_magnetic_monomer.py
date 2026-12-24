@@ -12,7 +12,7 @@ from pyticc.basis.podvr import VibPODVR
 from pyticc.constants import BOHR_MAGNETON_AU, NUCLEAR_MAGNETON_AU
 from pyticc.spin.atom import AtomHFSConstants
 from pyticc.spin.diatom import FSConstants, HFSConstants, build_diatom_fs_basis, build_primitive_states
-from pyticc.spin.monomer import build_spin_monomer, prepare_atom, prepare_structureless_atom
+from pyticc.spin.monomer import build_spin_monomer, prepare_atom
 from pyticc.spin.nuclear import NuclearSpinSpec, w3
 
 
@@ -382,7 +382,7 @@ def _check_magnetic_monomer_degenerate_limits_and_nuclear_coupling() -> None:
     assert abs(off_diagonal) > 1e-5
 
     # Structureless atom has identity expansion and exact zero field energies.
-    structureless = prepare_structureless_atom()
+    structureless = prepare_atom()
     identity = ticc.prepare_magnetic(structureless, ticc.AtomZeemanConstants(), strength=1.0)
     assert identity.is_identity_expansion
     assert identity.two_m_parity_keys == ((0, 1),)

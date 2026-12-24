@@ -17,8 +17,7 @@ from pyticc.spin import (
     build_diatom_fs_basis,
     build_spin_channels,
     build_spin_monomer,
-    prepare_atom_monomer,
-    prepare_structureless_atom,
+    prepare_atom,
 )
 from pyticc.tensor import channel_block, derive, dot
 
@@ -35,7 +34,7 @@ def _contraction_devices():
 def _pi_basis():
     vib = VibPODVR(np.array([2.0]), np.array([0.0]), np.ones((1, 1)))
     diatom = build_spin_monomer(build_diatom_fs_basis(vib, (1, 3), 2, 1, FSConstants(A=0.01, B=0.001)))
-    atom = prepare_structureless_atom()
+    atom = prepare_atom()
     return build_spin_channels(atom, diatom, two_J=3, system_parity=1)
 
 
@@ -167,7 +166,7 @@ def test_half_integer_fs_channels_propagate_and_match(tmp_path: Path) -> None:
     assert not np.allclose(updated.Smat[0], result.Smat[0])
     np.testing.assert_allclose(updated.Smat[0].conj().T @ updated.Smat[0], np.eye(len(basis)), atol=2e-12)
 
-    atom = prepare_atom_monomer(2, 0, -1, [2], [0.0])
+    atom = prepare_atom(2, 0, -1, [2], [0.0])
     channels = build_spin_channels(atom, basis.monomer_Y, two_J=3, system_parity=-1)
     scalar = derive("atom_diatom_fs", dot("X.orbital", "Y.spin") + dot("X.orbital", "Y.rotation"))
     j = np.array([basis.monomer_Y.blocks[c.block_Y].two_f / 2 for c in channels])

@@ -43,16 +43,10 @@ def _toml_metadata(value: Any) -> Any:
 
 
 def _read_metadata(archive: zipfile.ZipFile) -> dict[str, Any]:
-    if "metadata.toml" in archive.namelist():
-        metadata = tomllib.loads(archive.read("metadata.toml").decode("utf-8"))
-        version = _ARCHIVE_VERSION
-    else:
-        # Read-only support for archives created before the TOML migration.
-        import json
-
-        metadata = json.loads(archive.read("metadata.json"))
-        version = 1
-    if metadata.get("version") != version:
+    if "metadata.toml" not in archive.namelist():
+        raise ValueError(f"Missing metadata.toml in S-matrix archive {archive.filename}")
+    metadata = tomllib.loads(archive.read("metadata.toml").decode("utf-8"))
+    if metadata.get("version") != _ARCHIVE_VERSION:
         raise ValueError(f"Unsupported S-matrix archive version {metadata.get('version')!r} in {archive.filename}")
     return metadata
 
@@ -230,7 +224,7 @@ def _read_block(
     B = np.asarray(_read_npy(archive, f"{prefix}/B.npy"), dtype=np.float64) if meta.get("has_B") else None
     ref_src = tuple(_channel_from_dict(ch) for ch in meta["reflection_source_channels"]) if "reflection_source_channels" in meta else None
     ref_mat = np.asarray(_read_npy(archive, f"{prefix}/reflection_transform.npy"), dtype=np.float64) if meta.get("has_reflection_transform") else None
-    raw_masses = meta.get("masses", meta.get("mass"))
+    raw_masses = meta.get("masses")
     masses = None if raw_masses is None else (float(raw_masses[0]), float(raw_masses[1]), float(raw_masses[2]))
 
     if rep == "coupled_states":
@@ -444,7 +438,7 @@ def load_smatrix(
                 all_strengths = np.asarray(metadata["strengths_au"], dtype=np.float64)
                 selected_f = select_field_indices(
                     all_strengths,
-                    field_kind=metadata.get("field_kind", "electric"),
+                    field_kind=metadata["field_kind"],
                     field_indices=field_indices,
                     field_range=field_range,
                     fields=fields,
@@ -499,7 +493,7 @@ def load_smatrix(
                         energy_mode=str(metadata.get("energy_mode", "total")),
                         energy_zeros=tuple(energy_zeros),
                         reduced_mass=rm,
-                        field_kind=str(metadata.get("field_kind", "electric")),
+                        field_kind=str(metadata["field_kind"]),
                     )
                 )
             else:

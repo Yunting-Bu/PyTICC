@@ -487,3 +487,29 @@ def _check_custom_axial_operators():
     np.testing.assert_allclose(mixed.stark_matrix(0), 0.01 * np.array([[0.0, 1.0], [1.0, 0.0]]) / np.sqrt(3), atol=1e-15)
     with pytest.raises(ValueError, match="Hermitian"):
         ticc.prepare_electric(two, strength=0.01, field_terms=tensor.bind({"d": [[0.0, 1.0], [1.0, 0.0]]}))
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"fine_structure": {}}, "fine_structure"),
+        ({"dd_ele_ele_coeff": 1.0}, "dd_ele_ele_coeff_au_bohr3"),
+        ({"monomer_X": {"zeeman": {}}}, "spin.atom.zeeman"),
+        ({"monomer_Y": {"zeeman": {}}}, "spin.diatom.zeeman"),
+        ({"type": "typo", "spin": {}}, "Incompatible type"),
+        ({"type": "AB+CD", "spin": {}}, "Incompatible type"),
+        ({"type": "A+BC_magnetic", "electric": {}}, "Incompatible type"),
+    ],
+)
+def test_reject_obsolete_or_conflicting_input(settings, message):
+    from pyticc.input.driver import _resolve_scattering_type
+
+    with pytest.raises(ValueError, match=message):
+        _resolve_scattering_type({"atom": "Ar", "diatom": ["H", "F"], **settings})
+
+
+def test_reject_mismatched_diatom_pair_field():
+    from pyticc.input.driver import _resolve_scattering_type
+
+    with pytest.raises(ValueError, match="Incompatible type"):
+        _resolve_scattering_type({"type": "A+BC_electric", "diatom_X": ["H", "H"], "diatom_Y": ["H", "F"], "electric": {}})

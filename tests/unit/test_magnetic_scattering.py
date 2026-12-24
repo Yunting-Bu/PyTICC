@@ -17,7 +17,7 @@ from pyticc.postprocess import dcs, ics, load_smatrix, save_smatrix
 from pyticc.postprocess.adapters import normalize_results
 from pyticc.postprocess.selection import select_field_indices
 from pyticc.spin.diatom import FSConstants, HFSConstants, build_diatom_fs_basis
-from pyticc.spin.monomer import build_spin_monomer, prepare_atom, prepare_structureless_atom
+from pyticc.spin.monomer import build_spin_monomer, prepare_atom
 from pyticc.spin.nuclear import NuclearSpinSpec
 from tests.unit import test_magnetic_channel, test_magnetic_constants, test_magnetic_transform, test_spin_magnetic_monomer
 
@@ -143,7 +143,7 @@ def _check_zero_field_flux() -> None:
     """Check flux conservation at B=0 for atom-diatom (structureless and open-shell atom) and 2+2 systems."""
     zx, zy = _zeeman_pair()
     # 1+2 structureless atom + hyperfine diatom.
-    he = prepare_structureless_atom()
+    he = prepare_atom()
     oh = _oh_monomer()
     dressed_he = ticc.prepare_magnetic(he, zx, strength=0.0)
     dressed_oh = ticc.prepare_magnetic(oh, zy, strength=0.0)
@@ -221,7 +221,7 @@ def _check_zero_field_flux() -> None:
 def _check_finite_field_scan_symmetry_and_postprocess(tmp_path: Path) -> None:
     """Validate finite-field unitarity, time-reversal, scan_magnetic_fields, DCS interference, I/O, and report."""
     zx, zy = _zeeman_pair()
-    he = prepare_structureless_atom()
+    he = prepare_atom()
     oh = _oh_monomer((1,), hfs=True)
     pes = _scalar_1_2_potential()
     reduced_mass = 2000.0

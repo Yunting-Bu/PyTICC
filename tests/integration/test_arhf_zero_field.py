@@ -30,7 +30,7 @@ def compare(pes: ticc.PESWrapper) -> list[tuple]:
     radial = ((4.5, 6.5, 8.0, 12.0), (0.0025, 0.004, 0.005))
     grid = ticc.prepare_potential(zero, *radial, n_theta=24)
     result = ticc.solve(zero, ENERGIES * ticc.CM2AU, grid, PROP)
-    tr = ticc.build_electric_transform(Ar, HF, zero.basis)
+    tr = ticc.build_field_transform(Ar, HF, zero.basis)
     rows = []
     free_grid = None
     for J, P in ((0, 1), (1, -1), (1, 1)):
@@ -45,7 +45,7 @@ def compare(pes: ticc.PESWrapper) -> list[tuple]:
 def compare_block(
     J: int,
     P: int,
-    tr: ticc.ElectricTransformBasis,
+    tr: ticc.FieldTransformBasis,
     ref: ticc.ScatteringResult,
     result: ticc.ScatteringResult,
     B: float,

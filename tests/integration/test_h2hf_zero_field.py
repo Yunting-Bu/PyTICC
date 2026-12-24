@@ -14,7 +14,7 @@ import pyticc as ticc
 from pyticc.basis.channel import Channel, ChannelBasis
 from pyticc.basis.podvr import build_VibPODVR
 from pyticc.propagation.grid import build_radial_sectors
-from pyticc.spin.electric_transform import ALabel
+from pyticc.spin.field_transform import ALabel
 
 CHANNEL_LABELS = ("v_X", "j_X", "v_Y", "j_Y", "j_XY", "L")
 TOLERANCE = 2.0e-7
@@ -41,7 +41,7 @@ def prepare_monomers(
     return dressed, ordinary
 
 
-def internal_label(transform: ticc.ElectricTransformBasis, a: ALabel) -> tuple[int, int, int, int, int]:
+def internal_label(transform: ticc.FieldTransformBasis, a: ALabel) -> tuple[int, int, int, int, int]:
     """Read the two vibrational and rotational labels and their coupled angular momentum."""
     X = transform.monomer_X.blocks[a.beta_X.block]
     Y = transform.monomer_Y.blocks[a.beta_Y.block]
@@ -59,7 +59,7 @@ def evaluate(
     system: ticc.ScattSystem,
     field_free: dict[tuple[int, int], ticc.ScattSystem],
     grid: ticc.PotentialGrid,
-    transform: ticc.ElectricTransformBasis,
+    transform: ticc.FieldTransformBasis,
     energies_cm: NDArray[np.float64],
     propagation: ticc.Propagation,
     output: TextIO | None = None,
@@ -180,7 +180,7 @@ def test_h2hf_zero_field() -> None:
     lmax = Jmax + max(j_H2) + max(j_HF)
     system = ticc.build_system(dressed_X, dressed_Y, M=0, lmax=lmax, **settings)
     assert isinstance(system.basis, ticc.ElectricChannelBasis)
-    transform = ticc.build_electric_transform(dressed_X.monomer, dressed_Y.monomer, system.basis)
+    transform = ticc.build_field_transform(dressed_X.monomer, dressed_Y.monomer, system.basis)
     field_free = {
         (J, P): ticc.build_system(
             ordinary_X,

@@ -59,47 +59,54 @@ def _check_quantum_keys(config: TomlTable, prefix: str = "") -> None:
                     _check_quantum_keys(item, f"{prefix}{key}.")
 
 
+def _validate_input_keys(config: TomlTable) -> None:
+    """Reject superseded settings before a calculation can ignore them."""
+    if "fine_structure" in config:
+        raise ValueError("Use [spin] instead of [fine_structure]")
+    if "dd_ele_ele_coeff" in config:
+        raise ValueError("Root dd_ele_ele_coeff is not supported. Use spin.dd_ele_ele_coeff_au_bohr3 for field-free scattering")
+    for side in ("X", "Y"):
+        table = config.get("monomer_" + side)
+        if isinstance(table, dict) and "zeeman" in table:
+            name = ("atom" if side == "X" else "diatom") if "atom" in config else "diatom_" + side
+            raise ValueError(f"Set Zeeman constants in [spin.{name}.zeeman]")
+    if "spin" in config:
+        section(config, "spin")
+
+
 def _resolve_scattering_type(config: TomlTable) -> ScatteringType:
-    type_value = str(config.get("type", "auto"))
+    _validate_input_keys(config)
+    requested = config.get("type", "auto")
+    spin = config.get("spin", {})
     if "magnetic" in config and "electric" in config:
         raise ValueError("Simultaneous electric and magnetic fields are not supported")
-    if "magnetic" in config:
-        spin_table = config.get("spin", config.get("fine_structure", {}))
-        if not isinstance(spin_table, dict):
-            spin_table = {}
-        atom_diatom = ("atom" in config and "diatom" in config) or ("atom" in spin_table and "diatom" in spin_table)
-        diatom_diatom = ("diatom_X" in config and "diatom_Y" in config) or ("diatom_X" in spin_table and "diatom_Y" in spin_table)
-        if atom_diatom == diatom_diatom:
-            raise ValueError("Magnetic input must specify exactly one of atom+diatom or diatom_X+diatom_Y")
-        selected_magnetic = ScatteringType.ATOM_DIATOM_MAGNETIC if atom_diatom else ScatteringType.DIATOM_DIATOM_MAGNETIC
-        if type_value not in ("auto", selected_magnetic.value):
-            raise ValueError(f"Incompatible type {type_value!r} for magnetic scattering")
-        return selected_magnetic
-    if "electric" in config and "atom" in config and "diatom" in config:
-        if type_value not in ("auto", "A+BC", "A+BC_electric"):
-            raise ValueError("Incompatible type for atom-diatom electric scattering")
-        return ScatteringType.ATOM_DIATOM_ELECTRIC
-    if "electric" in config and "diatom_X" in config and "diatom_Y" in config:
-        return ScatteringType.DIATOM_DIATOM_ELECTRIC
-    if "spin" in config or "fine_structure" in config:
-        if "electric" in config:
-            raise ValueError("Combined external-field and spin-resolved input is not implemented for this geometry")
-        return ScatteringType.SPIN_RESOLVED
-    if type_value in ("auto", ScatteringType.ATOM_DIATOM.value):
-        if "electric" in config:
-            return ScatteringType.ATOM_DIATOM_ELECTRIC
-        if type_value == ScatteringType.ATOM_DIATOM.value or ("atom" in config and "diatom" in config):
-            return ScatteringType.ATOM_DIATOM
-        if "diatom_X" in config and "diatom_Y" in config:
-            return ScatteringType.DIATOM_DIATOM
-        raise ValueError("Cannot infer TOML scattering geometry; provide atom/diatom, diatom_X/diatom_Y, or [spin]")
-    try:
-        selected = ScatteringType(type_value)
-    except ValueError as error:
-        supported = ", ".join(value.value for value in ScatteringType)
-        raise ValueError(f"Unsupported TOML type {type_value!r}; supported: auto, {supported}") from error
-    if selected is ScatteringType.SPIN_RESOLVED:
-        raise ValueError("spin_resolved requires a [spin] or [fine_structure] TOML section")
+    pairs = [
+        label
+        for label, table, x, y in (
+            ("A+B", spin, "atom_X", "atom_Y"),
+            ("A+BC", config, "atom", "diatom"),
+            ("AB+CD", config, "diatom_X", "diatom_Y"),
+        )
+        if x in table and y in table
+    ]
+    if len(pairs) != 1:
+        raise ValueError("Specify exactly one geometry using spin.atom_X/atom_Y, atom/diatom or diatom_X/diatom_Y")
+    pair = pairs[0]
+    if "electric" in config or "magnetic" in config:
+        field = "electric" if "electric" in config else "magnetic"
+        if pair == "A+B":
+            raise ValueError(f"A+B does not support {field} scattering")
+        selected = ScatteringType(f"{pair}_{field}")
+    elif "spin" in config:
+        if requested == pair:
+            return ScatteringType.SPIN_RESOLVED
+        selected = ScatteringType.SPIN_RESOLVED
+    elif requested == "A+BC_diabatic" and pair == "A+BC":
+        selected = ScatteringType.ATOM_DIATOM_DIABATIC
+    else:
+        selected = ScatteringType(pair)
+    if requested not in ("auto", selected.value):
+        raise ValueError(f"Incompatible type {requested!r} for {pair}. Expected {selected.value!r} or 'auto'")
     return selected
 
 
@@ -132,6 +139,7 @@ def run(
     _check_quantum_keys(config)
     base = input_path.parent if base_dir is None else Path(base_dir).expanduser().resolve()
     if config.get("type") in ("ABC", "A+BCD", "ABC+DE", "A+BC_Delves"):
+        _validate_input_keys(config)
         if pes is not None:
             raise ValueError("Triatomic inputs require the potential definitions in [pes]")
         if config["type"] == "A+BC_Delves":

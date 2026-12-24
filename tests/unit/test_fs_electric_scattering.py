@@ -117,7 +117,7 @@ def _check_zero_field_matches_spin_resolved_bf_and_shares_ptg() -> None:
     np.testing.assert_allclose(res_otf.Smat[0], res_ele_own.Smat[0], atol=1e-14, rtol=0.0)
 
     # Transform S^(M=0) to SF coupled basis via U and check zero inter-(J,P) coupling (to LDMD O(h^4) accuracy).
-    transform = ticc.build_electric_transform(sigma, sigma, sys_ele.basis)
+    transform = ticc.build_field_transform(sigma, sigma, sys_ele.basis)
     U = transform.U
     Tt = transform.Tt
     W_start = ham_otf.W(4.0, float(E0[0]))
@@ -413,9 +413,9 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     assert isinstance(res_full, ticc.ScatteringResult)
     S_full = res_full.Smat[0]
     V_full_mid = build_hamiltonian(sys_full, potential_grid=grid_cs).V(5.5)
-    full_transform = ticc.build_electric_transform(sigma, sigma, sys_full.basis)
+    full_transform = ticc.build_field_transform(sigma, sigma, sys_full.basis)
     full_U = full_transform.U
-    full_vk = ticc.extract_bf_vk(full_transform, sym_pes, [5.5], n_theta_X=8, n_theta_Y=8, n_phi=10)
+    full_vk = ticc.extract_field_bf_vk(full_transform, sym_pes, [5.5], n_theta_X=8, n_theta_Y=8, n_phi=10)
 
     # 1a. Exchange-only recombination (+1 and -1).
     S_rec_ex = np.zeros_like(S_full)
@@ -427,7 +427,7 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
         Q = sys_e.basis.adaptation_matrix()
         assert Q is not None
         np.testing.assert_allclose(Q.T @ Q, np.eye(sys_e.n_channel), atol=1e-14, rtol=0.0)
-        transform = ticc.build_electric_transform(sigma, sigma, sys_e.basis)
+        transform = ticc.build_field_transform(sigma, sigma, sys_e.basis)
         np.testing.assert_allclose(transform.U, full_U @ Q, atol=1e-14, rtol=0.0)
         P_sum_ex += Q @ Q.T
         V_rec_ex += Q @ build_hamiltonian(sys_e, potential_grid=grid_cs).V(5.5) @ Q.T
@@ -442,9 +442,7 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     S_rec_ref = np.zeros_like(S_full)
     V_rec_ref = np.zeros_like(V_full_mid)
     for ref in (1, -1):
-        sys_r = ticc.build_system(
-            dressed_sigma, dressed_sigma, M=0, lmax=1, reflection_symmetry=ref, potential=sym_pes, reduced_mass=reduced_mass
-        )
+        sys_r = ticc.build_system(dressed_sigma, dressed_sigma, M=0, lmax=1, reflection_symmetry=ref, potential=sym_pes, reduced_mass=reduced_mass)
         assert isinstance(sys_r.basis, ticc.ElectricChannelBasis)
         Q = sys_r.basis.adaptation_matrix()
         assert Q is not None
@@ -475,7 +473,7 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
             total_ch += sys_4.n_channel
             Q = sys_4.basis.adaptation_matrix()
             assert Q is not None
-            transform = ticc.build_electric_transform(sigma, sigma, sys_4.basis)
+            transform = ticc.build_field_transform(sigma, sigma, sys_4.basis)
             np.testing.assert_allclose(transform.U, full_U @ Q, atol=1e-14, rtol=0.0)
             _, vd = ticc.assemble_potential(transform, full_vk)
             np.testing.assert_allclose(vd[0], Q.T @ V_full_mid @ Q, atol=1e-14, rtol=0.0)
@@ -554,8 +552,8 @@ def _check_stage4_symmetry_blocking_recombines_to_unblocked_smatrix(tmp_path: Pa
     res_m1 = ticc.solve(sys_m1, E_pm, grid_pm, ticc.Propagation(device="cpu"))
     assert isinstance(res_p1, ticc.ScatteringResult) and isinstance(res_m1, ticc.ScatteringResult)
     R_pm = ticc.reflection_matrix(
-        ticc.build_electric_transform(sigma, pi, sys_p1.basis),
-        ticc.build_electric_transform(sigma, pi, sys_m1.basis),
+        ticc.build_field_transform(sigma, pi, sys_p1.basis),
+        ticc.build_field_transform(sigma, pi, sys_m1.basis),
     )
     np.testing.assert_allclose(res_m1.Smat[0], R_pm @ res_p1.Smat[0] @ R_pm.T, atol=1e-11, rtol=0.0)
 

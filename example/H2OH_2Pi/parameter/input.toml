@@ -19,27 +19,27 @@ n_dvr = 24
 n_podvr = 2
 vmax = 0
 
-[fine_structure.diatom_X]
+[spin.diatom_X]
 Lambda = 0
 S = 0
 jmax = 1
 reflection_parity = 1
 
-[fine_structure.diatom_X.constants]
+[spin.diatom_X.constants]
 unit = "cm-1"
 B = 60.8
 
-[fine_structure.diatom_Y]
+[spin.diatom_Y]
 Lambda = 1
 S = 0.5
 jmax = 0.5
 
-[fine_structure.diatom_Y.constants]
+[spin.diatom_Y.constants]
 unit = "cm-1"
 A = -139.2
 B = 18.9
 
-[fine_structure.pes]
+[spin.pes]
 total_spins = [0.5]
 orbital_states = [
     { a_X = 0, a_Y = -1 },

@@ -21,7 +21,6 @@ from pyticc.spin.level import SpinLevelRef
 from pyticc.spin.monomer import Monomer
 
 if TYPE_CHECKING:
-    from pyticc.basis.monomer.magnetic import Magnetic
     from pyticc.spin.electric_shared import SharedCoupledPlan, SharedJPBlock
     from pyticc.spin.magnetic_channel import MagneticChannelBasis
 
@@ -956,25 +955,6 @@ def adapt_field_transform(
         jp_blocks=tuple(new_jp_blocks),
         _channel_inv_perm=channel_inv_perm,
     )
-
-
-def build_magnetic_transform(
-    monomer_X: Monomer | Magnetic,
-    monomer_Y: Monomer | Magnetic,
-    channels: MagneticChannelBasis,
-) -> FieldTransformBasis:
-    """Build the mixed-representation transform for a magnetic-field channel basis.
-
-    Accepts either field-free Monomer objects or their Magnetic wrappers.
-    """
-    from pyticc.basis.monomer.magnetic import Magnetic
-    from pyticc.spin.magnetic_channel import MagneticChannelBasis
-
-    if not isinstance(channels, MagneticChannelBasis):
-        raise TypeError("build_magnetic_transform requires a MagneticChannelBasis")
-    free_X = monomer_X.monomer if isinstance(monomer_X, Magnetic) else monomer_X
-    free_Y = monomer_Y.monomer if isinstance(monomer_Y, Magnetic) else monomer_Y
-    return build_field_transform(free_X, free_Y, channels)
 
 
 def reflection_matrix(

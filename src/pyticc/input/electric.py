@@ -100,7 +100,7 @@ def run(
     mon_pot_Y = getattr(pes, "monomer_Y", None)
     if (not atomic and mon_pot_X is None) or mon_pot_Y is None:
         raise ValueError("Electric input requires a monomer PES for each diatom")
-    spin_table = config.get("spin", config.get("fine_structure", {}))
+    spin_table = config.get("spin", {})
     electric = section(config, "electric")
     strengths, strength_unit, scan = _field_strengths(electric)
     raw_resp_X = electric.get("response_X_csv")

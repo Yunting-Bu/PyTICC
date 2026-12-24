@@ -14,7 +14,7 @@ from pyticc.matrix.interaction.projection import (
     weighted_gemm_bounded_device,
 )
 from pyticc.pes.spin_resolved import OrbitalState
-from pyticc.spin import build_spin_channels, prepare_structureless_atom
+from pyticc.spin import build_spin_channels, prepare_atom
 
 
 def test_block_triangle_preserves_signed_weights_and_partial_tile():
@@ -90,7 +90,7 @@ def test_factorized_streaming_matches_independent_reference(monkeypatch):
     rng = np.random.default_rng(26)
     amplitudes = rng.normal(size=(3, 8)) + 1j * rng.normal(size=(3, 8))
     projectors = rng.normal(size=(3, 1, 1, 1, 1, 8)).astype(np.complex128)
-    atom = prepare_structureless_atom()
+    atom = prepare_atom()
     ch_basis = build_spin_channels(atom, atom, two_J=0, system_parity=1)
     # Build a synthetic 3-channel SpinVBasis
     from dataclasses import replace

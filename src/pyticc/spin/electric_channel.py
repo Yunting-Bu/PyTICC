@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from pyticc.basis.channel import OpenClosedChannels
     from pyticc.basis.monomer.electric import Electric
     from pyticc.energy import EnergyInput
-    from pyticc.spin.electric_transform import ElectricTransformBasis
+    from pyticc.spin.field_transform import FieldTransformBasis
     from pyticc.spin.level import SpinLevelRef
     from pyticc.spin.monomer import Monomer
 
@@ -100,7 +100,7 @@ class ElectricReflectionAdaptation:
     sigma: int
     source: ElectricChannelBasis
     transform: NDArray[np.float64]
-    source_transform: ElectricTransformBasis | None = field(default=None, repr=False, compare=False)
+    source_transform: FieldTransformBasis | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -307,8 +307,8 @@ def adapt_electric_reflection(
     sigma: int,
 ) -> ElectricChannelBasis:
     """Construct orthonormal M=0 reflection eigenchannels preserving (l, E_int)."""
-    from pyticc.spin.electric_transform import (
-        build_electric_transform,
+    from pyticc.spin.field_transform import (
+        build_field_transform,
         reflection_eigenbasis,
         reflection_matrix,
     )
@@ -324,7 +324,7 @@ def adapt_electric_reflection(
         empty.setflags(write=False)
         return replace(basis, exchange=None, reflection=ElectricReflectionAdaptation(int(sigma), basis, empty))
 
-    transform = build_electric_transform(basis.monomer_X.monomer, basis.monomer_Y.monomer, basis)
+    transform = build_field_transform(basis.monomer_X.monomer, basis.monomer_Y.monomer, basis)
     ref_mat = reflection_matrix(transform)
     plus_cols, minus_cols = reflection_eigenbasis(ref_mat)
     cols = plus_cols if int(sigma) == 1 else minus_cols

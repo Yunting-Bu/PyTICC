@@ -93,7 +93,7 @@ run(
 
 - `source`：TOML 输入文件路径。文件内的相对路径均相对于该文件所在目录解析。
 - `pes`：可选的已构造 PES 对象。省略时，根据 TOML 的 `[pes]` 段加载 Fortran 势或 Python 模型。
-- 当前 TOML 入口支持 `A+BC`、`A+BC_electric`、`AB+CD_electric`、`A+BC_magnetic`、`AB+CD_magnetic`、`A+BC_both_fs`、`A+BC_diabatic`、`AB+CD` 和 `AB+CD_fine_structure`。另支持 `ABC`、`A+BCD`、`ABC+DE` 和 `A+BC_Delves`。精细结构输入可在 `[pes]` 中指定电子势。
+- 当前 TOML 入口支持 `A+BC`、`A+BC_electric`、`AB+CD_electric`、`A+BC_magnetic`、`AB+CD_magnetic`、`A+B`、`A+BC_diabatic`、`AB+CD` 和 `spin_resolved`。另支持 `ABC`、`A+BCD`、`ABC+DE` 和 `A+BC_Delves`。精细结构输入可在 `[pes]` 中指定电子势。
 - 原子–三原子和 Delves 反应散射目前使用 Python 接口。
 
 ### 2.2 Python 组合式入口
@@ -324,7 +324,7 @@ pes = ticc.as_spin_resolved_pes(scalar_pes, monomer_X, monomer_Y)
 
 适配器在所有允许的 $\mathcal S$ 上提升势能面。
 
-直接使用 Python 组合接口时必须提供 `total_spins` 和 `orbital_states`。通过 `ticc.run()` 使用 TOML 时可以将二者留空，由 `[spin.pes]` 或 `[fine_structure.pes]` 绑定；未绑定的对象不能直接求值或传给 `build_system()`。
+直接使用 Python 组合接口时必须提供 `total_spins` 和 `orbital_states`。通过 `ticc.run()` 使用 TOML 时可以将二者留空，由 `[spin.pes]` 绑定；未绑定的对象不能直接求值或传给 `build_system()`。
 
 ### 3.5 `TotalPES`
 
@@ -1044,7 +1044,7 @@ build_system(
 | `spin_resolved` | `Monomer` | `Monomer` | `Jtot`、`system_parity` | 按体系选用 `PESWrapper`、`LambdaPES` 或 `SpinResolvedPES`，并给出 `reduced_mass` |
 | `A+BC_Delves` | `Delves` | 省略 | `Jtot`、`system_parity`、`jmax` | `potential`（`TotalPES`） |
 
-近似方法为 `Approx.EXACT`、`Approx.CS` 或 `Approx.NNCC`。`K_delta` 仅控制 NNCC 中相邻 `K` 的耦合窗口。场自由精细结构体系 `A+BC_fine_structure` 和 `AB+CD_fine_structure` 也支持这三种方法；超精细、非绝热、电场、磁场和 Delves 反应散射目前只支持 exact CC。完整分子交换适配仍仅支持 exact CC。
+近似方法为 `Approx.EXACT`、`Approx.CS` 或 `Approx.NNCC`。`K_delta` 仅控制 NNCC 中相邻 `K` 的耦合窗口。无场精细结构体系 A+BC 和 AB+CD 也支持这三种方法；超精细、非绝热、电场、磁场和 Delves 反应散射目前只支持 exact CC。完整分子交换适配仍仅支持 exact CC。
 
 `ABC+DE` 可由 `build_system(triatom, diatom, ...)` 自动识别并构造
 $(j_X,t,v_Y,j_Y,j_{XY},K)$ 通道。$K=0$ 的三原子收缩块按
@@ -1102,13 +1102,13 @@ $WF$ 元素；设为 `0` 可关闭筛选。实际九维格点通常很大，建�
 - 电场体系使用 `M` 和 `lmax`，不使用 `Jtot/system_parity`。
 - 所有体系（含 Delves 反应散射）均通过 `potential` 传入势能面对象；Delves 要求 `TotalPES`。
 - `reduced_mass` 必须为正；Delves 的超径质量从三个原子质量推导，禁止显式传入。
-- `dd_ele_ele_coeff` 必须为有限数，单位 Hartree·bohr³；当前仅在 `AB+CD_fine_structure` Hamiltonian 中使用。
+- `dd_ele_ele_coeff` 必须为有限数，单位 Hartree·bohr³。
 - `channel=None` 等价于 `ChannelSpec()`。对 Delves 计算，`E_Y_cut` 必须为有限值，`exchange_parity_Y` 必须为标量。
 - 返回对象的 `basis` 已经构造完成，`system.n_channel` 等于 `system.basis.n_channel`。
 
 ### 6.3 两个完整全同分子的交换适配
 
-`AB+CD` 和 `AB+CD_fine_structure` 均可通过 Python 接口指定 `molecule_exchange`：
+AB+CD 体系可通过 Python 接口指定 `molecule_exchange`：
 `0` 为默认带标签通道，`+1/-1` 分别求解完整分子交换对称／反对称块。
 它与 `ChannelSpec.exchange_parity_X/Y`（只筛选各单体奇／偶 `j`）不同。
 
@@ -1192,9 +1192,7 @@ $p_c=P\epsilon_a\epsilon_b(-1)^{j_{12}-J}$；$K=0$ 只使用一份核。
 - 不自动施加核自旋统计权重，也不将两个交换块等权平均。捕获通道概率仍为
   $1-\sum_f|S_{fi}|^2$；构造物理截面或速率时需另行处理入射制备、统计权重和全同末态计数。
 
-可运行演示：`example/identical_diatoms/python_run.py`（无精细结构），
-`example/identical_diatoms/fine_structure.py`（总自旋分辨势和 $V_{\rm dd}$）。
-两者均使用合成势，不对应具体实验体系。
+全同双原子分子的交换对称性设置见 `example/OHOH_2Pi_electric/parameter/input.toml`，其中 `molecule_exchange = 1`。
 
 ## 7. 势能格点与 Hamiltonian
 
@@ -1442,7 +1440,7 @@ energies_cm = [100.0, 300.0, 500.0]
 
 `energies_cm` 可以是数值数组，也可以是一列波数能量的文本文件路径。TOML 入口会自动从 cm⁻¹ 转换为 Hartree。
 
-- `type` 可省略或写成 `"auto"`；程序由 `atom/diatom`、`diatom_X/diatom_Y`、`[electric]` 和 `[fine_structure]` 自动选择。旧的显式类型字符串继续有效且大小写敏感。
+- 无场、电场和磁场的常规散射可省略 `type` 或使用 `"auto"`。显式类型须与几何和外场一致，例如 `A+BC_magnetic`。无场含 `[spin]` 时可写几何类型或 `spin_resolved`。三原子、非绝热和 Delves 计算须显式指定类型。
 - 场自由计算需要非负整数 `Jtot` 和 `system_parity = -1/1`。
 - 电场计算用整数 `M` 代替 `Jtot/system_parity`。
 - `atom` 是单个元素符号字符串；`diatom`、`diatom_X`、`diatom_Y` 必须恰有两个元素符号。
@@ -1507,7 +1505,7 @@ print_verbose = false
 
 ### 11.3 各计算类型字段
 
-不同 `type` 所需的体系字段和专用段为：
+不同 `type` 所需的体系字段和专用段如下。
 
 | `type` | 体系字段 | 基组段 | 求积段 | 通道能量截断 |
 | --- | --- | --- | --- | --- |
@@ -1515,9 +1513,14 @@ print_verbose = false
 | `A+BC_diabatic` | 同上 | `[basis]`，截断可按电子态给数组 | `n_theta` | `E_Y_cut_cm` |
 | `AB+CD` | `diatom_X`、`diatom_Y`、`Jtot`、`system_parity` | `[basis_X]`、`[basis_Y]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
 | `A+BC_electric` | `atom`、`diatom`、`M`、`lmax` | `[basis]`、`[spin.diatom]` 和 `[electric]` | `n_theta` | `E_X_cut_cm`、`E_Y_cut_cm` |
-| `AB+CD_electric` | `diatom_X`、`diatom_Y`、`M`、`lmax` | `[basis_X]`、`[basis_Y]`、`[spin]` 或 `[fine_structure]`，以及 `[electric]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
-| `A+BC_both_fs` | `atom`、`diatom`、`Jtot`、`system_parity` | `[basis]` 和 `[fine_structure]` | `n_theta` | `E_X_cut_cm`、`E_Y_cut_cm` |
-| `AB+CD_fine_structure` | `diatom_X`、`diatom_Y`、`Jtot`、`system_parity` | `[basis_X]`、`[basis_Y]` 和 `[fine_structure]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
+| `AB+CD_electric` | `diatom_X`、`diatom_Y`、`M`、`lmax` | `[basis_X]`、`[basis_Y]`、`[spin]`，以及 `[electric]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
+| `A+B` | `reduced_mass_amu`、`Jtot`、`system_parity` | `[spin.atom_X]`、`[spin.atom_Y]` | 无 | `E_X_cut_cm`、`E_Y_cut_cm` |
+| `A+BC`（含自旋） | `atom`、`diatom`、`Jtot`、`system_parity` | `[basis]` 和 `[spin]` | `n_theta` | `E_X_cut_cm`、`E_Y_cut_cm` |
+| `AB+CD`（含自旋） | `diatom_X`、`diatom_Y`、`Jtot`、`system_parity` | `[basis_X]`、`[basis_Y]` 和 `[spin]` | `n_theta_X`、`n_theta_Y`、`n_phi` | `E_X_cut_cm`、`E_Y_cut_cm` |
+
+电场和磁场共用 `ticc.build_field_transform`。传入两个无场单体和外场通道基组，得到 `FieldTransformBasis`。用 `ticc.prepare_field_bf_vbasis` 构造 `FieldBFVBasis`，再用 `ticc.contract_field_bf_vk` 收缩势能矩阵。
+
+磁场计算在 `[magnetic]` 设置场强。A+BC 的 Zeeman 常数分别放在 `[spin.atom.zeeman]` 和 `[spin.diatom.zeeman]`，AB+CD 使用 `[spin.diatom_X.zeeman]` 和 `[spin.diatom_Y.zeeman]`。
 
 电场原子–双原子的 `[basis]` 包含 `r`、`n_dvr`、`n_podvr` 和 `vmax`，`lmax` 在顶层，响应表使用 `[electric].response_csv`。
 
@@ -1572,7 +1575,7 @@ n_dvr = 100
 n_podvr = 5
 vmax = 0
 
-[fine_structure.atom]
+[spin.atom]
 L = 1
 S = 1
 atom_parity = 1
@@ -1580,14 +1583,14 @@ j_levels = [0, 1, 2]
 level_energies = [0.0, 158.265, 226.977]
 unit = "cm-1"
 
-[fine_structure.diatom]
+[spin.diatom]
 Lambda = 1
 S = 0.5
 jmax = 2.5
 reflection_parity = 1
 constants_csv = "constant_2Pi_OH.csv"
 
-[fine_structure.pes]
+[spin.pes]
 total_spins = [0.5, 1.5]
 orbital_states = [
     { a_X = -1, a_Y = -1 },
@@ -1607,7 +1610,7 @@ E_Y_cut_cm = 3000.0
 K_cut = "none"
 ```
 
-也可用 `[fine_structure.diatom.constants]` 提供一套由所有振动态共享的常数，并在其中写 `unit = "cm-1"` 及 `A/B/D/...`。多振动态通常使用 `constants_csv`。`[fine_structure.pes]` 是电子数组顺序的权威定义：`interaction(...)[g,s,i,j]` 中 `s` 对应 `total_spins[s]`，`i/j` 对应 `orbital_states[i/j]`。运行时传入的 `SpinResolvedPES` 只需提供数值回调和孤立双原子势：
+也可用 `[spin.diatom.constants]` 提供一套由所有振动态共享的常数，并在其中写 `unit = "cm-1"` 及 `A/B/D/...`。多振动态通常使用 `constants_csv`。`[spin.pes]` 是电子数组顺序的权威定义：`interaction(...)[g,s,i,j]` 中 `s` 对应 `total_spins[s]`，`i/j` 对应 `orbital_states[i/j]`。运行时传入的 `SpinResolvedPES` 只需提供数值回调和孤立双原子势：
 
 ```python
 pes = ticc.SpinResolvedPES(
@@ -1617,9 +1620,9 @@ pes = ticc.SpinResolvedPES(
 result = ticc.run("input.toml", pes=pes)
 ```
 
-2+2 精细结构使用同样的 `[fine_structure.pes]`，但每个轨道标签写成 `{ a_X = ..., a_Y = ... }`；两个单体分别由 `[fine_structure.diatom_X]` 和 `[fine_structure.diatom_Y]` 定义。`SpinResolvedPES` 只需额外提供 `monomer_X`、`monomer_Y`。完整可运行写法见 `example/H2OH_2Pi/`。
+2+2 精细结构使用同样的 `[spin.pes]`，但每个轨道标签写成 `{ a_X = ..., a_Y = ... }`；两个单体分别由 `[spin.diatom_X]` 和 `[spin.diatom_Y]` 定义。`SpinResolvedPES` 只需额外提供 `monomer_X`、`monomer_Y`。完整可运行写法见 `example/H2OH_2Pi/`。
 
-`AB+CD_electric` 使用 `[electric]` 与 `[spin]` 或 `[fine_structure]` 定义外场和两个精细结构单体。两种电场体系的单体都可加入超精细结构。
+`AB+CD_electric` 使用 `[electric]` 与 `[spin]` 定义外场和两个精细结构单体。两种电场体系的单体都可加入超精细结构。
 
 ### 11.4 捕获边界
 
@@ -1706,7 +1709,7 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 | `DiabaticPESWrapper` | `DiabaticPESWrapper(n_state, monomer, interaction, interaction_many=None)` |
 | `LambdaPES` | `LambdaPES(interaction, monomer_Y=None, interaction_many=None)` |
 | `OrbitalState` | 一个有符号 $(2\Lambda_X,2\Lambda_Y)$ 轨道乘积态 |
-| `SpinResolvedPES` | Python 组合接口可直接给电子顺序；TOML 入口可只给 `interaction` 及单体势，由 `[spin.pes]` 或 `[fine_structure.pes]` 绑定顺序 |
+| `SpinResolvedPES` | Python 组合接口可直接给电子顺序；TOML 入口可只给 `interaction` 及单体势，由 `[spin.pes]` 绑定顺序 |
 | `TotalPES` | `TotalPES(potential)` |
 | `as_lambda_pes` | `as_lambda_pes(pes: PESWrapper) -> LambdaPES` |
 | `as_spin_resolved_pes` | 把标量 PES 提升为所有总自旋面相同、orbital identity 的表示 |
@@ -1787,6 +1790,5 @@ PyTICC 使用 `loguru` 输出诊断信息。异常消息通常包含出错字段
 详细坐标、球张量公式、解析角积分和使用边界见 [DD_zh.md](DD_zh.md)。
 
 已有电子自旋–电子自旋项的系数名为 `dd_ele_ele_coeff`（Hartree·bohr³）。
-2+2 FS TOML 对应 `[spin].dd_ele_ele_coeff_au_bohr3`（兼容 `[fine_structure]`）；
-原子–原子 FS TOML 对应根表的 `dd_ele_ele_coeff`。
+无场 TOML 统一在 `[spin]` 中设置 `dd_ele_ele_coeff_au_bohr3`。
 HFS 目前支持 `dd_ele_nuc`，尚不支持 `dd_ele_ele` 或 FC。

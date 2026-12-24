@@ -18,7 +18,7 @@ from pyticc.spin import (
     build_spin_channels,
     build_spin_monomer,
     effective_hamiltonian,
-    prepare_structureless_atom,
+    prepare_atom,
 )
 from pyticc.tensor import Coupling, E, T, derive, dot, hc, signed_block, sym
 
@@ -30,7 +30,7 @@ def test_fine_structure_tensor_derivation_and_half_integer_parity_boundary(tmp_p
     vib = VibPODVR(np.array([2.0]), np.array([0.0]), np.ones((1, 1)))
     diatom_fs = build_diatom_fs_basis(vib, (1, 3), 2, 1, FSConstants())
     diatom = build_spin_monomer(diatom_fs)
-    atom = prepare_structureless_atom()
+    atom = prepare_atom()
     basis = build_spin_channels(atom, diatom, two_J=1, system_parity=1)
 
     _, orbital_angular_momenta = get_Bmat_spin_BF_to_SF(basis)

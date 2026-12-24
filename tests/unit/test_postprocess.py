@@ -25,7 +25,7 @@ from pyticc.match.delves import DelvesAsymptoticBasis
 from pyticc.match.delves_bessel import get_delves_frame_transform
 from pyticc.pes.adiabatic import PESWrapper
 from pyticc.result import ReactiveScatteringResult, ScatteringResult
-from pyticc.spin import FSConstants, build_diatom_fs_basis, build_spin_channels, build_spin_monomer, prepare_atom_monomer
+from pyticc.spin import FSConstants, build_diatom_fs_basis, build_spin_channels, build_spin_monomer, prepare_atom
 from pyticc.system import MolInnerState
 from tests.unit.test_fs_electric_transform import _anisotropic_scalar_pes, _response
 
@@ -465,7 +465,7 @@ def test_postprocess_exact_sf_dcs_matches_direct_sf_and_ics_across_systems() -> 
         np.testing.assert_allclose(dcs_int, ics_tri.values[f_idx, 0], rtol=1e-11, atol=1e-12)
 
     # 4. Half-integer SpinChannelBasis (two_J = 1, 3, P = +-1)
-    atom_half = prepare_atom_monomer(two_L=0, two_S=1, atom_parity=1, two_j_levels=(1,), level_energies=(0.0,))
+    atom_half = prepare_atom(two_L=0, two_S=1, atom_parity=1, two_j_levels=(1,), level_energies=(0.0,))
     diatom_spin = _rotational_diatom(jmax=1, rot_B=0.01)
     spin_diatom = build_spin_monomer(
         build_diatom_fs_basis(VibPODVR(np.array([2.0]), np.array([0.0]), np.ones((1, 1))), (0, 2), 0, 0, FSConstants(B=0.01))

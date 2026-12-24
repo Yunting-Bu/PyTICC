@@ -542,12 +542,3 @@ def prepare_atom(
     return build_spin_monomer(
         fs, nuclear=nuclear, hfs_constants=hfs_constants, hfs_terms=hfs_terms, two_f_values=two_f_values, energy_zero=fs.energy_zero
     )
-
-
-# Backward-compatible name for existing spin-resolved scripts.
-prepare_atom_monomer = prepare_atom
-
-
-def prepare_structureless_atom(atom_parity: int = 1) -> Monomer:
-    """Return a structureless (L=0, S=0, I=0, j=0, E=0) Monomer."""
-    return prepare_atom(atom_parity=atom_parity)

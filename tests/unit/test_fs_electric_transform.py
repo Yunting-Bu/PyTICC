@@ -111,7 +111,7 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 
     # 1. Closed-shell integer-J: orthonormality, unit scalar PES, scalar phi_full == phi_half, real dtype.
     channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_sigma, two_M=0, lmax=1)
-    transform = ticc.build_electric_transform(sigma, sigma, channels)
+    transform = ticc.build_field_transform(sigma, sigma, channels)
     np.testing.assert_allclose(transform.Tt.T @ transform.Tt, np.eye(transform.n_coupled), atol=1e-14, rtol=0.0)
     np.testing.assert_allclose(transform.B().T @ transform.B(), np.eye(channels.n_channel), atol=1e-14, rtol=0.0)
     np.testing.assert_allclose(transform.U.T @ transform.U, np.eye(channels.n_channel), atol=1e-14, rtol=0.0)
@@ -119,8 +119,8 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     assert len({label.two_fXY for label in transform.a_labels}) > 1
 
     constant = PESWrapper(interaction=lambda R, coordinates: np.ones(coordinates.shape[1]))
-    vk_half = ticc.extract_bf_vk(transform, constant, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=10)
-    vk_full = ticc.extract_bf_vk(transform, constant, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=20, phi_full=True)
+    vk_half = ticc.extract_field_bf_vk(transform, constant, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=10)
+    vk_full = ticc.extract_field_bf_vk(transform, constant, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=20, phi_full=True)
     matrix_zero = vk_half.matrix(0)
     assert matrix_zero is not None
     assert matrix_zero.dtype == np.float64
@@ -134,13 +134,13 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     # Reuse across M and the Stark diagonalization requires the same underlying monomers.
     zero_dressed = ticc.prepare_electric(sigma, None, strength=0.0)
     zero_channels = ticc.spin.build_electric_channels(zero_dressed, zero_dressed, two_M=2, lmax=1)
-    zero_transform = ticc.build_electric_transform(sigma, sigma, zero_channels)
+    zero_transform = ticc.build_field_transform(sigma, sigma, zero_channels)
     np.testing.assert_allclose(ticc.assemble_dressed_potential(zero_transform, vk_half)[0], np.eye(zero_channels.n_channel), atol=1e-12, rtol=0.0)
 
     other = _single_grid_monomer(3.0, mass, (0, 2), 0, 0, rotor_constant)
     dressed_other = ticc.prepare_electric(other, _response(3.0, 0.2), strength=1.0e-3)
     other_channels = ticc.spin.build_electric_channels(dressed_other, dressed_sigma, two_M=0, lmax=1)
-    other_transform = ticc.build_electric_transform(other, sigma, other_channels)
+    other_transform = ticc.build_field_transform(other, sigma, other_channels)
     assert other_transform.a_labels == transform.a_labels
     with pytest.raises(ValueError, match="same field-free monomer basis objects"):
         ticc.assemble_dressed_potential(other_transform, vk_half)
@@ -159,11 +159,11 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 
     assert len(vk_half.matrices) > 1
     assert all(matrix.flags.owndata for matrix in vk_half.matrices.values())
-    prepared = ticc.prepare_electric_bf_vbasis(transform, constant, n_theta_X=8, n_theta_Y=8, n_phi=10)
+    prepared = ticc.prepare_field_bf_vbasis(transform, constant, n_theta_X=8, n_theta_Y=8, n_phi=10)
     raw = np.ones(prepared.vbasis.grid_shape)
-    single = ticc.contract_electric_bf_vk(prepared, raw)
+    single = ticc.contract_field_bf_vk(prepared, raw)
     np.testing.assert_allclose(ticc.assemble_dressed_potential(transform, single), vd[0], atol=1e-15, rtol=0.0)
-    batch = ticc.contract_electric_bf_vk(prepared, np.stack((raw, 2.0 * raw)))
+    batch = ticc.contract_field_bf_vk(prepared, np.stack((raw, 2.0 * raw)))
     np.testing.assert_allclose(ticc.assemble_dressed_potential(transform, batch), np.stack((vd[0], 2.0 * vd[0])), atol=1e-15, rtol=0.0)
 
     missing_radial_slice = {**batch.matrices, last_K: batch.matrices[last_K][:1]}
@@ -175,8 +175,8 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     e_cut = float(np.sort(dressed_sigma.relative_energies(0))[1])
     for two_M, cut in ((0, np.inf), (2, np.inf), (0, e_cut)):
         ch_m = ticc.spin.build_electric_channels(dressed_sigma, dressed_sigma, two_M=two_M, lmax=1, E_X_cut=cut, E_Y_cut=cut)
-        tr_m = ticc.build_electric_transform(sigma, sigma, ch_m)
-        vk_m = ticc.extract_bf_vk(tr_m, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=12)
+        tr_m = ticc.build_field_transform(sigma, sigma, ch_m)
+        vk_m = ticc.extract_field_bf_vk(tr_m, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=12)
         vc_m, vd_m = ticc.assemble_potential(tr_m, vk_m)
         vd_7d = _direct_sf_7d_scalar_matrix(ch_m, nt=8, nd=10)
         np.testing.assert_allclose(vd_m[0], vd_7d, atol=1e-12, rtol=0.0)
@@ -189,7 +189,7 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 
     # 3. 2Pi + 2Pi anisotropic matrix PES (spin-dependent + off-diagonal Lambda' != Lambda): half vs full phi.
     pi_channels = ticc.spin.build_electric_channels(dressed_pi, dressed_pi, two_M=0, lmax=0)
-    pi_transform = ticc.build_electric_transform(pi, pi, pi_channels)
+    pi_transform = ticc.build_field_transform(pi, pi, pi_channels)
     assert any(state.two_K == 0 for state in pi_transform.bf)
     spins = allowed_total_spins(pi.S, pi.S)
     orbitals = orbital_product_states(pi, pi)
@@ -221,8 +221,8 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
         return values
 
     matrix_pes = SpinResolvedPES(aniso_matrix_interaction, spins, orbitals)
-    half = ticc.extract_bf_vk(pi_transform, matrix_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=16)
-    full = ticc.extract_bf_vk(pi_transform, matrix_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=32, phi_full=True)
+    half = ticc.extract_field_bf_vk(pi_transform, matrix_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=16)
+    full = ticc.extract_field_bf_vk(pi_transform, matrix_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=32, phi_full=True)
     for helicity in half.two_K:
         half_matrix = half.matrix(helicity)
         full_matrix = full.matrix(helicity)
@@ -237,13 +237,13 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 
     # 4. Sigma + 2Pi: half-integer K ladders, multiple j_XY values, anisotropic scalar half vs full.
     mixed_channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_pi, two_M=1, lmax=1)
-    mixed = ticc.build_electric_transform(sigma, pi, mixed_channels)
+    mixed = ticc.build_field_transform(sigma, pi, mixed_channels)
     assert all(state.two_K % 2 == 1 for state in mixed.bf)
     assert len({label.two_fXY for label in mixed.a_labels}) > 1
     np.testing.assert_allclose(mixed.Tt.T @ mixed.Tt, np.eye(mixed.n_coupled), atol=1e-14, rtol=0.0)
     np.testing.assert_allclose(mixed.B().T @ mixed.B(), np.eye(mixed_channels.n_channel), atol=1e-14, rtol=0.0)
-    vk_mix_h = ticc.extract_bf_vk(mixed, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=12)
-    vk_mix_f = ticc.extract_bf_vk(mixed, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=24, phi_full=True)
+    vk_mix_h = ticc.extract_field_bf_vk(mixed, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=12)
+    vk_mix_f = ticc.extract_field_bf_vk(mixed, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=24, phi_full=True)
     np.testing.assert_allclose(
         ticc.assemble_dressed_potential(mixed, vk_mix_h),
         ticc.assemble_dressed_potential(mixed, vk_mix_f),
@@ -255,7 +255,7 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
     sigma_big = _single_grid_monomer(grid, mass, (0, 2, 4, 6), 0, 0, rotor_constant)
     zero_dressed = ticc.prepare_electric(sigma_big, None, strength=0.0)
     ch_ground = ticc.spin.build_electric_channels(zero_dressed, zero_dressed, two_M=0, lmax=1, E_X_cut=1e-12, E_Y_cut=1e-12)
-    tr_ground = ticc.build_electric_transform(sigma_big, sigma_big, ch_ground)
+    tr_ground = ticc.build_field_transform(sigma_big, sigma_big, ch_ground)
     assert tr_ground.n_channel == 2
     assert tr_ground.n_coupled == 2
     assert len(tr_ground.a_labels) == 1
@@ -325,12 +325,12 @@ def test_fs_electric_transform_bf_sf_and_field_dressed_potentials(tmp_path) -> N
 
     # 7. M=0 reflection: +/-1 eigenvalues, orthonormality, and commutation with V_d.
     full_channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_sigma, two_M=0, lmax=1)
-    full_transform = ticc.build_electric_transform(sigma, sigma, full_channels)
+    full_transform = ticc.build_field_transform(sigma, sigma, full_channels)
     reflection = ticc.reflection_matrix(full_transform)
     np.testing.assert_allclose(reflection @ reflection, np.eye(reflection.shape[0]), atol=1e-14, rtol=0.0)
     plus_reflection, minus_reflection = ticc.reflection_eigenbasis(reflection)
     assert plus_reflection.shape[1] + minus_reflection.shape[1] == reflection.shape[0]
-    vk_reflection = ticc.extract_bf_vk(full_transform, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=12)
+    vk_reflection = ticc.extract_field_bf_vk(full_transform, aniso_pes, np.array([5.0]), n_theta_X=8, n_theta_Y=8, n_phi=12)
     _, vd_reflection = ticc.assemble_potential(full_transform, vk_reflection)
     np.testing.assert_allclose(reflection @ vd_reflection[0], vd_reflection[0] @ reflection, atol=1e-12, rtol=0.0)
 
@@ -435,8 +435,8 @@ device = "cpu"
     # 10. +/-M mapping: S^(-M) = R S^(M) R^T from the field-dressed reflection.
     plus_M_channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_pi, two_M=1, lmax=1)
     minus_M_channels = ticc.spin.build_electric_channels(dressed_sigma, dressed_pi, two_M=-1, lmax=1)
-    plus_M_transform = ticc.build_electric_transform(sigma, pi, plus_M_channels)
-    minus_M_transform = ticc.build_electric_transform(sigma, pi, minus_M_channels)
+    plus_M_transform = ticc.build_field_transform(sigma, pi, plus_M_channels)
+    minus_M_transform = ticc.build_field_transform(sigma, pi, minus_M_channels)
     between = ticc.reflection_matrix(plus_M_transform, minus_M_transform)
     np.testing.assert_allclose(between @ between.T, np.eye(between.shape[0]), atol=1e-14, rtol=0.0)
 

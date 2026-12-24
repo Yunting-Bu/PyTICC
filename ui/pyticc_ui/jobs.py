@@ -101,24 +101,11 @@ class Job:
         name, stage, started, _ = self.description
         return f"{name} · {stage} · {started[5:]}"
 
-    def _legacy(self, name: str) -> dict[str, Any]:
-        """Read historical task summaries without converting or rewriting them."""
-        import json
-
-        path = self.directory / f"{name}.json"
-        if not path.is_file():
-            return {}
-        with path.open(encoding="utf-8") as stream:
-            return json.load(stream)
-
     def status(self) -> dict[str, Any]:
         """Read status and recover workers that exited without a final snapshot."""
         path = self.directory / "status.toml"
         if not path.is_file():
-            state = self._legacy("status")
-            if state.get("status") in ("running", "queued"):
-                state["status"] = "historical"
-            return state
+            return {}
         self._known = read_toml(path)
         state = dict(self._known)
         if state.get("status") in ("running", "queued"):
@@ -156,7 +143,7 @@ class Job:
         path = self.directory / "artifacts.toml"
         if path.is_file():
             return read_toml(path)
-        return {"reports": self._legacy("artifacts").get("reports", {})}
+        return {}
 
     def cancel(self, force: bool = False) -> None:
         """Terminate this verified worker and all its compiled-PES descendants."""
@@ -239,5 +226,5 @@ def recent_jobs(project: Project) -> list[Job]:
     root = project.path(project.get("output", "directory"))
     if not root.is_dir():
         return []
-    directories = {path.parent for name in ("status.toml", "status.json") for path in root.glob(f"*/{name}")}
+    directories = {path.parent for path in root.glob("*/status.toml")}
     return [Job(path) for path in sorted(directories, key=_task_time, reverse=True)]

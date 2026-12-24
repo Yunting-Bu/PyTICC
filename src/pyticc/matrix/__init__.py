@@ -1,4 +1,4 @@
-from pyticc.matrix.centrifugal import get_Umat_BF, get_Umat_ElectricSF, get_Umat_spin_BF
+from pyticc.matrix.centrifugal import get_Umat_BF, get_Umat_FieldSF, get_Umat_spin_BF
 from pyticc.matrix.delves import (
     asymptotic_potential,
     delves_bonds,
@@ -26,7 +26,7 @@ __all__ = [
     "contract",
     "delves_bonds",
     "get_Umat_BF",
-    "get_Umat_ElectricSF",
+    "get_Umat_FieldSF",
     "get_Umat_spin_BF",
     "get_Hmat_delves_K",
     "get_Hmat_delves",

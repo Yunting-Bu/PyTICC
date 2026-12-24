@@ -22,7 +22,6 @@ _STEPS = {
     "quadrature": 3,
     "propagation": 4,
     "spin": 1,
-    "fine_structure": 1,
     "triatom_basis": 1,
     "basis": 1,
     "basis_X": 1,
@@ -49,16 +48,17 @@ _HINTS = {
 
 def system_name(data: dict[str, Any]) -> str:
     """Resolve the geometry without loading a PES or executing plugins."""
-    from pyticc.input.driver import _resolve_scattering_type
+    from pyticc.input.driver import _resolve_scattering_type, _validate_input_keys
 
     if not isinstance(data, dict) or "ui" in data:
         raise ValueError("Expected a PyTICC calculation input")
     if data.get("type") in ("ABC", "A+BCD", "ABC+DE", "A+BC_Delves"):
+        _validate_input_keys(data)
         return data["type"]
     code = _resolve_scattering_type(data).value
     if code != "spin_resolved":
         return code
-    spin = data.get("spin", data.get("fine_structure", {}))
+    spin = data.get("spin", {})
     if not isinstance(spin, dict):
         raise ValueError("Expected a spin table")
     if "atom_X" in spin or "atom_X" in data:

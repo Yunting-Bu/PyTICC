@@ -41,8 +41,7 @@ def targets(project: Project, step: int, side: str) -> list[Target]:
     if step not in (1, 2) or pair not in ("A+B", "A+BC", "AB+CD") or project.system == pair or project.system.endswith(("_Delves", "_diabatic")):
         return []
     data = project.native or {}
-    spin = "fine_structure" if "fine_structure" in data and "spin" not in data else "spin"
-    table = data.get(spin, {})
+    table = data.get("spin", {})
     field = project.system.partition("_")[2]
     hfs = any(isinstance(v, dict) and "I" in v for v in table.values()) if data else field == "hyperfine"
     if not data and field in ("electric", "magnetic"):
@@ -57,7 +56,9 @@ def targets(project: Project, step: int, side: str) -> list[Target]:
                 hfs = True
     if step == 2:
         basis = {"A+B": "AtomAtom", "A+BC": "AtomDiatom", "AB+CD": "DiatomDiatom"}[pair]
-        return [Target("X + Y interaction", basis + ("_HFS" if hfs else "_FS"), "channels", "interaction_plugins", (spin, "interaction", "plugins"))]
+        return [
+            Target("X + Y interaction", basis + ("_HFS" if hfs else "_FS"), "channels", "interaction_plugins", ("spin", "interaction", "plugins"))
+        ]
     result = []
     for partner in "XY" if project.native is not None else side:
         section = "monomer_" + partner
@@ -79,7 +80,7 @@ def targets(project: Project, step: int, side: str) -> list[Target]:
             ):
                 continue
             nuclear = kind.startswith("HFS")
-        path = (spin, name, "plugins")
+        path = ("spin", name, "plugins")
         label = f"{partner} · {'Atom' if atom else 'Diatom'}"
         result.append(Target(label + " · Fine structure", "Atom_FS" if atom else "HundCaseA", section, "spin_plugins", path))
         if nuclear:

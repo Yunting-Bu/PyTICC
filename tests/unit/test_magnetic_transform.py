@@ -82,7 +82,7 @@ def _check_magnetic_transform_orthogonality_parity_and_pruning() -> None:
         channels = ticc.spin.build_magnetic_channels(dressed_x, dressed_y, two_M=0, system_parity=1, lmax=1)
         fields.append((field, dressed_x, dressed_y, channels))
     _, _, _, channels = fields[1]
-    transform = ticc.build_magnetic_transform(mon_x, mon_y, channels)
+    transform = ticc.build_field_transform(mon_x, mon_y, channels)
     tt, u = transform.Tt, transform.U
     np.testing.assert_allclose(tt.T @ tt, np.eye(transform.n_coupled), atol=1e-14, rtol=0.0)
     np.testing.assert_allclose(u.T @ u, np.eye(channels.n_channel), atol=1e-14, rtol=0.0)
@@ -95,7 +95,7 @@ def _check_magnetic_transform_orthogonality_parity_and_pruning() -> None:
     cut_x = float(np.sort(dressed_x.relative_energies(0, 1))[1])
     cut_y = float(np.sort(dressed_y.relative_energies(0, 1))[0])
     cut_channels = ticc.spin.build_magnetic_channels(dressed_x, dressed_y, two_M=0, system_parity=1, lmax=1, E_X_cut=cut_x, E_Y_cut=cut_y)
-    cut_transform = ticc.build_magnetic_transform(mon_x, mon_y, cut_channels)
+    cut_transform = ticc.build_field_transform(mon_x, mon_y, cut_channels)
     assert 0 < cut_transform.n_channel < channels.n_channel
     np.testing.assert_allclose(cut_transform.U.T @ cut_transform.U, np.eye(cut_channels.n_channel), atol=1e-14, rtol=0.0)
     np.testing.assert_allclose(cut_transform.B().T @ cut_transform.B(), np.eye(cut_channels.n_channel), atol=1e-14, rtol=0.0)
@@ -111,7 +111,7 @@ def _check_magnetic_shared_coupled_plan_cpu_and_device_consistency() -> None:
         bx = ticc.prepare_magnetic(mon_x, zx, strength=field)
         by = ticc.prepare_magnetic(mon_y, zy, strength=field)
         channels = ticc.spin.build_magnetic_channels(bx, by, two_M=0, system_parity=1, lmax=1)
-        transforms.append(ticc.build_magnetic_transform(mon_x, mon_y, channels))
+        transforms.append(ticc.build_field_transform(mon_x, mon_y, channels))
     pes = PESWrapper(interaction=_bbased_scalar_interaction())
     bf_vbasis = ticc.prepare_field_bf_vbasis(transforms, pes, n_theta=8)
     plan = ticc.spin.electric_shared.build_shared_coupled_plan(transforms, bf_vbasis.a_labels)
@@ -136,8 +136,8 @@ def _check_magnetic_shared_coupled_plan_cpu_and_device_consistency() -> None:
         vd_ref = ticc.assemble_dressed_potential(transforms[idx], vk)
         np.testing.assert_allclose(vd_cpu, vd_ref, atol=1e-13, rtol=0.0)
     # Also compare direct device transform kernel.
-    handle = ticc.spin.electric_transform.device_electric_transform(transforms[-1], bf_vbasis.a_indices_by_K, dev)
-    vd_handle = np.asarray(ticc.spin.electric_transform.assemble_dressed_potential_device(handle, vk_dev, dev))
+    handle = ticc.spin.field_transform.device_field_transform(transforms[-1], bf_vbasis.a_indices_by_K, dev)
+    vd_handle = np.asarray(ticc.spin.field_transform.assemble_dressed_potential_device(handle, vk_dev, dev))
     np.testing.assert_allclose(vd_handle, ticc.assemble_dressed_potential(transforms[-1], vk), atol=1e-13, rtol=0.0)
 
 

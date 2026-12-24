@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 
 from pyticc._typing import JaxDevice
 from pyticc.basis.channel import ChannelBasis
-from pyticc.matrix.centrifugal import get_Umat_BF, get_Umat_ElectricSF, get_Umat_spin_BF
+from pyticc.matrix.centrifugal import get_Umat_BF, get_Umat_FieldSF, get_Umat_spin_BF
 from pyticc.matrix.interaction.projection import interaction_workspace
 from pyticc.spin.channel import SpinChannelBasis
 from pyticc.spin.electric_channel import ElectricChannelBasis
@@ -59,7 +59,7 @@ class ScattHamiltonian:
 
     def centrifugal(self, channel_indices: Sequence[int] | None = None) -> NDArray[np.float64]:
         if isinstance(self.basis, ElectricChannelBasis | MagneticChannelBasis):
-            return get_Umat_ElectricSF(self.basis, channel_indices)
+            return get_Umat_FieldSF(self.basis, channel_indices)
         if isinstance(self.basis, SpinChannelBasis):
             return get_Umat_spin_BF(self.basis, channel_indices, coriolis=self.approx is not Approx.CS)
         return get_Umat_BF(self.basis, channel_indices)

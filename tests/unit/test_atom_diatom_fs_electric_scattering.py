@@ -128,7 +128,7 @@ def _assert_zero_field_jp_blocks_match(
     for smat in res_ele.Smat:
         np.testing.assert_allclose(smat.conj().T @ smat, np.eye(smat.shape[0]), atol=1e-11, rtol=0.0)
 
-    transform = ticc.build_electric_transform(atom, diatom, sys_ele.basis)
+    transform = ticc.build_field_transform(atom, diatom, sys_ele.basis)
     U = transform.U
     Tt = transform.Tt
     jp_labels = [(state.two_J, state.parity) for state in transform.coupled]
@@ -427,8 +427,8 @@ def _check_finite_field_benchmark_and_symmetries() -> None:
     res_m = ticc.solve(sys_m, E_pi, grid_pi, ticc.Propagation(device="cpu"))
     assert isinstance(res_p, ticc.ScatteringResult) and isinstance(res_m, ticc.ScatteringResult)
     R_pm = ticc.reflection_matrix(
-        ticc.build_electric_transform(atom_s, pi, sys_p.basis),
-        ticc.build_electric_transform(atom_s, pi, sys_m.basis),
+        ticc.build_field_transform(atom_s, pi, sys_p.basis),
+        ticc.build_field_transform(atom_s, pi, sys_m.basis),
     )
     np.testing.assert_allclose(res_m.Smat[0], R_pm @ res_p.Smat[0] @ R_pm.T, atol=1e-11, rtol=0.0)
 
@@ -578,7 +578,7 @@ def test_atom_diatom_electric_stage3_scattering() -> None:
     atom, pi = _odd_p_atom(), _pi_monomer((1,))
     dressed = ticc.prepare_electric(pi, _response(), strength=1e-4)
     system = ticc.build_system(atom, dressed, M=0, lmax=1, potential=_complex_atom_diatom_pes(atom, pi), reduced_mass=2000.0)
-    transform = ticc.build_electric_transform(atom, pi, system.basis)
+    transform = ticc.build_field_transform(atom, pi, system.basis)
     b = transform.Tt @ transform.U
     np.testing.assert_allclose(b.conj().T @ b, np.eye(system.n_channel), atol=1e-12, rtol=0)
     grid = ticc.prepare_potential(system, (4.0, 8.0), (0.05,), n_theta=8)

@@ -46,15 +46,6 @@ def _integer(value: object, key: str) -> int:
     return value
 
 
-def _optional_table(parent: TomlTable, key: str) -> TomlTable:
-    value = parent.get(key)
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ValueError(f"{key} must be a TOML table")
-    return value
-
-
 def _field_strengths(magnetic: TomlTable) -> tuple[tuple[float, ...], MagneticFieldUnit, bool]:
     has_single = "strength" in magnetic
     has_scan = "strengths" in magnetic
@@ -130,21 +121,6 @@ def _diatom_zeeman(table: TomlTable | str | Path | None, base: Path) -> DiatomZe
     return DiatomZeemanConstants(**values)
 
 
-def _monomer_zeeman(
-    config: TomlTable,
-    spin_values: TomlTable,
-    monomer_name: str,
-    *,
-    base: Path,
-    atomic: bool,
-) -> AtomZeemanConstants | DiatomZeemanConstants | DiatomZeemanConstantsTable:
-    fallback = _optional_table(_optional_table(config, monomer_name), "zeeman")
-    table = spin_values.get("zeeman", fallback)
-    if atomic:
-        return _atom_zeeman(table, base)
-    return _diatom_zeeman(table, base)
-
-
 def run(
     config: TomlTable,
     base: Path,
@@ -155,8 +131,8 @@ def run(
         raise TypeError("Magnetic TOML input requires a PESWrapper, LambdaPES, or SpinResolvedPES")
     if approximation(config)[0] is not Approx.EXACT:
         raise ValueError("Magnetic scattering requires exact CC")
-    spin_table = config.get("spin", config.get("fine_structure", {}))
-    for key in ("reflection_symmetry", "dd_ele_ele_coeff", "dd_ele_nuc", "two_M", "two_J", "Jtot"):
+    spin_table = config.get("spin", {})
+    for key in ("reflection_symmetry", "dd_ele_nuc", "two_M", "two_J", "Jtot"):
         if key in config:
             raise ValueError(f"Magnetic scattering does not support {key}")
     if "dd_ele_ele_coeff_au_bohr3" in spin_table:
@@ -184,11 +160,11 @@ def run(
             free_X = _build_atom(section(spin_table, "atom"), base)
         else:
             free_X = prepare_atom()
-        zeeman_X = _monomer_zeeman(config, _optional_table(spin_table, "atom"), "monomer_X", base=base, atomic=True)
+        zeeman_X = _atom_zeeman(spin_table.get("atom", {}).get("zeeman"), base)
         mass_X = element_masses_au(str(required(config, "atom")))[0]
         diatom_spin = spin_table.get("diatom", {})
         free_Y, mass_Y = _build_diatom(diatom_symbols(config, "diatom"), section(config, "basis"), diatom_spin, mon_pot_Y, base)
-        zeeman_Y = _monomer_zeeman(config, diatom_spin, "monomer_Y", base=base, atomic=False)
+        zeeman_Y = _diatom_zeeman(diatom_spin.get("zeeman"), base)
         if set(quadrature) - {"n_theta"}:
             raise ValueError("A+BC_magnetic requires only n_theta quadrature")
         orders = {"n_theta": _integer(required(quadrature, "n_theta"), "n_theta")}
@@ -203,8 +179,8 @@ def run(
         basis_Y_table = section(config, "basis_Y")
         spin_X_table = spin_table.get("diatom_X", {})
         spin_Y_table = spin_table.get("diatom_Y", {})
-        zeeman_X = _monomer_zeeman(config, spin_X_table, "monomer_X", base=base, atomic=False)
-        zeeman_Y = _monomer_zeeman(config, spin_Y_table, "monomer_Y", base=base, atomic=False)
+        zeeman_X = _diatom_zeeman(spin_X_table.get("zeeman"), base)
+        zeeman_Y = _diatom_zeeman(spin_Y_table.get("zeeman"), base)
         free_X, mass_X = _build_diatom(symbols_X, basis_X_table, spin_X_table, mon_pot_X, base)
         if molecule_exchange:
             if symbols_X != symbols_Y or basis_X_table != basis_Y_table or spin_X_table != spin_Y_table or zeeman_X != zeeman_Y:
@@ -230,9 +206,9 @@ def run(
         raise ValueError("Exchange symmetry requires identical field plugins")
     terms_X = _terms({"plugins": plugins_X}, base, "Magnetic")
     terms_Y = terms_X if molecule_exchange else _terms({"plugins": plugins_Y}, base, "Magnetic")
-    if terms_X and "zeeman" not in spin_table.get("atom" if atomic else "diatom_X", {}) and "zeeman" not in config.get("monomer_X", {}):
+    if terms_X and "zeeman" not in spin_table.get("atom" if atomic else "diatom_X", {}):
         zeeman_X = None
-    if terms_Y and "zeeman" not in spin_table.get("diatom" if atomic else "diatom_Y", {}) and "zeeman" not in config.get("monomer_Y", {}):
+    if terms_Y and "zeeman" not in spin_table.get("diatom" if atomic else "diatom_Y", {}):
         zeeman_Y = None
     potential = _bind_pes_order(spin_table, pes) if isinstance(pes, SpinResolvedPES) else pes
     channels = section(config, "channels") if "channels" in config else {}

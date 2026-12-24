@@ -13,21 +13,14 @@ from pyticc.pes.adiabatic import PESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
 from pyticc.pes.spin_resolved import SpinResolvedPES
 from pyticc.scattering.energy_transfer.field_bf import (
-    FieldBFVBasis,
     _build_field_hamiltonian,
     _prepare_field_potential,
     _validate_field_cached_grid,
-    contract_field_bf_vk,
-    extract_field_bf_vk,
-    field_vbasis_grid_metrics,
-    prepare_field_bf_vbasis,
-    resolve_bf_quadrature,
     resolve_field_potential,
     resolve_field_quadrature,
 )
 from pyticc.scattering.energy_transfer.spin_resolved import (
     _evaluate_raw,
-    validate_radial_grid_metadata,
 )
 from pyticc.scattering.hamiltonian import HamiltonianArray, ScattHamiltonian
 from pyticc.scattering.potential import (
@@ -38,14 +31,6 @@ from pyticc.scattering.potential import (
 from pyticc.spin.electric_channel import ElectricChannelBasis
 from pyticc.spin.monomer import Monomer
 from pyticc.system import Approx, ScatteringType, ScattSystem
-
-ElectricBFVBasis = FieldBFVBasis
-resolve_electric_potential = resolve_field_potential
-resolve_electric_quadrature = resolve_field_quadrature
-prepare_electric_bf_vbasis = prepare_field_bf_vbasis
-contract_electric_bf_vk = contract_field_bf_vk
-electric_vbasis_grid_metrics = field_vbasis_grid_metrics
-extract_bf_vk = extract_field_bf_vk
 
 
 def require_electric_system(
@@ -93,7 +78,7 @@ def require_electric_system(
     if not isinstance(system.potential, PESWrapper | LambdaPES | SpinResolvedPES):
         raise TypeError(f"{label} requires a PESWrapper, LambdaPES, or SpinResolvedPES")
     mon_Y = system.monomer_Y.monomer
-    potential = resolve_electric_potential(system.potential, mon_X, mon_Y)
+    potential = resolve_field_potential(system.potential, mon_X, mon_Y)
     return basis, mon_X, mon_Y, potential, scattering_type
 
 
@@ -171,7 +156,7 @@ def build_hamiltonian(
 ) -> ScattHamiltonian:
     """Build the fixed-M field-dressed SF Hamiltonian for A+BC_electric or AB+CD_electric."""
     channels, mon_X, mon_Y, potential, _ = require_electric_system(system)
-    quad = resolve_electric_quadrature(
+    quad = resolve_field_quadrature(
         potential_grid,
         mon_X,
         mon_Y,
@@ -200,23 +185,8 @@ def build_hamiltonian(
 
 
 __all__ = [
-    "ElectricBFVBasis",
     "build_electric_hamiltonian",
     "build_hamiltonian",
-    "contract_electric_bf_vk",
-    "contract_field_bf_vk",
-    "electric_vbasis_grid_metrics",
-    "extract_bf_vk",
-    "extract_field_bf_vk",
-    "field_vbasis_grid_metrics",
-    "prepare_electric_bf_vbasis",
-    "prepare_field_bf_vbasis",
     "prepare_potential",
     "require_electric_system",
-    "resolve_bf_quadrature",
-    "resolve_electric_potential",
-    "resolve_electric_quadrature",
-    "resolve_field_potential",
-    "resolve_field_quadrature",
-    "validate_radial_grid_metadata",
 ]

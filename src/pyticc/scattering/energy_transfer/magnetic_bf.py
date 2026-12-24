@@ -9,12 +9,9 @@ from pyticc.pes.adiabatic import PESWrapper
 from pyticc.pes.lambda_pes import LambdaPES
 from pyticc.pes.spin_resolved import SpinResolvedPES
 from pyticc.scattering.energy_transfer.field_bf import (
-    FieldBFVBasis,
     _build_field_hamiltonian,
     _prepare_field_potential,
     _validate_field_cached_grid,
-    contract_field_bf_vk,
-    prepare_field_bf_vbasis,
     resolve_field_potential,
     resolve_field_quadrature,
 )
@@ -24,10 +21,6 @@ from pyticc.scattering.potential import CompressionMode, PotentialGrid, StorageP
 from pyticc.spin.magnetic_channel import MagneticChannelBasis
 from pyticc.spin.monomer import Monomer
 from pyticc.system import Approx, ScatteringType, ScattSystem
-
-MagneticBFVBasis = FieldBFVBasis
-prepare_magnetic_bf_vbasis = prepare_field_bf_vbasis
-contract_magnetic_bf_vk = contract_field_bf_vk
 
 
 def require_magnetic_system(
@@ -159,10 +152,7 @@ def build_hamiltonian(
 
 
 __all__ = [
-    "MagneticBFVBasis",
     "build_hamiltonian",
-    "contract_magnetic_bf_vk",
-    "prepare_magnetic_bf_vbasis",
     "prepare_potential",
     "require_magnetic_system",
     "validate_cached_grid",

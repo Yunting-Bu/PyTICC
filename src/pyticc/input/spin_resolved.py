@@ -193,7 +193,7 @@ def _bind_pes_order(spin_table: TomlTable, pes: SpinResolvedPES) -> SpinResolved
 
 def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrapper | LambdaPES) -> ScattSystem:
     """Build any unified spin-resolved X + Y system from TOML."""
-    spin_table = config.get("spin", config.get("fine_structure", {}))
+    spin_table = config.get("spin", {})
     channels = section(config, "channels")
     approx, K_delta = approximation(config)
 
@@ -237,7 +237,7 @@ def build_system(config: TomlTable, base: Path, pes: SpinResolvedPES | PESWrappe
 
         interactions = _terms(section(spin_table, "interaction"), base, channel_id(mon_X, mon_Y))
     bound_pes = _bind_pes_order(spin_table, pes) if isinstance(pes, SpinResolvedPES) else pes
-    dd_coeff = spin_table.get("dd_ele_ele_coeff_au_bohr3", config.get("dd_ele_ele_coeff"))
+    dd_coeff = spin_table.get("dd_ele_ele_coeff_au_bohr3")
     return build_scatt_system(
         mon_X,
         mon_Y,

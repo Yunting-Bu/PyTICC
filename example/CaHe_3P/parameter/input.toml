@@ -6,14 +6,14 @@ energies_cm = [113.04080295]
 
 [channels]
 
-[fine_structure.atom_X]
+[spin.atom_X]
 L = 1
 S = 1
 atom_parity = -1
 j_levels = [0, 1, 2]
 level_energies = [0.0, 7.076, 27.44]
 
-[fine_structure.atom_Y]
+[spin.atom_Y]
 L = 0
 S = 0
 atom_parity = 1

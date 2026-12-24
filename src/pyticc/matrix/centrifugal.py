@@ -84,7 +84,7 @@ def get_Umat_BF(
     return Umat
 
 
-def get_Umat_ElectricSF(
+def get_Umat_FieldSF(
     basis: ElectricChannelBasis | MagneticChannelBasis,
     channel_indices: Sequence[int] | None = None,
 ) -> NDArray[np.float64]:
@@ -92,9 +92,6 @@ def get_Umat_ElectricSF(
     indices = tuple(range(basis.n_channel)) if channel_indices is None else tuple(channel_indices)
     diagonal = np.asarray([basis[index].l * (basis[index].l + 1) for index in indices], dtype=np.float64)
     return np.diag(diagonal)
-
-
-get_Umat_FieldSF = get_Umat_ElectricSF
 
 
 def _get_Umat_spin_ladders(
